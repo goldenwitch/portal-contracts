@@ -56,7 +56,9 @@ argument for it. The survey behind these choices, with definitions and
 theorems cited by number, is
 [the full-text survey](../research/reports/multiparty-session-types-survey-2.md).
 
-What prior art settles for contracts:
+What prior art settles for contracts, and what contracts infer from it. Where
+a point rests on the survey researchers' reasoning or ours rather than on a
+stated result, it says so.
 
 - **One sender per state.** Two peers that each follow their view of one
   shared state machine, where each state has one side that may send and the
@@ -64,30 +66,39 @@ What prior art settles for contracts:
   messages, and no unexpected receptions, even while messages are in flight
   and their positions differ (Deniélou and Yoshida, ICALP 2013, Theorems 3.1,
   4.1, 4.3: such machines are *basic*). Messages in flight then travel one way
-  at a time (Stutz and Zufferey 2022, Theorem 3). A state from which both
+  at a time (Stutz and Zufferey 2022, Theorem 3). These theorems are stated
+  for global types written as terms; that they hold for a shared machine
+  written as a graph, through the extension in an appendix of Deniélou and
+  Yoshida the survey did not read, is an inference. A state from which both
   sides may send is where these results stop, and implementing a protocol
-  never needs one (Li, Stutz, Wies, Zufferey, CAV 2023, Corollary 5.5).
+  that is an implementable global type never needs one (Li, Stutz, Wies,
+  Zufferey, CAV 2023, Corollary 5.5).
 - **Signals the other side may send from any state stay outside the
   conversation machine.** Cancellation in the calculi that model it is a
   marker the other side's next action meets, not a message in the protocol
   (Mostrous and Vasconcelos, Affine Sessions; Lagaillardie, Neykova, Yoshida,
   ECOOP 2022).
-  Credit, cancellation, and failure reasons are of this kind, so they belong
-  to a connection-level layer beside the conversations, with invariants taken
+  Credit, cancellation, and failure reasons are of this kind. Putting them in
+  a connection-level layer beside the conversations is the survey's
+  recommendation, an inference rather than a result, with invariants taken
   from the specifications that define them: credit that only grows and is
   settled on cancellation (RFC 9000 §4), and cumulative demand (RSocket
   `REQUEST_N`; Reactive Streams).
 - **End reachability is CFSM liveness.** "An end can be reached from each
-  state" is the liveness of Deniélou and Yoshida's Definition 2.4, equivalent
-  to fair termination (Padovani and Zavattaro, ECOOP 2025, Theorem 4). It is
-  checked on the machine without the library's *lost* end, which is reachable
-  from each state and would make the check pass for any machine.
+  state" is the liveness of Deniélou and Yoshida's Definition 2.4, and for
+  processes it is equivalent to fair termination (Padovani and Zavattaro,
+  ECOOP 2025, Theorem 4). That checking it on the shared machine gives it for
+  the two running sides, through Deniélou and Yoshida's Theorem 4.1, is an
+  inference: no paper states the check as a theorem. It is checked on the
+  machine without the library's *lost* end, which is reachable from each state
+  and would make the check pass for any machine.
 - **Lost is declared, not observed.** A delayed message cannot be told from a
   lost one, so the end of a connection is decided by a timeout policy (Le Brun
   and Dardha, MAGπ, ESOP 2023), and a side that reaches lost cannot know
-  whether its last message was acted on. Lost corresponds to the crash
-  branches of crash-stop session types (Barwell, Hou, Yoshida, Zhou, LMCS
-  2025).
+  whether its last message was acted on (Adameit, Peters, Nestmann: the
+  sender on an unreliable link "may never know about the failure"). Lost
+  corresponds to the crash branches of crash-stop session types (Barwell, Hou,
+  Yoshida, Zhou, LMCS 2025).
 - **A violation ends the conversation.** A monitor that drops a bad message
   and keeps waiting gives safety but lets a hostile peer stall the honest side
   (Bocchi et al., TCS 2017); one that turns the violation into a signal ends
@@ -98,8 +109,11 @@ What prior art settles for contracts:
   undecidable (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's
   values never shape the machine.
 - **Message bounds are computable.** The most messages one direction can hold
-  follows from the protocol in polynomial time (Deniélou and Yoshida, CONCUR
-  2010), and is a bound over each schedule, not one that some schedule meets.
+  follows from the protocol in polynomial time, for peers that follow it
+  (Deniélou and Yoshida, CONCUR 2010, Corollary 3.9). A bound that sizes memory
+  has to hold for each schedule, not for some good one; the literature makes
+  that distinction for k-synchronisability (Di Giusto, Laversa, Lozes 2020,
+  Remark 1; Bollig et al. 2021), and contracts apply it here.
 - **Agreement is equality.** Both sides hold the same contract, so checking it
   is an equality of canonical forms. Where one protocol is checked against
   another, synchronous subtyping is decidable in O(n²) and precise for safety
@@ -178,9 +192,10 @@ when the other side was about to send.
 ### Pacing
 
 A protocol can say, for each kind of conversation, whether the receiver paces
-the sender with credit, and how much credit it may grant. Credit is granted by
-the receiver, only grows, and is settled when the conversation ends, as in RFC
-9000 §4.
+the sender with credit, and the most messages the sender may be ahead of what
+the receiver has taken, which is at least one. Credit counts messages, is
+cumulative as RSocket's `REQUEST_N` is, is granted by the receiver, only
+grows, and is settled when the conversation ends, as in RFC 9000 §4.
 
 *Shown by:* a conversation whose sender may be one message ahead, and one
 whose sender may be many ahead; in each, the sender stays within the credit
@@ -189,9 +204,12 @@ granted.
 ### Precedence
 
 A protocol can say how its conversations share the stream: which may overtake
-which, and how much of one conversation's data a message of another may wait
-behind. Large messages travel in fragments so that others can pass between
-them, as RSocket fragments its payloads.
+which, and how many bytes of other conversations' data a message may wait
+behind once it may be sent. Large messages travel in fragments so that others
+can pass between them, as RSocket fragments its payloads. Overtaking has no
+cycles, and a conversation that is overtaken still gets its share of the
+stream, as RFC 9218 asks of schedulers. Precedence orders what may be sent: a
+message waiting for credit waits for credit first.
 
 *Shown by:* a protocol whose small messages may overtake its bulk transfers,
 and one whose conversations take turns; in the first, a small message sent
@@ -298,7 +316,10 @@ order they were sent.
   does not name;
 - across the demonstrations, each conversation reaches one end on each side,
   including when a handler fails, when the peer cancels, and when the portal
-  breaks; after both sides close, no conversation is open on either side.
+  breaks; after both sides close and the conversations open then reach their
+  ends, no conversation is open on either side. A conversation whose machine
+  lets it continue indefinitely stays open after a close until it ends; how it
+  can be made to end is an open decision.
 
 ### Opt-in guarantees
 
@@ -338,9 +359,9 @@ and the others end as lost.
 #### Fit
 
 Opted into by a community, through its ceiling. A group contract is checked
-against its community's ceiling before members use it, and one that says more
-than the ceiling allows, or does not hold a guarantee the ceiling requires,
-fails that check.
+against its community's ceiling when the group is minted, and again when a
+member loads its key, and one that says more than the ceiling allows, or does
+not hold a guarantee the ceiling requires, fails that check.
 
 *Shown by:* a group contract within its ceiling passes the check and runs; one
 past it fails the check, which names the part of the ceiling it exceeds; one
@@ -350,17 +371,23 @@ contract does not hold it.
 ### Composition
 
 A contract is composed of its kinds of conversation, which share one stream
-and one member's memory. A contract holds a safety guarantee when each of its
-parts holds it. A guarantee about progress or bounds is checked on the
-contract as a whole, including how its conversations wait on one another and
-share credit and the stream, since parts that each hold it may not hold it
-together. A guarantee a contract does not hold is reported with the part, or
-the interaction between parts, that keeps it from holding.
+and one member's memory. The foundation's safety, no deadlock within a
+conversation and no message a position does not expect, holds for a contract
+when each of its parts holds it. A guarantee about bounds is checked on the
+contract as a whole, including how its conversations share credit and the
+stream, since parts that each hold it may not hold it together. A guarantee a
+contract does not hold is reported with the part, or the interaction between
+parts, that keeps it from holding.
+
+Conversations wait on one another only in the behavior layer's code, which the
+protocol layer does not see, so the protocol layer promises no progress across
+conversations; parts that each make progress can still deadlock together when
+behaviors wait across them (Coppo et al.; Barbanera, Lanese, Tuosto).
 
 *Shown by:* a contract composed of a capped part and a part without pacing is
-reported as not capped, naming the second part; two conversations that each
-make progress, written to wait on each other, are reported as not making
-progress together.
+reported as not capped, naming the second part; a contract whose parts are
+each within a ceiling's bound on memory, but together are past it, is
+reported as past it.
 
 ## What the protocol layer offers the behavior layer
 
@@ -454,7 +481,8 @@ in flight, and checks that cannot pass for every machine.
   specifications (RFC 9000, RSocket) but no session-type theory, and their
   interaction with the conversations' machines needs its own invariants.
 - **Precedence as a bound.** Prior art treats precedence as advice (RFC 9218);
-  *Precedence* promises a bound on how long a message waits.
+  *Precedence* promises a bound, in bytes, on how much of other conversations'
+  data a message waits behind on the stream.
 - **Supersession as intended.** The literature treats discarded messages as
   failures to survive; contracts discard superseded messages by design, on a
   loop, with an argument of their own that the two positions stay consistent.

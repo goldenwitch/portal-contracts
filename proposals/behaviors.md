@@ -39,8 +39,9 @@ may send, each state is one of two kinds for a side:
 - **The peer's move.** The behavior reacts to the message that led there, and
   the machine then waits for the peer.
 
-The ends of a conversation are states too, the library's included: finished,
-failed, cancelled, violation, and lost.
+The ends of a conversation are states too: the protocol's own, finishing or
+failing with a reason the protocol names, and the library's, cancelled,
+violation, and lost.
 
 Around the behaviors, three meta-actions bound the whole flow, and are the only
 ways application code acts other than from a state it has entered:
@@ -69,22 +70,27 @@ bound to its states and the three meta-actions, and runs end to end.
 Before a session starts, the library checks that each state where this side
 moves has a deciding behavior, and reports each that does not, naming the
 state: without one, the conversation would stop there. A deciding behavior
-returns only messages its state allows.
+returns only messages its state allows: for typed behaviors this is checked
+before the session, from their types; for untyped behaviors the protocol layer
+checks each message when it is submitted, and a message the state does not
+allow ends the behavior's conversation.
 
 *Shown by:* a set of behaviors missing a deciding behavior is refused, naming
-the state; one whose deciding behavior could return a message its state does
-not allow is refused, naming the message.
+the state; a typed deciding behavior whose type allows a message its state
+does not is refused, naming the message; an untyped deciding behavior that
+submits a message its state does not allow ends its conversation.
 
 ### Isolated
 
 A behavior that is slow delays only its own conversation, and the library goes
-on reading while it runs. A behavior that fails ends its conversation as
-failed, and other conversations continue. A deciding behavior returns its
-message, and the library sends it when the protocol's pacing allows.
+on reading while it runs. A behavior that fails ends its conversation, and
+other conversations continue; what the peer then sees is an open decision. A
+deciding behavior returns its message, and the library sends it when the
+protocol's pacing allows.
 
 *Shown by:* a behavior that never returns holds back only its own
 conversation, while others proceed and the member keeps reading; a behavior
-that fails ends only its own conversation, as failed.
+that fails ends only its own conversation.
 
 ### Every end has a place
 
@@ -115,23 +121,25 @@ cancellation; untyped behaviors receive the same messages as values.
 ## Building on prior art
 
 This layer's prior art is a different body of work from the protocol layer's
-session types, and its survey comes next:
+session types. Of the work below, only what the
+[protocol layer's survey](../research/reports/multiparty-session-types-survey-2.md)
+covers has been read for this proposal; the rest is not yet surveyed.
 
 - **Event-driven state machines,** whose handlers run on entering a state,
-  such as the P language.
-- **Endpoint APIs generated from a protocol,** with a callback for each state,
-  such as Hu and Yoshida's endpoint API generation (FASE 2016), which the
-  [protocol layer's survey](../research/reports/multiparty-session-types-survey-2.md)
-  already cites.
+  such as the P language. Not yet surveyed.
+- **Endpoint APIs generated from a protocol,** such as Hu and Yoshida's
+  endpoint API generation (FASE 2016), which offers a callback for each branch
+  state and which the survey covers.
 - **Actors and supervision,** where a failing piece of work ends without
-  taking down the rest, such as Erlang/OTP.
-
+  taking down the rest, such as Erlang/OTP. Not yet surveyed.
 - **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
   make a conversation finish, because Rust's types are affine. Each Rust
-  session-type library had to decide what a dropped endpoint means: `sesh` and
+  session-type library had to decide what a dropped endpoint means. `sesh` and
   MultiCrusty make it a cancellation the peer observes (Kokke 2019;
-  Lagaillardie et al. 2022), where others panic or report it only at run
-  time.
+  Lagaillardie et al. 2022); `session_types` and `par` panic, and `dialectic`
+  records it at run time. Rumpsteak instead requires an end token on the
+  success path at compile time, and Ferrite enforces linearity through its
+  embedding, up to a panic.
 
 As in the protocol layer, each outcome will name the result it rests on, or
 state that it goes beyond prior art and owes its own argument. One already
@@ -147,6 +155,9 @@ awaits, and *Typed* makes that a cancellation the peer sees.
   state, and how that context begins and ends with the conversation.
 - **Meta-actions in code.** How application code holds and uses open, cancel,
   and close, from a behavior or from outside one.
+- **When a behavior fails or its conversation is dropped.** What the peer sees
+  when a behavior fails, or when application code drops a conversation the
+  protocol does not let it cancel.
 
 ## How the work proceeds
 
