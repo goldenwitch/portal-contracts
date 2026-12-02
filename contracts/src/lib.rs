@@ -11,5 +11,6 @@ mod engine;
 
 pub use contracts_check::{self as check, Contract};
 pub use engine::{
-    ConversationId, Engine, Entry, Frame, Position, Refusal, Sent, SessionViolation, Who, WireId,
+    ConversationId, Engine, Entry, Frame, Position, Refusal, Sent, SessionViolation, UnknownSide,
+    Who, WireId,
 };

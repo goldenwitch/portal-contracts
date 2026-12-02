@@ -12,7 +12,8 @@ groups agree on their contracts through
 and the Portal adapter is the crate that knows Portal: the checker and the
 runtime depend on a reliable, ordered byte stream.
 
-The work is at the stage of agreeing what contracts must do. Start with
+The proposals say what contracts must do, and the implementation is being
+built against them. Start with
 [the protocol layer's proposal](proposals/contracts.md).
 
 ## Repository map
@@ -29,9 +30,9 @@ The work is at the stage of agreeing what contracts must do. Start with
   [full-text survey](research/reports/multiparty-session-types-survey-2.md) is
   the one the protocol layer's proposal cites.
 - [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
-  its own with no I/O, which judges a contract and reports what it guarantees.
+  its own with no I/O, which judges a contract and builds its state machines.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
-  contract over a reliable, ordered byte stream.
+  contract; its engine holds one side, with no I/O.
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
   one crate that knows Portal.
 

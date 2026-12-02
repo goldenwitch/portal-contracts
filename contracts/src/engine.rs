@@ -84,6 +84,11 @@ pub enum Frame {
         /// The conversation.
         id: WireId,
     },
+    /// The sender has closed: it opens no more conversations, and lets those open end.
+    Close,
+    /// The sender found a violation no single conversation answers for, and has ended the
+    /// session.
+    Fatal,
 }
 
 /// A message a conversation carried.
@@ -180,18 +185,31 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The side an engine was asked to hold is not one the contract names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownSide(pub String);
+
+impl fmt::Display for UnknownSide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the contract names no side `{}`", self.0)
+    }
+}
+
+impl std::error::Error for UnknownSide {}
+
 /// What the peer did that no single conversation can answer for, which ends the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionViolation {
     /// A frame named a conversation that was never opened.
     UnopenedConversation(WireId),
-    /// A message opened a conversation with a number the peer has already used, or with one
-    /// that is this side's to give.
+    /// A message opened a conversation with a number other than the next the peer may give.
     BadNumber(WireId),
     /// A message opened a conversation of a kind the contract does not have.
     UnknownKind(String),
     /// A message opened a conversation of a kind whose first message is not the peer's to send.
     NotOpener(String),
+    /// A message opened a conversation after the peer had closed.
+    OpenedAfterClose(WireId),
 }
 
 impl fmt::Display for SessionViolation {
@@ -203,7 +221,7 @@ impl fmt::Display for SessionViolation {
             Self::BadNumber(id) => {
                 write!(
                     f,
-                    "a conversation was opened with a number the peer cannot give, {id:?}"
+                    "a conversation was opened with a number other than the next, {id:?}"
                 )
             }
             Self::UnknownKind(kind) => {
@@ -214,6 +232,9 @@ impl fmt::Display for SessionViolation {
                     f,
                     "a conversation of `{kind}` was opened by the side that does not send first"
                 )
+            }
+            Self::OpenedAfterClose(id) => {
+                write!(f, "a conversation was opened after the peer closed, {id:?}")
             }
         }
     }
@@ -240,15 +261,22 @@ pub struct Engine {
     next_peers: u64,
     outgoing: VecDeque<Frame>,
     closed: bool,
+    peer_closed: bool,
     over: bool,
 }
 
 impl Engine {
     /// An engine for the side of `contract` named `me`. In a contract that names one side, the
     /// side it does not name is any other.
-    #[must_use]
-    pub fn new(contract: Contract, me: &str) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Refuses a side the contract does not name, unless the contract names only one.
+    pub fn new(contract: Contract, me: &str) -> Result<Self, UnknownSide> {
+        if contract.sides().len() > 1 && !contract.sides().iter().any(|side| side == me) {
+            return Err(UnknownSide(me.to_owned()));
+        }
+        Ok(Self {
             contract,
             me: me.to_owned(),
             conversations: BTreeMap::new(),
@@ -256,8 +284,9 @@ impl Engine {
             next_peers: 0,
             outgoing: VecDeque::new(),
             closed: false,
+            peer_closed: false,
             over: false,
-        }
+        })
     }
 
     /// The contract this engine holds the session to.
@@ -268,6 +297,23 @@ impl Engine {
 
     fn who(&self, side: &str) -> Who {
         if side == self.me { Who::Me } else { Who::Peer }
+    }
+
+    /// Whether this side or the peer has given a conversation this id.
+    fn given(&self, id: ConversationId) -> bool {
+        match id.opener {
+            Who::Me => id.number < self.next_mine,
+            Who::Peer => id.number < self.next_peers,
+        }
+    }
+
+    /// The open conversation of this id.
+    fn live(&self, id: ConversationId) -> Result<&Conversation, Refusal> {
+        match self.conversations.get(&id) {
+            Some(conversation) if !conversation.ended => Ok(conversation),
+            _ if self.given(id) => Err(Refusal::Ended(id)),
+            _ => Err(Refusal::UnknownConversation(id)),
+        }
     }
 
     fn machine(&self, conversation: &Conversation) -> &Machine {
@@ -371,13 +417,7 @@ impl Engine {
         if self.over {
             return Err(Refusal::SessionOver);
         }
-        let conversation = self
-            .conversations
-            .get(&id)
-            .ok_or(Refusal::UnknownConversation(id))?;
-        if conversation.ended {
-            return Err(Refusal::Ended(id));
-        }
+        let conversation = self.live(id)?;
         let machine = self.machine(conversation);
         let state = &machine.states()[conversation.state];
         let mine = state.sender().map(|side| self.who(side)) == Some(Who::Me);
@@ -417,13 +457,7 @@ impl Engine {
         if self.over {
             return Err(Refusal::SessionOver);
         }
-        let conversation = self
-            .conversations
-            .get(&id)
-            .ok_or(Refusal::UnknownConversation(id))?;
-        if conversation.ended {
-            return Err(Refusal::Ended(id));
-        }
+        self.live(id)?;
         self.end(
             id,
             Position::Cancelled {
@@ -438,21 +472,35 @@ impl Engine {
         Ok(())
     }
 
-    /// Closes this side: it opens no more conversations, and those already open go on to their
-    /// ends.
+    /// Closes this side: it opens no more conversations, those already open go on to their
+    /// ends, and the peer is told.
     pub fn close(&mut self) {
+        if self.closed || self.over {
+            return;
+        }
         self.closed = true;
+        self.outgoing.push_back(Frame::Close);
+    }
+
+    /// Whether the session has finished: both sides have closed and no conversation is open, or
+    /// the session has ended.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.over
+            || (self.closed && self.peer_closed && self.conversations.values().all(|c| c.ended))
+    }
+
+    fn open_ids(&self) -> Vec<ConversationId> {
+        self.conversations
+            .iter()
+            .filter(|(_, c)| !c.ended)
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// Ends the session: each conversation still open ends as lost.
     pub fn lose(&mut self) {
-        let open: Vec<ConversationId> = self
-            .conversations
-            .iter()
-            .filter(|(_, c)| !c.ended)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in open {
+        for id in self.open_ids() {
             self.end(id, Position::Lost);
         }
         self.over = true;
@@ -464,33 +512,45 @@ impl Engine {
     /// this side found, and the peer is told. A frame for a conversation that has ended on this
     /// side is dropped: it may have crossed this side's end on its way.
     ///
+    /// A [`Frame::Fatal`] ends the session: each open conversation ends as a violation the peer
+    /// found.
+    ///
     /// # Errors
     ///
     /// When the frame is one no conversation can answer for, the session ends: each open
-    /// conversation ends as a violation this side found, and the problem is returned.
+    /// conversation ends as a violation this side found, the peer is sent [`Frame::Fatal`], and
+    /// the problem is returned.
     pub fn receive(&mut self, frame: Frame) -> Result<(), SessionViolation> {
         if self.over {
             return Ok(());
         }
         let result = self.take(frame);
         if result.is_err() {
-            let open: Vec<ConversationId> = self
-                .conversations
-                .iter()
-                .filter(|(_, c)| !c.ended)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in open {
-                self.violate(id, Who::Me);
-            }
-            self.over = true;
+            self.fatal(Who::Me);
+            self.outgoing.push_back(Frame::Fatal);
         }
         result
     }
 
+    /// Ends the session as a violation found by `found_by`.
+    fn fatal(&mut self, found_by: Who) {
+        for id in self.open_ids() {
+            self.end(id, Position::Violation { found_by });
+        }
+        self.over = true;
+    }
+
     fn take(&mut self, frame: Frame) -> Result<(), SessionViolation> {
-        let wire = match &frame {
-            Frame::Message { id, .. } | Frame::Cancel { id, .. } | Frame::Violation { id } => *id,
+        let wire = match frame {
+            Frame::Message { id, .. } | Frame::Cancel { id, .. } | Frame::Violation { id } => id,
+            Frame::Close => {
+                self.peer_closed = true;
+                return Ok(());
+            }
+            Frame::Fatal => {
+                self.fatal(Who::Peer);
+                return Ok(());
+            }
         };
         let id = ConversationId::from_wire(wire);
 
@@ -501,7 +561,10 @@ impl Engine {
             ..
         } = &frame
         {
-            if id.opener != Who::Peer || id.number < self.next_peers {
+            if self.peer_closed {
+                return Err(SessionViolation::OpenedAfterClose(wire));
+            }
+            if id.opener != Who::Peer || id.number != self.next_peers {
                 return Err(SessionViolation::BadNumber(wire));
             }
             let index = self
@@ -528,11 +591,7 @@ impl Engine {
             return Ok(());
         }
 
-        let opened = match id.opener {
-            Who::Me => id.number < self.next_mine,
-            Who::Peer => id.number < self.next_peers,
-        };
-        if !opened {
+        if !self.given(id) {
             return Err(SessionViolation::UnopenedConversation(wire));
         }
         let Some(conversation) = self.conversations.get(&id) else {
@@ -556,6 +615,7 @@ impl Engine {
                     found_by: Who::Peer,
                 },
             ),
+            Frame::Close | Frame::Fatal => unreachable!("taken above"),
         }
         Ok(())
     }
@@ -616,9 +676,15 @@ impl Engine {
         self.outgoing.pop_front()
     }
 
-    /// The next entry in a conversation's journal, in order.
+    /// The next entry in a conversation's journal, in order. Once a conversation has ended and
+    /// its last entry is taken, the engine holds nothing more for it.
     pub fn journal(&mut self, id: ConversationId) -> Option<Entry> {
-        self.conversations.get_mut(&id)?.journal.pop_front()
+        let conversation = self.conversations.get_mut(&id)?;
+        let entry = conversation.journal.pop_front();
+        if conversation.ended && conversation.journal.is_empty() {
+            self.conversations.remove(&id);
+        }
+        entry
     }
 
     /// The conversations whose journals have entries waiting.
@@ -651,7 +717,7 @@ impl Engine {
         self.conversations.get(&id).is_some_and(|c| !c.ended)
     }
 
-    /// The kind of a conversation.
+    /// The kind of a conversation, while the engine holds it.
     #[must_use]
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
         self.conversations.get(&id).map(|c| self.machine(c).name())

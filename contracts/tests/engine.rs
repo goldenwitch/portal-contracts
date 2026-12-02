@@ -17,8 +17,8 @@ kind note = rescue:Note(text)
 fn engines() -> (Engine, Engine) {
     let contract = check::check(CONTRACT).expect("contract");
     (
-        Engine::new(contract.clone(), "desk"),
-        Engine::new(contract, "rescue"),
+        Engine::new(contract.clone(), "desk").expect("desk"),
+        Engine::new(contract, "rescue").expect("rescue"),
     )
 }
 
@@ -316,8 +316,8 @@ fn both_sides_number_their_own_conversations() {
     let contract =
         check::check("kind ping = a:Ping b:Pong\nkind poke = b:Poke a:Ack\n").expect("contract");
     let (mut a, mut b) = (
-        Engine::new(contract.clone(), "a"),
-        Engine::new(contract, "b"),
+        Engine::new(contract.clone(), "a").expect("a"),
+        Engine::new(contract, "b").expect("b"),
     );
     let ping = a.open("ping", "Ping", vec![]).expect("ping");
     let poke = b.open("poke", "Poke", vec![]).expect("poke");
@@ -370,6 +370,98 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
         }),
         Ok(())
     );
+    assert!(desk.is_finished());
+
+    // The peer is told once, and its open conversations end as a violation it did not find.
+    assert_eq!(desk.transmit(), Some(Frame::Fatal));
+    assert_eq!(desk.transmit(), None);
+    rescue.receive(Frame::Fatal).expect("fatal");
+    assert_eq!(
+        journal(&mut rescue, peer(open)).last(),
+        Some(&Entry {
+            to: Position::Violation {
+                found_by: Who::Peer
+            },
+            message: None
+        })
+    );
+    assert!(rescue.is_finished());
+    assert_eq!(
+        rescue.send(peer(open), "Exited", vec![b"0".to_vec()]),
+        Err(Refusal::SessionOver)
+    );
+}
+
+#[test]
+fn a_conversation_opened_out_of_turn_ends_the_session() {
+    let opening = |number| Frame::Message {
+        id: WireId {
+            opened_by_sender: true,
+            number,
+        },
+        opens: Some("run_command".into()),
+        label: "Run".into(),
+        values: vec![b"x".to_vec()],
+    };
+    let (_, mut rescue) = engines();
+    let skipped = WireId {
+        opened_by_sender: true,
+        number: 1,
+    };
+    assert_eq!(
+        rescue.receive(opening(1)),
+        Err(SessionViolation::BadNumber(skipped))
+    );
+
+    let (_, mut rescue) = engines();
+    rescue.receive(opening(0)).expect("open");
+    let unopened = WireId {
+        opened_by_sender: true,
+        number: 1,
+    };
+    assert_eq!(
+        rescue.receive(Frame::Cancel {
+            id: unopened,
+            reason: vec![]
+        }),
+        Err(SessionViolation::UnopenedConversation(unopened))
+    );
+}
+
+#[test]
+fn an_ended_conversation_is_let_go_once_its_journal_is_taken() {
+    let (mut desk, mut rescue) = engines();
+    let id = desk
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    deliver(&mut desk, &mut rescue);
+    rescue
+        .send(peer(id), "Exited", vec![b"0".to_vec()])
+        .expect("Exited");
+    deliver(&mut rescue, &mut desk);
+    assert_eq!(desk.kind_of(id), Some("run_command"), "held until taken");
+    assert_eq!(journal(&mut desk, id).len(), 2);
+    assert_eq!(desk.kind_of(id), None, "let go once taken");
+    assert_eq!(desk.cancel(id, vec![]), Err(Refusal::Ended(id)));
+
+    // A frame that crossed the end is still recognized as late, and dropped.
+    desk.receive(Frame::Cancel {
+        id: WireId {
+            opened_by_sender: false,
+            number: id.number,
+        },
+        reason: vec![],
+    })
+    .expect("a late frame is dropped");
+    assert!(desk.journaled().is_empty());
+}
+
+#[test]
+fn an_engine_holds_a_side_its_contract_names() {
+    let contract = check::check(CONTRACT).expect("contract");
+    assert!(Engine::new(contract, "viewer").is_err());
+    let one_sided = check::check("kind note = a:Note(text)\n").expect("contract");
+    assert!(Engine::new(one_sided, "b").is_ok());
 }
 
 #[test]
@@ -472,4 +564,59 @@ fn a_closed_side_opens_nothing_and_lets_open_conversations_end() {
         .expect("Exited");
     deliver(&mut rescue, &mut desk);
     assert!(!desk.is_open(id));
+}
+
+#[test]
+fn closing_tells_the_peer_and_the_session_finishes_once_both_have_closed() {
+    let (mut desk, mut rescue) = engines();
+    let id = desk
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    desk.close();
+    desk.close();
+    assert!(matches!(desk.transmit(), Some(Frame::Message { .. })));
+    assert_eq!(desk.transmit(), Some(Frame::Close), "told once");
+    assert_eq!(desk.transmit(), None);
+    rescue
+        .receive(Frame::Message {
+            id: WireId {
+                opened_by_sender: true,
+                number: id.number,
+            },
+            opens: Some("run_command".into()),
+            label: "Run".into(),
+            values: vec![b"ls".to_vec()],
+        })
+        .expect("open");
+    rescue.receive(Frame::Close).expect("close");
+
+    // The closed side's peer may still open conversations, and the closed side answers them.
+    let note = rescue
+        .open("note", "Note", vec![b"bye".to_vec()])
+        .expect("note");
+    rescue.close();
+    assert!(!rescue.is_finished(), "desk's conversation is open there");
+    rescue
+        .send(peer(id), "Exited", vec![b"0".to_vec()])
+        .expect("Exited");
+    deliver(&mut rescue, &mut desk);
+    assert!(rescue.is_finished() && desk.is_finished());
+    assert!(!desk.is_open(peer(note)));
+
+    // The closed side opening anyway is a violation of the session.
+    let (_, mut rescue) = engines();
+    rescue.receive(Frame::Close).expect("close");
+    let late = WireId {
+        opened_by_sender: true,
+        number: 0,
+    };
+    assert_eq!(
+        rescue.receive(Frame::Message {
+            id: late,
+            opens: Some("run_command".into()),
+            label: "Run".into(),
+            values: vec![b"ls".to_vec()],
+        }),
+        Err(SessionViolation::OpenedAfterClose(late))
+    );
 }
