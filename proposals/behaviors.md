@@ -16,15 +16,15 @@ It does so through two bindings, one for each direction:
 - **Behaviors** carry the protocol into the world. A behavior is code the
   developer writes, which executes a change in the world, such as printing
   output, writing part of a file, or showing a frame, because a conversation
-  received a message or ended. It is started and forgotten: the protocol never
-  waits for it, and never learns how it went.
+  received a message or ended. It is started and forgotten: the protocol does
+  not wait for it or learn how it went.
 - **Sources** carry the world into the protocol. A source supplies this side's
   next message from the world, such as a program's output, a frame of the
   screen, or a keypress, when the protocol asks it for one.
 
 Both are disjoint from the state machine. The protocol layer decides each
-transition and checks each message a source supplies; behaviors and sources
-cannot change the machine or make it move other than through those checks.
+transition. Behaviors do not act on the protocol, and sources act on it by
+supplying messages, which the protocol layer checks before it moves.
 
 Where the effects of behaviors must happen in an order, or must be put
 together, that order lives with the developer and the protocol, such as in a
@@ -41,8 +41,8 @@ The behavior layer uses only what
 [the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
-and closing. It knows nothing of how the protocol layer reads, frames, paces,
-or checks. A conversation's states are the positions its grammar names
+and closing. It does not depend on how the protocol layer reads, frames,
+paces, or checks. A conversation's states are the positions its grammar names
 ([*Decisions*](contracts.md#decisions)).
 
 ## The model
@@ -55,8 +55,8 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   or ends that way, with the message. It binds to the message rather than to
   the state the message leads to, because a state a loop returns to is entered
   again for each message on the loop: in remote control, `Run` and each
-  `Stdout` that follows it lead to `running`. A behavior holds nothing shared
-  with other behaviors: what it needs comes in its message, or is in the
+  `Stdout` that follows it lead to `running`. The library gives behaviors no
+  state to share: what a behavior needs comes in its message, or is in the
   world.
 - **A source** is bound to states of a kind of conversation where this side
   moves. It is created when the conversation enters the first of them, from
@@ -73,15 +73,16 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   run finishes, on a timer, or after a number of entries. Entries the window
   passes over are consumed, and their credit returns, without starting
   anything. A window is local to this side: it changes which entries start
-  behaviors, never what the protocol does, so it is written in the
+  behaviors, not what the protocol does, so it is written in the
   application and not in the contract. A window whose trigger is its previous
   run finishing is the one binding whose behavior the behavior layer watches
-  finish; the protocol still waits for nothing.
+  finish; the protocol layer does not wait for it.
 
 The ends of a conversation are the protocol's own and the library's,
 cancelled, violation, and lost.
 An end starts the behaviors bound to it and drops the conversation's source;
-behaviors already started run on, since nothing recalls a behavior.
+behaviors already started run on, since the library does not stop a behavior
+it has started.
 
 Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
@@ -163,7 +164,7 @@ at that moment. In the second, `Frame` is paced with several messages of
 credit, so that frames are in flight while the viewer paints, and the viewer
 paints through a window: the newest `Frame`, each time its previous paint
 finishes. Frames that arrive during a paint are passed over, their credit
-returns, and the painter never learns how many there were. Input is its own
+returns, and the painter is not told how many there were. Input is its own
 conversation, since in `showing` only the sharer may send: the viewer's
 source supplies `Key` and `Click` from local input, and the sharer's
 behaviors inject them, in order where `input` is paced as the shell's
@@ -181,9 +182,9 @@ verdict   = rescue:Ok / rescue:Corrupt
 Each `Chunk` carries its offset, so the rescue side's behaviors each write
 their chunk where it belongs, in any order. The rescue side grants credit as
 writes complete, so the desk's source, which reads the file, is asked as fast
-as the rescue side's disk writes. A write that fails changes nothing in the
-protocol; at `verdict`, the rescue side's source checks the file against the
-hash and supplies `Corrupt`.
+as the rescue side's disk writes. A write that fails does not change the
+protocol's state; at `verdict`, the rescue side's source checks the file
+against the hash and supplies `Corrupt`.
 
 ## Outcomes
 
@@ -206,13 +207,13 @@ source starts the program once.
 
 The behavior layer starts the behaviors bound to an entry in the order of the
 journal, and does not wait for them, except where a window's trigger is its
-previous run finishing. A behavior that is slow, never returns, or fails,
-changes nothing in the protocol: the library goes on reading, its
+previous run finishing. A behavior that is slow, does not return, or fails,
+does not change the protocol's state: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
 meta-action, as for any other change in the world.
 
-*Shown by:* a behavior that never returns, and one that fails, leave their
+*Shown by:* a behavior that does not return, and one that fails, leave their
 conversations to reach the ends they would have reached otherwise; in the
 upload, a write that fails leads the rescue side's source to supply
 `Corrupt`.
@@ -221,13 +222,13 @@ upload, a write that fails leads the rescue side's source to supply
 
 The protocol layer asks a source for a message when its conversation is in a
 state where this side moves and its pacing allows a message, and not before.
-So a source never runs ahead of its peer, and on this side, at most one
-message per conversation waits to be sent.
+So a source is asked for no more than its peer's credit allows, and on this
+side, at most one message per conversation waits to be sent.
 
 *Shown by:* a source for a paced conversation, whose peer grants credit
 slowly, is asked once for each message the credit allows; in the screen
 example, the sharer's source is asked for a frame each time the viewer grants
-credit, and frames it never supplied are never queued.
+credit, and the sharer queues no frame it was not asked for.
 
 ### Paced by the world
 
@@ -278,12 +279,12 @@ its states, such as by a task cancelled while it awaits, ends its
 conversation, and no other; where the protocol lets this side cancel, the
 peer sees a cancellation.
 
-*Shown by:* a source that never answers holds back its own conversation, while
+*Shown by:* a source that does not answer holds back its own conversation, while
 others proceed and the member keeps reading; a source that fails ends its
 conversation and no other; a source dropped mid-conversation, including by a
 task cancelled while it awaits, reaches the peer as a cancellation.
 
-### Every end has a place
+### Ends can be bound
 
 Each way a conversation ends, the library's ends included, is a point a
 behavior can be bound to, so an application acts on a cancellation, a

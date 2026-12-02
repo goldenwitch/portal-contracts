@@ -9,8 +9,8 @@ holds both peers to it while it runs.
 Contracts build on [Portal](https://github.com/goldenwitch/portal), whose
 groups agree on their contracts through
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md),
-but only the Portal adapter knows Portal: the checker and the runtime know a
-stream and nothing else.
+and the Portal adapter is the crate that knows Portal: the checker and the
+runtime depend on a reliable, ordered byte stream.
 
 The work is at the stage of agreeing what contracts must do. Start with
 [the protocol layer's proposal](proposals/contracts.md).

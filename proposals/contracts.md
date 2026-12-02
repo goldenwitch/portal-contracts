@@ -109,7 +109,7 @@ stated result, it says so.
   Letting values index a protocol's structure, such as a loop counted by a
   number a message carries, makes even the equality of two protocols
   undecidable (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's
-  values never shape the machine.
+  values do not shape the machine.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time, for peers that follow it
   (Deniélou and Yoshida, CONCUR 2010, Corollary 3.9). A bound that sizes memory
@@ -256,10 +256,10 @@ are written are the same contract. Its names, of kinds of conversation, of
 rules, and of messages, are part of it: behaviors and sources bind to them, so
 two contracts that differ in a name are different contracts.
 
-Each machine has a finite set of states, all named in the contract, and a
-conversation's position is always one of them or one of the library's ends.
-What a peer sends moves a conversation between named states and never makes a
-new one, and the values a message carries never decide which states exist.
+Each machine has a finite set of states, named in the contract, and a
+conversation's position is one of them or one of the library's ends. A
+peer's message moves a conversation from one named state to another, and the
+values a message carries do not decide which states exist.
 So the states a conversation can be in are bounded, and known from the
 contract alone. What the library holds for a member, its open conversations,
 their journals and queued messages, and its outstanding credit, is finite at
@@ -399,7 +399,7 @@ conversations, and needs only this from the protocol layer:
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes never holds back the stream. Entries are consumed as their
+that code takes does not hold back the stream. Entries are consumed as their
 behaviors start, so a journal holds only what the behavior layer has yet to
 start, and a conversation without pacing costs the library no more than one
 with it; what such a conversation's behaviors cost is the application's, and
@@ -436,7 +436,7 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
 - **Positions are named.** The grammar names the positions of the machine it
   describes, which are the states the journal reports and sources bind to; how
   it names them is for its specification.
-- **Every rule can finish.** Each rule can derive a finite sentence; this is
+- **Each rule can finish.** Each rule can derive a finite sentence; this is
   the end-reachability check, made on the grammar without the library's ends.
 
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
@@ -454,8 +454,8 @@ outcome     = rescue:Exited(code) / rescue:Failed(reason)
 ### The journal is minimal
 
 Each conversation has a journal of its own, and an entry is the state entered
-and the message that led there, and nothing more. One conversation's entries
-then never wait behind another's. Protocols that add their own journal
+and the message that led there. One conversation's entries then do not wait
+behind another's. Protocols that add their own journal
 entries, or that act on windows of entries as part of the contract, are a
 later extension point, outside this proposal; an application's own windows
 over its journal are the behavior layer's. Should entries of different
