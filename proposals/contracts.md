@@ -1,8 +1,8 @@
 # Proposal: contracts
 
-Status: draft of intentions and outcomes, grounded in prior art. It names no
-mechanism yet: the mechanism comes once these are agreed, and is judged by
-them.
+Status: draft of intentions and outcomes, grounded in prior art. The mechanism
+comes once these are agreed, and is judged by them; the first decisions about
+it are recorded under *Decisions*.
 
 ## Purpose
 
@@ -367,21 +367,77 @@ progress together.
 The [behavior layer](behaviors.md) attaches application code to conversations,
 and needs only this from the protocol layer:
 
-- **Entering a state.** Each time a conversation enters a state of this side's
-  machine, the protocol layer says which conversation, which state, and the
-  message that led there. A conversation's entries come in the order its
-  machine passes through its states, once for each state entered, with
-  superseded messages collapsed as *Supersession* says. The library's ends,
-  cancelled, violation, and lost, are entered like any other state.
-- **Moving.** In a state where this side moves, the behavior layer gives a
-  message the state allows, and the protocol layer sends it when the
-  protocol's pacing allows.
+- **A journal of transitions.** Each time a conversation enters a state of
+  this side's machine, the protocol layer appends an entry to a journal: which
+  conversation, which state, and the message that led there. A conversation's
+  entries come in the order its machine passes through its states, once for
+  each state entered. The library's ends, cancelled, violation, and lost, are
+  entries like any other. The behavior layer reads the journal at its own
+  pace.
+- **Moving.** In a state where this side moves, the behavior layer submits a
+  message. The protocol layer checks that the state allows it, sends it when
+  the protocol's pacing allows, and journals the transition like any other.
 - **Opening, cancelling, and closing.** The behavior layer can open a
   conversation of a kind, cancel an open conversation with a reason where the
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes never holds back the stream.
+that code takes never holds back the stream. The journal holds a bounded
+number of entries the behavior layer has not yet read: credit returns to the
+peer as the behavior layer reads, so pacing follows what the application has
+handled. Unread entries for a superseding message are compacted to the newest,
+which is how *Supersession* reaches the behavior layer.
+
+## Decisions
+
+These are the first decisions about the mechanism, each with the outcomes it
+serves.
+
+### Conversations are written as grammars
+
+A protocol writes each kind of conversation as a grammar whose terminals are
+messages, each with the side that sends it, and a conversation is valid when
+its messages, in order, are a sentence of the grammar. The notation is that of
+parsing expression grammars, with rules, sequence, alternatives, and
+repetition, but its meaning is a deterministic regular grammar, not a PEG:
+
+- **Regular.** A rule may refer to itself, or to a rule that leads back to
+  it, only as the last thing it does. So the grammar describes a finite
+  machine, and *Machines are finite* holds.
+- **One sender per choice.** At each choice, whether between alternatives or
+  between repeating and going on, the first message of each way forward is
+  sent by the same side, and their labels are distinct. So the alternatives
+  never overlap, their order does not matter, and each state has one side that
+  may send.
+- **No lookahead.** A side cannot act on messages it has not received, so the
+  notation has no lookahead predicates.
+- **Each choice begins a rule.** A choice is always the start of a named rule,
+  so each point where a side decides has a name, and rule names are the states
+  the journal reports and behaviors bind to.
+- **Every rule can finish.** Each rule can derive a finite sentence; this is
+  the end-reachability check, made on the grammar without the library's ends.
+
+*Serves:* *State machines*, the foundation, *Supersession* (a superseding
+message is a repeated message, which leads back to its own state), and the
+behavior layer's *Bound by state*.
+
+For instance:
+
+```text
+run_command = desk:Run(argv) running
+running     = output running / outcome
+output      = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+outcome     = rescue:Exited(code) / rescue:Failed(reason)
+```
+
+### The journal is minimal
+
+A journal entry is the conversation, the state entered, and the message that
+led there, and nothing more. Protocols that add their own journal entries, or
+that act on windows of entries, are a later extension point, outside this
+proposal.
+
+*Serves:* the interface the behavior layer builds on, and *Isolated*.
 
 ## Beyond prior art
 

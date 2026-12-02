@@ -20,9 +20,12 @@ remote control and remote screen, are written as behaviors on this layer.
 
 The behavior layer uses only what
 [the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
-entering a state, moving with a message the state allows, and opening,
-cancelling, and closing. It knows nothing of how the protocol layer reads,
-frames, paces, or checks.
+a journal of the transitions its conversations make, submitting a message
+where this side moves, and opening, cancelling, and closing. It reads the
+journal at its own pace, and runs the behavior bound to each state an entry
+reports. It knows nothing of how the protocol layer reads, frames, paces, or
+checks. A conversation's states are the named rules of its grammar
+([*Decisions*](contracts.md#decisions)).
 
 ## The model
 
