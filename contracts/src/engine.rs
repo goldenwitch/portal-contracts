@@ -976,6 +976,34 @@ impl Engine {
             .collect()
     }
 
+    /// The bytes of the peer's values, and of its reasons for cancelling, in the journals'
+    /// entries not yet taken: what the contract's *Capped* bound, where it has one, is about.
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        let bytes = |entry: &Entry| -> usize {
+            match entry {
+                Entry {
+                    message: Some(sent),
+                    ..
+                } if sent.by == Who::Peer => sent.values.iter().map(Vec::len).sum(),
+                Entry {
+                    to:
+                        Position::Cancelled {
+                            by: Who::Peer,
+                            reason,
+                        },
+                    ..
+                } => reason.len(),
+                _ => 0,
+            }
+        };
+        self.conversations
+            .values()
+            .flat_map(|c| &c.journal)
+            .map(|entry| bytes(entry) as u64)
+            .sum()
+    }
+
     /// Whether a conversation is open: opened, and not yet ended on this side.
     #[must_use]
     pub fn is_open(&self, id: ConversationId) -> bool {

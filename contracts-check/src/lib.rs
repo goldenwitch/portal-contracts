@@ -59,12 +59,14 @@
 
 extern crate alloc;
 
+mod capped;
 mod machine;
 mod syntax;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
+pub use capped::{Capped, Uncapped};
 pub use syntax::{Field, Message};
 
 /// Reads and judges a contract.
@@ -110,6 +112,19 @@ impl Contract {
     #[must_use]
     pub fn message(&self, label: &str) -> Option<&Message> {
         self.messages.get(label)
+    }
+
+    /// What the peer can make `side` hold, if the contract is capped for it, or each reason it
+    /// is not. The bound counts the bytes of the peer's values in the journals of conversations
+    /// open at once; what the side itself sends, and what its application has taken from the
+    /// journals, are not the peer's doing and are outside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns each kind of conversation, or value, that keeps the contract from being capped
+    /// for this side.
+    pub fn capped(&self, side: &str) -> Result<Capped, Vec<Uncapped>> {
+        capped::capped(self, side)
     }
 
     /// The contract in canonical form: two writings of one contract have the same canonical
