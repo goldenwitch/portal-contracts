@@ -68,6 +68,8 @@ for a side: this side's move, or the peer's. The bindings follow that split.
 
 The ends of a conversation are the protocol's own, finishing or failing with a
 reason the protocol names, and the library's, cancelled, violation, and lost.
+An end starts the behaviors bound to it and drops the conversation's source;
+behaviors already started run on, since nothing recalls a behavior.
 
 Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation

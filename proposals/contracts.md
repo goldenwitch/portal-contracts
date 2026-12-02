@@ -172,7 +172,7 @@ distinct labels. A protocol in which either side may begin writes a message
 that decides whose turn it is. An end can be finishing, or failing with one of
 the reasons the protocol names.
 
-*Shown by:* a fire-and-forget conversation, which ends for its sender once the
+*Shown by:* a one-way conversation, which ends for its sender once the
 message is sent and for its receiver once it arrives; and a request whose
 answer is acknowledged, so that both sides end knowing the outcome. A machine
 with a state from which both sides may send is refused when the contract is
@@ -194,8 +194,8 @@ when the other side was about to send.
 ### Pacing
 
 A protocol can say, for each kind of conversation, whether the receiver paces
-the sender with credit, and the most messages the sender may be ahead of what
-the receiver has taken, which is at least one. Credit counts messages, is
+the sender with credit, and the most messages the receiver may grant beyond
+those it has consumed, which is at least one. Credit counts messages, is
 cumulative as RSocket's `REQUEST_N` is, is granted by the receiver, only
 grows, and is settled when the conversation ends, as in RFC 9000 §4.
 
@@ -317,8 +317,8 @@ order they were sent.
   lost, is not accepted, and neither is one with a transition to a state it
   does not name;
 - across the demonstrations, each conversation reaches one end on each side,
-  including when a behavior or a source fails, when the peer cancels, and when the portal
-  breaks; after both sides close and the conversations open then reach their
+  including when a behavior or a source fails, when the peer cancels, and
+  when the portal breaks; after both sides close and the conversations open then reach their
   ends, no conversation is open on either side. A conversation whose machine
   lets it continue indefinitely stays open after a close until it ends; how it
   can be made to end is an open decision.
