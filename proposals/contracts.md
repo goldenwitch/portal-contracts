@@ -92,6 +92,11 @@ What prior art settles for contracts:
   and keeps waiting gives safety but lets a hostile peer stall the honest side
   (Bocchi et al., TCS 2017); one that turns the violation into a signal ends
   it (van den Heuvel, Pérez, Dobre 2023). Contracts take the second.
+- **Machines are finite.** Each result above is about finite state machines.
+  Letting values index a protocol's structure, such as a loop counted by a
+  number a message carries, makes even the equality of two protocols
+  undecidable (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's
+  values never shape the machine.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time (Deniélou and Yoshida, CONCUR
   2010), and is a bound over each schedule, not one that some schedule meets.
@@ -109,12 +114,6 @@ What prior art settles for contracts:
   stream across tunnels without loss or repetition within its
   `rejoin_budget_seconds` (Step 12), so the conversations see one ordered
   channel, the setting the results above assume.
-- **In Rust, drop is a protocol event.** Typestate can forbid a wrong move but
-  cannot make a conversation finish, because Rust's types are affine. Each
-  Rust session-type library had to decide what a dropped endpoint means:
-  `sesh` and MultiCrusty make it a cancellation the peer observes (Kokke 2019;
-  Lagaillardie et al. 2022), where others panic or report it only at run
-  time.
 
 ## Two parts
 
@@ -123,8 +122,8 @@ This proposal is the protocol layer, and its outcomes come in two parts:
 - **A. What a protocol can say.** The choices a contract can express, so that
   each protocol makes its own.
 - **B. What the library holds to.** One foundation that holds for any contract
-  the library accepts, and guarantees that a protocol, an application, or a
-  community opts into.
+  the library accepts, and guarantees that a protocol or a community opts
+  into.
 
 The behavior layer has its own proposal, [behaviors](behaviors.md).
 
@@ -250,6 +249,13 @@ the community and group were minted, so both members hold the same one. A
 contract has one canonical form, so two contracts that differ only in how they
 are written are the same contract.
 
+Each machine has a finite set of states, all named in the contract, and a
+conversation's position is always one of them or one of the library's ends.
+What a peer sends moves a conversation between named states and never makes a
+new one, and the values a message carries never decide which states exist.
+So the states a conversation can be in are bounded, and known from the
+contract alone.
+
 Each side tracks its own position in that machine from what it has itself
 sent and received, and the two positions may differ while messages are in
 flight. Because each state has one side that may send and distinct labels,
@@ -286,7 +292,8 @@ order they were sent.
 - each way the peer written to break the contract breaks it is detected by
   the member it sends to, which ends the conversation;
 - a machine with a state from which no end can be reached, checked without
-  lost, is not accepted;
+  lost, is not accepted, and neither is one with a transition to a state it
+  does not name;
 - across the demonstrations, each conversation reaches one end on each side,
   including when a handler fails, when the peer cancels, and when the portal
   breaks; after both sides close, no conversation is open on either side.
@@ -313,22 +320,6 @@ before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose handlers are all
 busy goes on reading messages. A protocol with a conversation that has no
 pacing, or a value with no largest size, is reported as not capped, naming it.
-
-#### Typed
-
-Opted into by an application, for the handlers and senders it creates.
-Application code sends and receives values of its own types, and a mismatch
-between those types and the contract is reported when the handler or sender
-is created, before the session carries a message for it. Dropping a handle
-before its conversation ends cancels the conversation, and the peer sees the
-cancellation. An application that does not opt in works with the contract's
-values directly.
-
-*Shown by:* a typed handler whose types match its contract is accepted and
-runs; one whose types do not match is refused when it is registered; a handle
-dropped mid-conversation, including by a task cancelled while it awaits,
-reaches the peer as a cancellation; an untyped handler receives the same
-messages as values.
 
 #### Resilient
 
@@ -413,8 +404,6 @@ in flight, and checks that cannot pass for every machine.
   bytes.
 - **A ceiling with obligations.** The literature constrains the shape of a
   sub-protocol; a ceiling here also requires guarantees.
-- **Cancellation of an async task.** No library or paper analyses a task
-  cancelled while it awaits; *Typed* makes it a cancellation the peer sees.
 
 ## How the work proceeds
 

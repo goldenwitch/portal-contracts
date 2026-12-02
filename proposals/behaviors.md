@@ -93,6 +93,22 @@ violation, or a lost connection where it handles a finish.
 way, in each of the demonstrations of
 [the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine).
 
+### Typed
+
+Opted into by an application, for the behaviors it binds. Behaviors receive
+and return values of the application language's own types, and a mismatch
+between those types and the contract is reported when the behaviors are
+bound, before the session carries a message for them. What application code
+holds for a conversation, when dropped before the conversation ends, cancels
+it, and the peer sees the cancellation. An application that does not opt in
+works with the contract's values directly.
+
+*Shown by:* typed behaviors whose types match the contract are accepted and
+run; ones whose types do not match are refused when they are bound; a
+conversation whose application-side handle is dropped mid-conversation,
+including by a task cancelled while it awaits, reaches the peer as a
+cancellation; untyped behaviors receive the same messages as values.
+
 ## Building on prior art
 
 This layer's prior art is a different body of work from the protocol layer's
@@ -107,8 +123,17 @@ session types, and its survey comes next:
 - **Actors and supervision,** where a failing piece of work ends without
   taking down the rest, such as Erlang/OTP.
 
+- **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
+  make a conversation finish, because Rust's types are affine. Each Rust
+  session-type library had to decide what a dropped endpoint means: `sesh` and
+  MultiCrusty make it a cancellation the peer observes (Kokke 2019;
+  Lagaillardie et al. 2022), where others panic or report it only at run
+  time.
+
 As in the protocol layer, each outcome will name the result it rests on, or
-state that it goes beyond prior art and owes its own argument.
+state that it goes beyond prior art and owes its own argument. One already
+goes beyond it: no library or paper analyses an async task cancelled while it
+awaits, and *Typed* makes that a cancellation the peer sees.
 
 ## Open questions
 
@@ -119,9 +144,6 @@ state that it goes beyond prior art and owes its own argument.
   state, and how that context begins and ends with the conversation.
 - **Meta-actions in code.** How application code holds and uses open, cancel,
   and close, from a behavior or from outside one.
-- **Where *Typed* belongs.** The protocol layer's *Typed* guarantee describes
-  how application code binds to a contract, which is this layer's concern, and
-  may move here.
 
 ## How the work proceeds
 
