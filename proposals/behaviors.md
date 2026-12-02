@@ -65,6 +65,16 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   the state allows. It is dropped when the conversation leaves those states or
   ends. A source is where state that lasts across messages lives, such as the
   program whose output it reads.
+- **A window** is a behavior bound to a selection over a conversation's
+  journal, such as the newest `Frame`, rather than to each message, together
+  with a trigger that says when the selection fires next: when its previous
+  run finishes, on a timer, or after a number of entries. Entries the window
+  passes over are consumed, and their credit returns, without starting
+  anything. A window is local to this side: it changes which entries start
+  behaviors, never what the protocol does, so it is written in the
+  application and not in the contract. A window whose trigger is its previous
+  run finishing is the one binding whose behavior the behavior layer watches
+  finish; the protocol still waits for nothing.
 
 The ends of a conversation are the protocol's own, finishing or failing with a
 reason the protocol names, and the library's, cancelled, violation, and lost.
@@ -117,11 +127,16 @@ showing = sharer:Frame(image) showing / sharer:Stopped
 input   = viewer:Key(code) input / viewer:Click(x, y) input / viewer:Done
 ```
 
-`Frame` is paced with one message of credit, and supersedes. The sharer's
-source for `showing` captures the screen when it is asked. The viewer's
-behavior for `Frame` paints it and, when it finishes, grants one more credit.
-So the sharer is asked for a frame when the viewer is ready for one, and each
-frame it sends is the screen at that moment. Input is its own conversation,
+The viewer can keep its screen current in two ways. In the first, `Frame` is
+paced with one message of credit. The sharer's source for `showing` captures
+the screen when it is asked, and the viewer's behavior for `Frame` paints it
+and, when it finishes, grants one more credit. So the sharer is asked for a
+frame when the viewer is ready for one, and each frame it sends is the screen
+at that moment. In the second, `Frame` is paced with several messages of
+credit, so that frames are in flight while the viewer paints, and the viewer
+paints through a window: the newest `Frame`, each time its previous paint
+finishes. Frames that arrive during a paint are passed over, their credit
+returns, and the painter never learns how many there were. Input is its own conversation,
 since in `showing` only the sharer may send: the viewer's source supplies
 `Key` and `Click` from local input, and the sharer's behaviors inject them.
 
@@ -161,7 +176,8 @@ source starts the program once.
 ### Fired and forgotten
 
 The behavior layer starts the behaviors bound to an entry in the order of the
-journal, and does not wait for them. A behavior that is slow, never returns,
+journal, and does not wait for them, except where a window's trigger is its
+previous run finishing. A behavior that is slow, never returns,
 or fails, changes nothing in the protocol: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
@@ -193,6 +209,21 @@ world. Unless it does, the library grants credit as it starts behaviors.
 *Shown by:* in the upload, a receiver whose writes are slow paces its sender
 to the speed of the writes; the same receiver, leaving credit to the library,
 is sent chunks as fast as it starts behaviors.
+
+### Windows
+
+A behavior can be bound to a window over its conversation's journal: a
+selection, such as the newest entry for a message, and a trigger, such as its
+previous run finishing. The window starts its behavior with what the selection
+holds when the trigger fires, and consumes the entries it passes over, which
+returns their credit. The protocol layer journals each message either way, so
+both sides' positions are the same with a window as without one.
+
+*Shown by:* the screen example with several messages of credit, whose viewer
+paints slower than its sharer sends: the viewer paints the newest frame each
+time a paint finishes, paints never overlap, and the sharer, its credit
+returned for the frames passed over, is not held back by them; the same
+viewer bound to each `Frame` instead starts a paint for each.
 
 ### Complete before running
 
@@ -260,6 +291,12 @@ covers has been read for this proposal; the rest is not yet surveyed.
 - **Demand-driven streams,** where a consumer's demand decides when a producer
   is asked for its next element, such as Reactive Streams and RSocket's
   `REQUEST_N`, which *Asked, not pushed* and *Paced by the world* follow.
+- **Newest-value delivery,** such as DDS `KEEP_LAST` and RSocket's `LEASE`,
+  which a later one overrides. Not yet surveyed. The protocol layer's survey
+  found no session-type model of it, and that a superseded message in the
+  protocol is an orphan message (Deniélou and Yoshida 2013, Definition 2.4);
+  a window keeps each message in the protocol, and selects among them on one
+  side, so the protocol layer's results are untouched.
 - **Actors and supervision,** where a failing piece of work ends without
   taking down the rest, such as Erlang/OTP. Not yet surveyed.
 - **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
@@ -284,6 +321,10 @@ awaits, and *Typed* makes that a cancellation the peer sees.
   cancel, and close, from a behavior, a source, or outside both.
 - **Ending without cancellation.** What the peer sees when a source fails or
   is dropped, in a conversation the protocol does not let this side cancel.
+- **Other windows.** Selections that hold several entries, such as the last
+  few, and windows across conversations, which would need the entries of a
+  session's journals put in one order, such as by a sequence number shared
+  across them ([*The journal is minimal*](contracts.md#the-journal-is-minimal)).
 - **Moves with no choice.** A state where this side sends one message, such as
   the second message of a sequence, has no name of its own in the grammar,
   yet a source supplies its value there and a typed source needs to name it.

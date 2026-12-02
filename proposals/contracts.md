@@ -218,26 +218,6 @@ and one whose conversations take turns; in the first, a small message sent
 while a transfer keeps the stream full waits behind no more than the amount
 the contract says, however large the transfer is.
 
-### Supersession
-
-A protocol can say that a message supersedes the one before it. A superseding
-message leads from a state back to that same state, so consecutive messages of
-its label take the receiver round the same loop. When several of them are
-waiting for the receiver, it enters the state they lead to once, with the
-newest, and the older ones are discarded unseen: its behavior cannot know how
-many there were. Skipping identical trips round a loop leaves
-the receiver at the position it would have reached, so its position stays
-consistent with the sender's. A message of another label between them is kept
-in order, and ends the run that is superseded.
-
-*Shown by:* a conversation that sends a superseding message in a loop, beside
-one that sends the same loop without supersession; a receiver slower than its
-sender enters the state of the first with the newest message each time, and
-the state of the second once per message, in order; a message of another label
-sent between superseding ones arrives in its place; and a protocol that
-declares supersession on a message that does not lead back to its own state is
-refused when the contract is checked.
-
 ### Sizes and limits
 
 A protocol can say how large each value it carries may be, and how many
@@ -301,8 +281,8 @@ protocol that needs its conversations to end writes machines without cycles.
 A member that closes starts no new conversations and lets those already open
 on its side end.
 
-The runtime carries what the contract says: its cancellation, pacing,
-precedence, and supersession. Within a conversation, messages arrive in the
+The runtime carries what the contract says: its cancellation, pacing, and
+precedence. Within a conversation, messages arrive in the
 order they were sent.
 
 *Shown by:*
@@ -424,9 +404,10 @@ start, and a conversation without pacing costs the library no more than one
 with it; what such a conversation's behaviors cost is the application's, and
 is why *Capped* reports it. An application that grants credit itself,
 such as when a write it started completes, makes the peer's pace follow what
-it has done in the world. Entries for a superseding message that wait to be
-consumed are compacted to the newest, and the credit for each one discarded
-returns then; this is how *Supersession* reaches the behavior layer.
+it has done in the world. The protocol layer journals each message it
+receives; an application that wants only the newest of a run of messages, such
+as a viewer's frames, selects it from the journal in the behavior layer,
+through a window.
 
 ## Decisions
 
@@ -457,9 +438,8 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
 - **Every rule can finish.** Each rule can derive a finite sentence; this is
   the end-reachability check, made on the grammar without the library's ends.
 
-*Serves:* *State machines*, the foundation, *Supersession* (a superseding
-message is a repeated message, which leads back to its own state), and the
-behavior layer's *Bound to the protocol's points*.
+*Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
+the protocol's points*.
 
 For instance:
 
@@ -475,8 +455,9 @@ outcome     = rescue:Exited(code) / rescue:Failed(reason)
 Each conversation has a journal of its own, and an entry is the state entered
 and the message that led there, and nothing more. One conversation's entries
 then never wait behind another's. Protocols that add their own journal
-entries, or that act on windows of entries, are a later extension point,
-outside this proposal. Should entries of different conversations ever need to
+entries, or that act on windows of entries as part of the contract, are a
+later extension point, outside this proposal; an application's own windows
+over its journal are the behavior layer's. Should entries of different conversations ever need to
 be put in one order, a sequence number shared across a session's journals,
 increasing with each entry, would let them be interlaced; it is not added
 until something needs it.
@@ -501,9 +482,6 @@ in flight, and checks that cannot pass for every machine.
 - **Precedence as a bound.** Prior art treats precedence as advice (RFC 9218);
   *Precedence* promises a bound, in bytes, on how much of other conversations'
   data a message waits behind on the stream.
-- **Supersession as intended.** The literature treats discarded messages as
-  failures to survive; contracts discard superseded messages by design, on a
-  loop, with an argument of their own that the two positions stay consistent.
 - **Byte-level bounds.** The literature bounds messages; *Capped* bounds
   bytes.
 - **A ceiling with obligations.** The literature constrains the shape of a
