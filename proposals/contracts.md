@@ -172,9 +172,10 @@ A protocol writes each kind of conversation it has as a state machine: its
 states, which side may send in each state, which messages it may send there
 and the state each leads to, and which states are ends. Each state that is not
 an end has one side that may send, and the messages leaving a state have
-distinct labels. A protocol in which either side may begin writes a message
-that decides whose turn it is. An end can be finishing, or failing with one of
-the reasons the protocol names.
+distinct labels. A conversation is opened by sending its first message, so the
+side that moves in its initial state is the side that opens it. A protocol
+that fails a conversation says so with a message of its own, after which the
+conversation ends.
 
 *Shown by:* a one-way conversation, which ends for its sender once the
 message is sent and for its receiver once it arrives; and a request whose
@@ -432,9 +433,9 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
   may send.
 - **No lookahead.** A side cannot act on messages it has not received, so the
   notation has no lookahead predicates.
-- **Each choice begins a rule.** A choice is always the start of a named rule,
-  so each point where a side decides has a name, and rule names are the states
-  the journal reports and sources bind to.
+- **Positions are named.** The grammar names the positions of the machine it
+  describes, which are the states the journal reports and sources bind to; how
+  it names them is for its specification.
 - **Every rule can finish.** Each rule can derive a finite sentence; this is
   the end-reachability check, made on the grammar without the library's ends.
 

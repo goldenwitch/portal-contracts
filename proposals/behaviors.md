@@ -42,7 +42,7 @@ The behavior layer uses only what
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
 and closing. It knows nothing of how the protocol layer reads, frames, paces,
-or checks. A conversation's states are the named rules of its grammar
+or checks. A conversation's states are the positions its grammar names
 ([*Decisions*](contracts.md#decisions)).
 
 ## The model
@@ -78,8 +78,8 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   run finishing is the one binding whose behavior the behavior layer watches
   finish; the protocol still waits for nothing.
 
-The ends of a conversation are the protocol's own, finishing or failing with a
-reason the protocol names, and the library's, cancelled, violation, and lost.
+The ends of a conversation are the protocol's own and the library's,
+cancelled, violation, and lost.
 An end starts the behaviors bound to it and drops the conversation's source;
 behaviors already started run on, since nothing recalls a behavior.
 
@@ -354,9 +354,6 @@ awaits, and *Isolated* makes that a cancellation the peer sees.
   few, and windows across conversations, which would need the entries of a
   session's journals put in one order, such as by a sequence number shared
   across them ([*The journal is minimal*](contracts.md#the-journal-is-minimal)).
-- **Moves with no choice.** A state where this side sends one message, such as
-  the second message of a sequence, has no name of its own in the grammar,
-  yet a source supplies its value there and a typed source needs to name it.
 
 ## How the work proceeds
 
