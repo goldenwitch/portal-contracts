@@ -32,7 +32,8 @@ built against them. Start with
 - [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
   its own with no I/O, which judges a contract and builds its state machines.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
-  contract; its engine holds one side, with no I/O.
+  contract; its engine holds one side, with no I/O, and its wire module puts
+  frames on a byte stream.
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
   one crate that knows Portal.
 

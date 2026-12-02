@@ -4,10 +4,11 @@
 //! transport beyond that stream.
 //!
 //! Its core is the [`Engine`]: one member's side of a session, held to a contract the checker
-//! accepted, with no I/O.
+//! accepted, with no I/O. [`wire`] puts its frames on the byte stream and reads them back.
 #![forbid(unsafe_code)]
 
 mod engine;
+pub mod wire;
 
 pub use contracts_check::{self as check, Contract};
 pub use engine::{
