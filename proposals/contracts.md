@@ -254,7 +254,9 @@ conversation's position is always one of them or one of the library's ends.
 What a peer sends moves a conversation between named states and never makes a
 new one, and the values a message carries never decide which states exist.
 So the states a conversation can be in are bounded, and known from the
-contract alone.
+contract alone. A member's whole state, its open conversations, their queued
+messages, and its outstanding credit, is finite at each moment of a session;
+a bound on it known before the session starts is what *Capped* adds.
 
 Each side tracks its own position in that machine from what it has itself
 sent and received, and the two positions may differ while messages are in
