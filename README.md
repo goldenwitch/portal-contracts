@@ -9,22 +9,25 @@ holds both peers to it while it runs.
 Contracts build on [Portal](https://github.com/goldenwitch/portal), whose
 groups agree on their contracts through
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md),
-but only the Portal adapter knows Portal: the checker and the runtime know a
-stream and nothing else.
+and the Portal adapter is the crate that knows Portal: the checker and the
+runtime depend on a reliable, ordered byte stream.
 
 The work is at the stage of agreeing what contracts must do. Start with
-[the proposal](proposals/contracts.md).
+[the protocol layer's proposal](proposals/contracts.md).
 
 ## Repository map
 
-- [Proposal](proposals/contracts.md): the intentions and outcomes contracts
-  are to meet, grounded in prior art, before any mechanism.
+- Proposals: the intentions and outcomes contracts are to meet, grounded in
+  prior art, before any mechanism. [Contracts](proposals/contracts.md) is the
+  protocol layer, which writes protocols down, judges them, and holds both
+  sides to them; [behaviors](proposals/behaviors.md) is the layer where
+  developers connect their application to it, in both directions.
 - [Specifications](spec/index.md): the normative documents, which follow once
-  the proposal is agreed.
+  the proposals are agreed.
 - [Research](research/): surveys of the session-types literature behind the
-  proposal, with their notes. The
+  proposals, with their notes. The
   [full-text survey](research/reports/multiparty-session-types-survey-2.md) is
-  the one the proposal cites.
+  the one the protocol layer's proposal cites.
 - [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
   its own with no I/O, which judges a contract and reports what it guarantees.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
