@@ -51,32 +51,31 @@ Because each state has one side that may send, each state is one of two kinds
 for a side: this side's move, or the peer's. The bindings follow that split.
 
 - **A behavior** is bound to a message a kind of conversation receives, or to
-  one of its ends, and is started when the conversation receives that message
-  or ends that way, with the message. It binds to the message rather than to
-  the state the message leads to, because a state a loop returns to is entered
-  again for each message on the loop: in remote control, `Run` and each
-  `Stdout` that follows it lead to `running`. The library gives behaviors no
-  state to share: what a behavior needs comes in its message, or is in the
-  world.
+  one of its ends, and is started when the conversation receives that message or
+  ends that way, with the message. It binds to the message rather than to the
+  state the message leads to, because a state a loop returns to is entered again
+  for each message on the loop, whichever message it was. The library gives
+  behaviors no state to share: what a behavior needs comes in its message, or is
+  in the world.
 - **A source** is bound to states of a kind of conversation where this side
-  moves. It is created when the conversation enters the first of them, from
-  the message that led there, or, where that is the conversation's initial
-  state, from what the application gave when it opened the conversation, such
-  as the command a user typed. It is asked for the next message while the
-  conversation is in them and its pacing allows one; it answers with a message
-  the state allows. It is dropped when the conversation leaves those states or
-  ends. A source is where state that lasts across messages lives, such as the
-  program whose output it reads.
-- **A window** is a behavior bound to a selection over a conversation's
-  journal, such as the newest `Frame`, rather than to each message, together
-  with a trigger that says when the selection fires next: when its previous
-  run finishes, on a timer, or after a number of entries. Entries the window
-  passes over are consumed, and their credit returns, without starting
-  anything. A window is local to this side: it changes which entries start
-  behaviors, not what the protocol does, so it is written in the
-  application and not in the contract. A window whose trigger is its previous
-  run finishing is the one binding whose behavior the behavior layer watches
-  finish; the protocol layer does not wait for it.
+  moves. It is created when the conversation enters the first of them, from the
+  message that led there, or, where that is the conversation's initial state,
+  from what the application gave when it opened the conversation, such as the
+  command a user typed. It is asked for the next message while the conversation
+  is in them and its pacing allows one; it answers with a message the state
+  allows. It is dropped when the conversation leaves those states or ends. A
+  source is where state that lasts across messages lives, such as the program
+  whose output it reads.
+- **A window** is a behavior bound to a selection over a conversation's journal,
+  such as the newest entry for a message, rather than to each message, together
+  with a trigger that says when the selection fires next: when its previous run
+  finishes, on a timer, or after a number of entries. Entries the window passes
+  over are consumed, and their credit returns, without starting anything. A
+  window is local to this side: it changes which entries start behaviors, not
+  what the protocol does, so it is written in the application and not in the
+  contract. A window whose trigger is its previous run finishing is the one
+  binding whose behavior the behavior layer watches finish; the protocol layer
+  does not wait for it.
 
 The ends of a conversation are the protocol's own and the library's,
 cancelled, violation, and lost.
@@ -95,99 +94,6 @@ outside the states it moves in:
   side cancel it;
 - **close** the session: open no more conversations, and let those open end.
 
-## Examples
-
-These are illustrations of the model, not the library's interface.
-
-### Running a command
-
-```text
-run_command = desk:Run(argv) running
-running     = output running / outcome
-output      = rescue:Stdout(bytes) / rescue:Stderr(bytes)
-outcome     = rescue:Exited(code) / rescue:Failed(reason)
-```
-
-| Side   | Binding  | Bound to           | What it does                                  |
-| ------ | -------- | ------------------ | --------------------------------------------- |
-| desk   | source   | `run_command`      | supplies `Run` with the command the user gave |
-| rescue | source   | `running`          | created from `Run`: runs it, supplies output  |
-| desk   | behavior | `Stdout`, `Stderr` | prints the bytes                              |
-| desk   | behavior | `Exited`, `Failed` | shows how the program ended                   |
-
-The rescue side's source starts the program when it is created, and supplies
-`Stdout` and `Stderr` from its pipes and `Exited` when it exits. A program
-that cannot start becomes `Failed` from the same source. When the desk
-cancels, the rescue side's source is dropped, and dropping it stops the
-program. The two `Stdout` messages of a run are printed by two behaviors,
-which may finish in either order. A desk that needs its output in order puts
-that order in the protocol, as the shell below does for keystrokes: it paces
-`running` with one message of credit, which it grants when a print finishes,
-and the rescue side's source supplies all the output since it was last
-asked.
-
-### Working in a shell
-
-```text
-shell    = desk:Open(name, rows, cols) attached
-attached = rescue:Output(bytes) attached / rescue:Exited(code)
-typing   = desk:Keys(name, bytes) typing / desk:Resize(name, rows, cols) typing
-         / desk:Done
-```
-
-Output and input are two conversations, since in `attached` only the rescue
-side may send, and neither depends on the other's state: they meet in the
-world, at a terminal both name. The rescue side's source for `attached` is
-created from `Open`: it starts a shell on a terminal registered under the
-name, and supplies its output. The rescue side's behaviors for `Keys` and
-`Resize` write to the terminal of that name, as any program on the machine
-could. Keystrokes have to reach the terminal in order, and that order lives in
-the protocol: `typing` is paced with one message of credit, which the rescue
-side grants when a write completes. The desk's source is asked for keys only
-then, and supplies everything typed since it was last asked, so keys that
-arrive quickly travel together rather than waiting on each other.
-
-### Sharing a screen
-
-```text
-screen  = viewer:Watch(width, height) showing
-showing = sharer:Frame(image) showing / sharer:Stopped
-input   = viewer:Events(events) input / viewer:Done
-```
-
-The viewer can keep its screen current in two ways. In the first, `Frame` is
-paced with one message of credit. The sharer's source for `showing` captures
-the screen when it is asked, and the viewer's behavior for `Frame` paints it
-and, when it finishes, grants one more credit. So the sharer is asked for a
-frame when the viewer is ready for one, and each frame it sends is the screen
-at that moment. In the second, `Frame` is paced with several messages of
-credit, so that frames are in flight while the viewer paints, and the viewer
-paints through a window: the newest `Frame`, each time its previous paint
-finishes. Frames that arrive during a paint are passed over, their credit
-returns, and the painter is not told how many there were. Input is its own
-conversation, since in `showing` only the sharer may send. `input` is paced
-as the shell's `typing` is: the viewer's source supplies the keys and clicks
-since it was last asked in one `Events` message, and the sharer's behavior
-injects them in order.
-
-### Uploading a file
-
-```text
-upload    = desk:Offer(name, size) answer
-answer    = rescue:Accept receiving / rescue:Refuse(reason)
-receiving = desk:Chunk(offset, bytes) receiving / desk:Finish(name, hash) verdict
-verdict   = rescue:Ok / rescue:Corrupt
-```
-
-Each `Chunk` carries its offset, so the rescue side's behaviors each write
-their chunk where it belongs. `receiving` is paced with one message of credit,
-which the rescue side grants as a write completes, so the desk's source, which
-reads the file, is asked as fast as the rescue side's disk writes, and the
-last write has completed before `Finish` can be sent. A write that fails does
-not change the protocol's state; at `verdict`, the rescue side's source,
-created from `Finish`, checks the named file against the hash and supplies
-`Corrupt`.
-
 ## Outcomes
 
 Each outcome states what holds and under which conditions, and comes with the
@@ -200,10 +106,11 @@ ends, and are started when the conversation receives or reaches them. Sources
 attach to the states where this side moves, and are asked for a message
 there.
 
-*Shown by:* the examples above, written as behaviors, sources, and the
-meta-actions, and run end to end; in the first, the behavior bound to
-`Stdout` is started once for each `Stdout` received, and the rescue side's
-source starts the program once.
+*Shown by:* a protocol whose application is written as behaviors, sources,
+and the meta-actions runs end to end; in a conversation where one message
+enters a loop and another goes round it, a behavior bound to the second is
+started once for each such message, one bound to the first is started once,
+and a source bound to the loop's state is created once.
 
 ### Fired and forgotten
 
@@ -215,10 +122,9 @@ conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
 meta-action, as for any other change in the world.
 
-*Shown by:* a behavior that does not return, and one that fails, leave their
-conversations to reach the ends they would have reached otherwise; in the
-upload, a write that fails leads the rescue side's source to supply
-`Corrupt`.
+*Shown by:* in conversations whose credit the library grants, a behavior that
+does not return, and one that fails, leave their conversations to reach the
+ends they would have reached otherwise.
 
 ### Asked, not pushed
 
@@ -228,9 +134,8 @@ So a source is asked for no more than its peer's credit allows, and on this
 side, at most one message per conversation waits to be sent.
 
 *Shown by:* a source for a paced conversation, whose peer grants credit
-slowly, is asked once for each message the credit allows; in the screen
-example, the sharer's source is asked for a frame each time the viewer grants
-credit, and the sharer queues no frame it was not asked for.
+slowly, is asked once for each message the credit allows, and its side
+queues no message it was not asked for.
 
 ### Paced by the world
 
@@ -238,9 +143,9 @@ Where the protocol paces a conversation, the application can grant credit
 itself, so that the peer's pace follows what the application has done in the
 world. Unless it does, the library grants credit as it starts behaviors.
 
-*Shown by:* in the upload, a receiver whose writes are slow paces its sender
-to the speed of the writes; the same receiver, leaving credit to the library,
-is sent chunks as fast as it starts behaviors.
+*Shown by:* a receiver that grants credit as slow work it started completes
+paces its sender to that work; the same receiver, leaving credit to the
+library, is sent messages as fast as it starts behaviors.
 
 ### Windows
 
@@ -251,11 +156,12 @@ holds when the trigger fires, and consumes the entries it passes over, which
 returns their credit. The protocol layer journals each message either way, so
 both sides' positions are the same with a window as without one.
 
-*Shown by:* the screen example with several messages of credit, whose viewer
-paints slower than its sharer sends: the viewer paints the newest frame each
-time a paint finishes, paints never overlap, and the sharer, its credit
-returned for the frames passed over, is not held back by them; the same
-viewer bound to each `Frame` instead starts a paint for each.
+*Shown by:* a receiver slower than its sender, in a conversation paced with
+several messages of credit, bound through a window to the newest entry each
+time its previous run finishes: each run has the newest entry, no two runs
+overlap, and the sender, its credit returned for the entries passed over, is
+not held back by them; the same receiver bound to each message instead starts
+a run for each.
 
 ### Complete before running
 

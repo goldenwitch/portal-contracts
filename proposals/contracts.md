@@ -450,15 +450,6 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
 the protocol's points*.
 
-For instance:
-
-```text
-run_command = desk:Run(argv) running
-running     = output running / outcome
-output      = rescue:Stdout(bytes) / rescue:Stderr(bytes)
-outcome     = rescue:Exited(code) / rescue:Failed(reason)
-```
-
 ### The journal is minimal
 
 Each conversation has a journal of its own, and an entry is the state entered
