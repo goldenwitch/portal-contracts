@@ -21,7 +21,7 @@ The work is at the stage of agreeing what contracts must do. Start with
   prior art, before any mechanism. [Contracts](proposals/contracts.md) is the
   protocol layer, which writes protocols down, judges them, and holds both
   sides to them; [behaviors](proposals/behaviors.md) is the layer where
-  developers attach what their application does.
+  developers connect their application to it, in both directions.
 - [Specifications](spec/index.md): the normative documents, which follow once
   the proposals are agreed.
 - [Research](research/): surveys of the session-types literature behind the

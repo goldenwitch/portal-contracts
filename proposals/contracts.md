@@ -20,10 +20,12 @@ The library has two layers. The protocol layer is a way to write protocols
 down, a checker that judges a protocol before it is used, and a runtime that
 holds both sides to it. It does not choose how a protocol paces, orders, or
 ends its conversations: each protocol says that for itself. The behavior layer
-is where developers attach what their application does: code that runs when a
-conversation enters a state of its machine. The protocol manages the
-complexity of the conversation, and each state it enters is a reliable point
-to attach behavior to. This proposal is the protocol layer; the behavior layer
+is where developers connect their application to the protocol: behaviors
+execute changes in the world when a conversation receives a message or ends,
+and sources supply this side's messages from the world when the protocol asks
+for them. The protocol manages the complexity of the conversation, and the
+points it reaches are reliable places to connect the application to. This
+proposal is the protocol layer; the behavior layer
 is [its own proposal](behaviors.md).
 
 ## What it is for
@@ -315,7 +317,7 @@ order they were sent.
   lost, is not accepted, and neither is one with a transition to a state it
   does not name;
 - across the demonstrations, each conversation reaches one end on each side,
-  including when a handler fails, when the peer cancels, and when the portal
+  including when a behavior or a source fails, when the peer cancels, and when the portal
   breaks; after both sides close and the conversations open then reach their
   ends, no conversation is open on either side. A conversation whose machine
   lets it continue indefinitely stays open after a close until it ends; how it
@@ -335,12 +337,12 @@ most memory a peer can make it hold for the session, over each schedule the
 contract allows. The message counts follow Deniélou and Yoshida (CONCUR
 2010); the byte count weights them by the largest size of each message, which
 needs each value to have a largest size. A member keeps reading its peer's
-messages while its handlers are busy, and what waits for a handler counts
+messages while its behaviors are busy, and what waits for a behavior counts
 toward that memory.
 
 *Shown by:* for each capped protocol of part A, the numbers are computed
 before the session; the peer written to break the contract, sending as fast as
-it can, does not take the member past them; a member whose handlers are all
+it can, does not take the member past them; a member whose behaviors are all
 busy goes on reading messages. A protocol with a conversation that has no
 pacing, or a value with no largest size, is reported as not capped, naming it.
 
@@ -379,8 +381,8 @@ stream, since parts that each hold it may not hold it together. A guarantee a
 contract does not hold is reported with the part, or the interaction between
 parts, that keeps it from holding.
 
-Conversations wait on one another only in the behavior layer's code, which the
-protocol layer does not see, so the protocol layer promises no progress across
+Conversations wait on one another only through the application, in what its
+behaviors do and its sources wait for, which the protocol layer does not see, so the protocol layer promises no progress across
 conversations; parts that each make progress can still deadlock together when
 behaviors wait across them (Coppo et al.; Barbanera, Lanese, Tuosto).
 
@@ -391,29 +393,31 @@ reported as past it.
 
 ## What the protocol layer offers the behavior layer
 
-The [behavior layer](behaviors.md) attaches application code to conversations,
-and needs only this from the protocol layer:
+The [behavior layer](behaviors.md) connects application code to
+conversations, and needs only this from the protocol layer:
 
-- **A journal of transitions.** Each time a conversation enters a state of
-  this side's machine, the protocol layer appends an entry to a journal: which
-  conversation, which state, and the message that led there. A conversation's
-  entries come in the order its machine passes through its states, once for
-  each state entered. The library's ends, cancelled, violation, and lost, are
-  entries like any other. The behavior layer reads the journal at its own
-  pace.
-- **Moving.** In a state where this side moves, the behavior layer submits a
-  message. The protocol layer checks that the state allows it, sends it when
-  the protocol's pacing allows, and journals the transition like any other.
+- **A journal for each conversation.** Each time a conversation enters a state
+  of this side's machine, the protocol layer appends an entry to its journal:
+  the state, and the message that led there. Entries come in the order the
+  machine passes through its states, once for each state entered. The
+  library's ends, cancelled, violation, and lost, are entries like any other.
+  The behavior layer consumes each entry when the behavior it runs for it
+  finishes.
+- **Asking for moves.** In a state where this side moves, once the protocol's
+  pacing allows a message, the protocol layer asks the behavior layer's source
+  for the next one. It checks that the state allows the message, sends it, and
+  journals the transition like any other.
 - **Opening, cancelling, and closing.** The behavior layer can open a
   conversation of a kind, cancel an open conversation with a reason where the
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes never holds back the stream. The journal holds a bounded
-number of entries the behavior layer has not yet read: credit returns to the
-peer as the behavior layer reads, so pacing follows what the application has
-handled. Unread entries for a superseding message are compacted to the newest,
-which is how *Supersession* reaches the behavior layer.
+that code takes never holds back the stream. Each journal holds a bounded
+number of entries not yet consumed: credit returns to the peer as entries are
+consumed, so pacing follows what the application has done. Entries for a
+superseding message that wait to be consumed are compacted to the newest, and
+the credit for each one discarded returns then; this is how *Supersession*
+reaches the behavior layer.
 
 ## Decisions
 
@@ -440,13 +444,13 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
   notation has no lookahead predicates.
 - **Each choice begins a rule.** A choice is always the start of a named rule,
   so each point where a side decides has a name, and rule names are the states
-  the journal reports and behaviors bind to.
+  the journal reports and sources bind to.
 - **Every rule can finish.** Each rule can derive a finite sentence; this is
   the end-reachability check, made on the grammar without the library's ends.
 
 *Serves:* *State machines*, the foundation, *Supersession* (a superseding
 message is a repeated message, which leads back to its own state), and the
-behavior layer's *Bound by state*.
+behavior layer's *Bound to the protocol's points*.
 
 For instance:
 
@@ -459,12 +463,17 @@ outcome     = rescue:Exited(code) / rescue:Failed(reason)
 
 ### The journal is minimal
 
-A journal entry is the conversation, the state entered, and the message that
-led there, and nothing more. Protocols that add their own journal entries, or
-that act on windows of entries, are a later extension point, outside this
-proposal.
+Each conversation has a journal of its own, and an entry is the state entered
+and the message that led there, and nothing more. A slow conversation then
+holds back its own journal, and no other. Protocols that add their own journal
+entries, or that act on windows of entries, are a later extension point,
+outside this proposal. Should entries of different conversations ever need to
+be put in one order, a sequence number shared across a session's journals,
+increasing with each entry, would let them be interlaced; it is not added
+until something needs it.
 
-*Serves:* the interface the behavior layer builds on, and *Isolated*.
+*Serves:* the interface the behavior layer builds on, and the behavior layer's
+*Isolated* and *In order, at the application's pace*.
 
 ## Beyond prior art
 
