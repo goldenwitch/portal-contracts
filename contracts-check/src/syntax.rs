@@ -6,14 +6,36 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 use crate::{Error, Problem};
 
-/// A word the notation reserves: `kind` marks a kind of conversation, and `end` names the state
-/// a conversation finishes in.
-pub(crate) const RESERVED: [&str; 2] = ["kind", "end"];
+/// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
+/// conversation finishes in, and `pace`, `cancel`, and `limit` begin declarations about a kind.
+pub(crate) const RESERVED: [&str; 5] = ["kind", "end", "pace", "cancel", "limit"];
 
 /// A contract as written.
 #[derive(Debug)]
 pub(crate) struct Grammar {
     pub rules: Vec<Rule>,
+    /// `pace kind side window`
+    pub paces: Vec<Declared>,
+    /// `cancel kind side reason`
+    pub cancels: Vec<Declared>,
+    /// `limit kind most`
+    pub limits: Vec<Declared>,
+}
+
+/// A declaration about a kind of conversation, and, for some, a side in it.
+#[derive(Debug)]
+pub(crate) struct Declared {
+    pub kind: String,
+    pub side: Option<String>,
+    pub number: u32,
+    pub line: usize,
+}
+
+enum Statement {
+    Rule(Rule),
+    Pace(Declared),
+    Cancel(Declared),
+    Limit(Declared),
 }
 
 #[derive(Debug)]
@@ -42,21 +64,40 @@ pub struct Message {
     pub side: String,
     /// Its label.
     pub label: String,
-    /// The names of its fields, in order.
-    pub fields: Vec<String>,
+    /// Its fields, in order.
+    pub fields: Vec<Field>,
+}
+
+/// A field of a message: its name, and the most bytes its value may take, where the contract
+/// says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Field {
+    /// The field's name.
+    pub name: String,
+    /// The most bytes its value may take.
+    pub size: Option<u32>,
 }
 
 pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
+    let (mut paces, mut cancels, mut limits) = (Vec::new(), Vec::new(), Vec::new());
     let mut errors = Vec::new();
     for (line, source) in logical_rules(text, &mut errors) {
-        match parse_rule(&source, line) {
-            Ok(rule) => rules.push(rule),
+        match parse_statement(&source, line) {
+            Ok(Statement::Rule(rule)) => rules.push(rule),
+            Ok(Statement::Pace(declared)) => paces.push(declared),
+            Ok(Statement::Cancel(declared)) => cancels.push(declared),
+            Ok(Statement::Limit(declared)) => limits.push(declared),
             Err(error) => errors.push(error),
         }
     }
     if errors.is_empty() {
-        Ok(Grammar { rules })
+        Ok(Grammar {
+            rules,
+            paces,
+            cancels,
+            limits,
+        })
     } else {
         Err(errors)
     }
@@ -93,6 +134,7 @@ fn logical_rules(text: &str, errors: &mut Vec<Error>) -> Vec<(usize, String)> {
 enum Token {
     Lower(String),
     Upper(String),
+    Number(String),
     Equals,
     Colon,
     Slash,
@@ -119,6 +161,18 @@ fn tokens(source: &str, line: usize) -> Result<Vec<Token>, Error> {
             '(' => Token::Open,
             ')' => Token::Close,
             ',' => Token::Comma,
+            c if c.is_ascii_digit() => {
+                let mut end = start + 1;
+                while let Some(&(i, d)) = chars.peek() {
+                    if d.is_ascii_alphanumeric() || d == '_' {
+                        end = i + 1;
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                Token::Number(String::from(&source[start..end]))
+            }
             c if c.is_ascii_alphabetic() => {
                 let mut end = start + c.len_utf8();
                 while let Some(&(i, d)) = chars.peek() {
@@ -161,12 +215,57 @@ struct Parser {
     line: usize,
 }
 
-fn parse_rule(source: &str, line: usize) -> Result<Rule, Error> {
+fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
     let mut p = Parser {
         tokens: tokens(source, line)?,
         at: 0,
         line,
     };
+    if let (Some(Token::Lower(word)), Some(Token::Lower(_))) = (p.peek(), p.tokens.get(1)) {
+        match word.as_str() {
+            "pace" => {
+                p.next();
+                return declared(&mut p, true, 1, "a window of messages").map(Statement::Pace);
+            }
+            "cancel" => {
+                p.next();
+                return declared(&mut p, true, 0, "the most bytes of a reason")
+                    .map(Statement::Cancel);
+            }
+            "limit" => {
+                p.next();
+                return declared(&mut p, false, 1, "the most conversations open at once")
+                    .map(Statement::Limit);
+            }
+            _ => {}
+        }
+    }
+    parse_rule(&mut p).map(Statement::Rule)
+}
+
+/// The rest of a declaration: a kind, a side where it takes one, and a number of at least
+/// `least`.
+fn declared(p: &mut Parser, sided: bool, least: u32, what: &str) -> Result<Declared, Error> {
+    let kind = p.lower("a kind of conversation")?;
+    let side = if sided {
+        Some(p.lower("a side")?)
+    } else {
+        None
+    };
+    let number = p.number(least, what)?;
+    if let Some(token) = p.peek() {
+        return Err(p.error(format!("unexpected {}", describe(token))));
+    }
+    Ok(Declared {
+        kind,
+        side,
+        number,
+        line: p.line,
+    })
+}
+
+fn parse_rule(p: &mut Parser) -> Result<Rule, Error> {
+    let line = p.line;
     let mut kind = false;
     let mut name = p.lower("a rule name")?;
     if name == "kind" && matches!(p.peek(), Some(Token::Lower(_))) {
@@ -210,6 +309,31 @@ impl Parser {
             Some(found) => Err(self.error(format!("expected {what}, found {}", describe(&found)))),
             None => Err(self.error(format!("expected {what} at the end of the rule"))),
         }
+    }
+
+    /// A whole number from `least` to `u32::MAX`.
+    fn number(&mut self, least: u32, what: &str) -> Result<u32, Error> {
+        match self.next() {
+            Some(Token::Number(digits)) => match digits.parse::<u32>() {
+                Ok(n) if n >= least => Ok(n),
+                _ => Err(self.error(format!(
+                    "{what} is a whole number from {least} to {}, not `{digits}`",
+                    u32::MAX
+                ))),
+            },
+            Some(found) => Err(self.error(format!("expected {what}, found {}", describe(&found)))),
+            None => Err(self.error(format!("expected {what} at the end of the line"))),
+        }
+    }
+
+    fn field(&mut self) -> Result<Field, Error> {
+        let name = self.lower("a field name")?;
+        let size = if matches!(self.peek(), Some(Token::Number(_))) {
+            Some(self.number(0, "the most bytes of a value")?)
+        } else {
+            None
+        };
+        Ok(Field { name, size })
     }
 
     fn lower(&mut self, what: &str) -> Result<String, Error> {
@@ -306,10 +430,10 @@ impl Parser {
                 if self.peek() == Some(&Token::Open) {
                     self.next();
                     if self.peek() != Some(&Token::Close) {
-                        fields.push(self.lower("a field name")?);
+                        fields.push(self.field()?);
                         while self.peek() == Some(&Token::Comma) {
                             self.next();
-                            fields.push(self.lower("a field name")?);
+                            fields.push(self.field()?);
                         }
                     }
                     self.expect(&Token::Close, "`)`")?;
@@ -333,7 +457,7 @@ impl Parser {
 
 fn describe(token: &Token) -> String {
     match token {
-        Token::Lower(word) | Token::Upper(word) => format!("`{word}`"),
+        Token::Lower(word) | Token::Upper(word) | Token::Number(word) => format!("`{word}`"),
         Token::Equals => String::from("`=`"),
         Token::Colon => String::from("`:`"),
         Token::Slash => String::from("`/`"),
@@ -383,6 +507,14 @@ pub(crate) fn render_message(m: &Message) -> String {
     if m.fields.is_empty() {
         format!("{}:{}", m.side, m.label)
     } else {
-        format!("{}:{}({})", m.side, m.label, m.fields.join(", "))
+        let fields: Vec<String> = m
+            .fields
+            .iter()
+            .map(|field| match field.size {
+                Some(size) => format!("{} {size}", field.name),
+                None => field.name.clone(),
+            })
+            .collect();
+        format!("{}:{}({})", m.side, m.label, fields.join(", "))
     }
 }

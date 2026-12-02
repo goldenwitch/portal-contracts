@@ -81,7 +81,13 @@ fn messages_are_known_by_label() {
     let contract = accept(RUN_COMMAND);
     let run = contract.message("Run").expect("Run");
     assert_eq!(run.side, "desk");
-    assert_eq!(run.fields, ["argv"]);
+    assert_eq!(
+        run.fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["argv"]
+    );
     assert!(contract.message("Nothing").is_none());
 }
 
@@ -389,4 +395,176 @@ fn a_repetition_whose_sender_differs_from_what_follows_is_refused() {
         refuse("kind batches = (a:Batch b:Item*)+ a:Done\n").as_slice(),
         [Problem::MixedState { .. }]
     ));
+}
+
+const RUN: &str = "\
+kind run_command = desk:Run(argv) running
+running = output running / outcome
+output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+outcome = rescue:Exited(code) / rescue:Failed(reason)
+";
+
+#[test]
+fn a_side_can_be_paced_in_a_kind() {
+    let contract = accept(&format!("{RUN}pace run_command rescue 16\n"));
+    let machine = contract.kind("run_command").expect("kind");
+    assert_eq!(machine.pace("rescue"), Some(16));
+    assert_eq!(machine.pace("desk"), None);
+    assert!(
+        contract
+            .canonical()
+            .ends_with("pace run_command rescue 16\n")
+    );
+}
+
+#[test]
+fn pacing_is_part_of_the_canonical_form() {
+    let paced = accept(&format!(
+        "pace run_command rescue 1\n{RUN}pace run_command desk 2\n"
+    ));
+    let reordered = accept(&format!(
+        "pace run_command desk 2\npace run_command rescue 1\n{RUN}"
+    ));
+    assert_eq!(paced, reordered);
+    assert_ne!(paced, accept(RUN));
+    assert_ne!(paced, accept(&format!("{RUN}pace run_command desk 2\n")));
+    assert_eq!(accept(paced.canonical()), paced);
+}
+
+#[test]
+fn pacing_is_checked() {
+    assert_eq!(
+        refuse(&format!("{RUN}pace running rescue 4\n")),
+        [Problem::UnknownKind {
+            declaration: "pace".into(),
+            kind: "running".into()
+        }]
+    );
+    assert_eq!(
+        refuse("kind note = a:Note b:Ack\nkind poke = a:Poke\npace poke b 4\n"),
+        [Problem::PaceSilentSide {
+            kind: "poke".into(),
+            side: "b".into()
+        }]
+    );
+    assert_eq!(
+        refuse(&format!(
+            "{RUN}pace run_command rescue 4\npace run_command rescue 8\n"
+        )),
+        [Problem::DuplicateDeclaration {
+            declaration: "pace".into(),
+            kind: "run_command".into(),
+            side: Some("rescue".into())
+        }]
+    );
+    for bad in ["0", "4294967296", "x", "4 4", ""] {
+        let problems = refuse(&format!("{RUN}pace run_command rescue {bad}\n"));
+        assert!(
+            matches!(problems.as_slice(), [Problem::Syntax(_)]),
+            "{bad}: {problems:?}"
+        );
+    }
+    assert!(matches!(
+        refuse("kind pace = a:Note\n").as_slice(),
+        [Problem::Syntax(_)]
+    ));
+}
+
+#[test]
+fn sides_may_be_given_the_right_to_cancel() {
+    let contract = accept(&format!(
+        "{RUN}cancel run_command desk 64\ncancel run_command rescue 0\n"
+    ));
+    let machine = contract.kind("run_command").expect("kind");
+    assert_eq!(machine.cancel("desk"), Some(64));
+    assert_eq!(machine.cancel("rescue"), Some(0));
+    assert_eq!(
+        accept(RUN)
+            .kind("run_command")
+            .expect("kind")
+            .cancel("desk"),
+        None
+    );
+
+    // A side that only cancels is a side of the contract.
+    let one_way = accept("kind note = a:Note(text)\ncancel note b 16\n");
+    assert_eq!(one_way.sides(), ["a", "b"]);
+    assert!(matches!(
+        refuse(&format!("{RUN}cancel run_command viewer 1\n")).as_slice(),
+        [Problem::TooManySides(_)]
+    ));
+    assert_eq!(
+        refuse(&format!(
+            "{RUN}cancel run_command desk 1\ncancel run_command desk 2\n"
+        )),
+        [Problem::DuplicateDeclaration {
+            declaration: "cancel".into(),
+            kind: "run_command".into(),
+            side: Some("desk".into())
+        }]
+    );
+}
+
+#[test]
+fn a_kind_can_limit_its_open_conversations() {
+    let contract = accept(&format!("{RUN}limit run_command 8\n"));
+    assert_eq!(contract.kind("run_command").expect("kind").limit(), Some(8));
+    assert_eq!(
+        refuse(&format!("{RUN}limit run_command 8\nlimit run_command 9\n")),
+        [Problem::DuplicateDeclaration {
+            declaration: "limit".into(),
+            kind: "run_command".into(),
+            side: None
+        }]
+    );
+    assert_eq!(
+        refuse(&format!("{RUN}limit output 8\n")),
+        [Problem::UnknownKind {
+            declaration: "limit".into(),
+            kind: "output".into()
+        }]
+    );
+    for bad in ["0", "desk 8"] {
+        assert!(matches!(
+            refuse(&format!("{RUN}limit run_command {bad}\n")).as_slice(),
+            [Problem::Syntax(_)]
+        ));
+    }
+}
+
+#[test]
+fn values_can_have_sizes() {
+    let contract = accept("kind put = a:Put(name 255, data 65536, note) b:Done\n");
+    let fields = &contract.message("Put").expect("Put").fields;
+    let sizes: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.size)).collect();
+    assert_eq!(
+        sizes,
+        [("name", Some(255)), ("data", Some(65536)), ("note", None)]
+    );
+    assert!(
+        contract
+            .canonical()
+            .contains("a:Put(name 255, data 65536, note)")
+    );
+    assert_eq!(
+        refuse("kind put = a:Put(data 1) b:Done a:Put(data 2)\n"),
+        [Problem::InconsistentMessage("Put".into())]
+    );
+}
+
+#[test]
+fn declarations_are_part_of_the_canonical_form() {
+    let text =
+        format!("pace run_command rescue 4\nlimit run_command 2\n{RUN}cancel run_command desk 8\n");
+    let contract = accept(&text);
+    assert!(
+        contract.canonical().ends_with(
+            "cancel run_command desk 8\nlimit run_command 2\npace run_command rescue 4\n"
+        )
+    );
+    assert_eq!(accept(contract.canonical()), contract);
+    assert_ne!(
+        contract,
+        accept(&text.replace("limit run_command 2", "limit run_command 3"))
+    );
 }

@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "contracts"
 version = "0.1.0"
+dependencies = [
+ "contracts-check",
+]
 
 [[package]]
 name = "contracts-check"

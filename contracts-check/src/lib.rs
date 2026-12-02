@@ -28,23 +28,46 @@
 //! the rule above it. `kind` marks a rule as a kind of conversation. A message is a side, a
 //! colon, a label, and optionally its fields in parentheses. Sequence is juxtaposition,
 //! alternatives are separated by `/`, `*`, `+` and `?` repeat or make optional what they follow,
-//! and parentheses group. `kind` and `end` are reserved.
+//! and parentheses group. `kind`, `end`, `pace`, `cancel`, and `limit` are reserved.
 //!
 //! A state that a rule begins is named by the rule; the state a conversation finishes in is
 //! `end`; any other state is named by what remains of the conversation from it, in canonical
 //! form.
+//!
+//! A field can say the most bytes its value may take, after its name: `Stdout(bytes 65536)`.
+//!
+//! Three kinds of line declare more about a kind of conversation:
+//!
+//! - `cancel kind side reason`: `side` may cancel conversations of `kind`, with a reason of at
+//!   most `reason` bytes. A side without one may not; a side that only cancels is a side of the
+//!   contract too.
+//! - `limit kind most`: at most `most` conversations of `kind` are open at once.
+//! - `pace kind side window`, below.
+//!
+//! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:
+//! `side` sends only within the credit its peer grants, which counts messages and only grows.
+//! The peer may grant at most `window` messages beyond those it has consumed, and starts with
+//! `window` granted, so the side's first message never waits for a grant.
+//!
+//! ```text
+//! cancel run_command desk 64
+//! limit run_command 8
+//! pace run_command rescue 16
+//! ```
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+mod capped;
 mod machine;
 mod syntax;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
-pub use syntax::Message;
+pub use capped::{Capped, Uncapped};
+pub use syntax::{Field, Message};
 
 /// Reads and judges a contract.
 ///
@@ -91,6 +114,19 @@ impl Contract {
         self.messages.get(label)
     }
 
+    /// What the peer can make `side` hold, if the contract is capped for it, or each reason it
+    /// is not. The bound counts the bytes of the peer's values in the journals of conversations
+    /// open at once; what the side itself sends, and what its application has taken from the
+    /// journals, are not the peer's doing and are outside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns each kind of conversation, or value, that keeps the contract from being capped
+    /// for this side.
+    pub fn capped(&self, side: &str) -> Result<Capped, Vec<Uncapped>> {
+        capped::capped(self, side)
+    }
+
     /// The contract in canonical form: two writings of one contract have the same canonical
     /// form, and two contracts that differ in a name do not.
     #[must_use]
@@ -105,6 +141,9 @@ impl Contract {
 pub struct Machine {
     name: String,
     states: Vec<State>,
+    pacing: BTreeMap<String, u32>,
+    cancelling: BTreeMap<String, u32>,
+    limit: Option<u32>,
 }
 
 impl Machine {
@@ -118,6 +157,27 @@ impl Machine {
     #[must_use]
     pub fn states(&self) -> &[State] {
         &self.states
+    }
+
+    /// The window that paces this side's messages in conversations of the kind, if they are
+    /// paced: the most messages its peer may grant beyond those it has consumed, and the credit
+    /// the side starts with.
+    #[must_use]
+    pub fn pace(&self, side: &str) -> Option<u32> {
+        self.pacing.get(side).copied()
+    }
+
+    /// Whether this side may cancel conversations of the kind, and if so the most bytes its
+    /// reason may take.
+    #[must_use]
+    pub fn cancel(&self, side: &str) -> Option<u32> {
+        self.cancelling.get(side).copied()
+    }
+
+    /// The most conversations of the kind that may be open at once, if the contract says.
+    #[must_use]
+    pub fn limit(&self) -> Option<u32> {
+        self.limit
     }
 
     /// The index of the state of this name.
@@ -271,6 +331,29 @@ pub enum Problem {
     },
     /// This kind's machine has more states than the checker will build.
     TooManyStates(String),
+    /// A declaration names a kind of conversation the contract does not have.
+    UnknownKind {
+        /// The declaration: `pace`, `cancel`, or `limit`.
+        declaration: String,
+        /// The name it gives.
+        kind: String,
+    },
+    /// A `pace` line paces a side that sends nothing in this kind of conversation.
+    PaceSilentSide {
+        /// The kind of conversation.
+        kind: String,
+        /// The side.
+        side: String,
+    },
+    /// A declaration is made twice for this kind of conversation, or this side of it.
+    DuplicateDeclaration {
+        /// The declaration: `pace`, `cancel`, or `limit`.
+        declaration: String,
+        /// The kind of conversation.
+        kind: String,
+        /// The side, for a declaration about one.
+        side: Option<String>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -333,6 +416,24 @@ impl fmt::Display for Problem {
             Self::TooManyStates(kind) => {
                 write!(f, "`{kind}` has more states than the checker will build")
             }
+            Self::UnknownKind { declaration, kind } => write!(
+                f,
+                "`{declaration}` names `{kind}`, which is not a kind of conversation"
+            ),
+            Self::PaceSilentSide { kind, side } => {
+                write!(f, "`pace` paces `{side}`, which sends nothing in `{kind}`")
+            }
+            Self::DuplicateDeclaration {
+                declaration,
+                kind,
+                side: Some(side),
+            } => write!(
+                f,
+                "`{declaration}` is declared twice for `{side}` in `{kind}`"
+            ),
+            Self::DuplicateDeclaration {
+                declaration, kind, ..
+            } => write!(f, "`{declaration}` is declared twice for `{kind}`"),
         }
     }
 }

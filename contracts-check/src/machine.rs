@@ -95,6 +95,12 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
             }
         }
     }
+    // A side that only cancels is a side too.
+    for side in grammar.cancels.iter().filter_map(|c| c.side.as_ref()) {
+        if !sides.contains(side) {
+            sides.push(side.clone());
+        }
+    }
     sides.sort();
     if sides.len() > 2 {
         errors.push(Error::anywhere(Problem::TooManySides(sides.clone())));
@@ -162,6 +168,67 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
         return Err(errors);
     }
 
+    // Declarations name a kind of conversation, and are made once for each kind, or each side
+    // of it.
+    let mut declared: BTreeSet<(&str, &str, Option<&str>)> = BTreeSet::new();
+    for (word, list) in [
+        ("cancel", &grammar.cancels),
+        ("limit", &grammar.limits),
+        ("pace", &grammar.paces),
+    ] {
+        for d in list {
+            let Some(machine) = machines.iter_mut().find(|m| m.name == d.kind) else {
+                errors.push(Error::at(
+                    d.line,
+                    Problem::UnknownKind {
+                        declaration: String::from(word),
+                        kind: d.kind.clone(),
+                    },
+                ));
+                continue;
+            };
+            if !declared.insert((word, d.kind.as_str(), d.side.as_deref())) {
+                errors.push(Error::at(
+                    d.line,
+                    Problem::DuplicateDeclaration {
+                        declaration: String::from(word),
+                        kind: d.kind.clone(),
+                        side: d.side.clone(),
+                    },
+                ));
+                continue;
+            }
+            match (word, &d.side) {
+                ("pace", Some(side)) => {
+                    // Credit paces messages, so a side that sends none has nothing to pace.
+                    if !machine
+                        .states
+                        .iter()
+                        .any(|state| state.sender.as_deref() == Some(side.as_str()))
+                    {
+                        errors.push(Error::at(
+                            d.line,
+                            Problem::PaceSilentSide {
+                                kind: d.kind.clone(),
+                                side: side.clone(),
+                            },
+                        ));
+                        continue;
+                    }
+                    machine.pacing.insert(side.clone(), d.number);
+                }
+                ("cancel", Some(side)) => {
+                    machine.cancelling.insert(side.clone(), d.number);
+                }
+                ("limit", None) => machine.limit = Some(d.number),
+                _ => unreachable!("the parser gives each declaration its shape"),
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
     let mut canonical = String::new();
     let mut ordered_rules: Vec<_> = grammar.rules.iter().collect();
     ordered_rules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -172,6 +239,21 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
             rule.name,
             syntax::render(&rule.body)
         ));
+    }
+    for machine in &machines {
+        for (side, reason) in &machine.cancelling {
+            canonical.push_str(&format!("cancel {} {side} {reason}\n", machine.name));
+        }
+    }
+    for machine in &machines {
+        if let Some(most) = machine.limit {
+            canonical.push_str(&format!("limit {} {most}\n", machine.name));
+        }
+    }
+    for machine in &machines {
+        for (side, window) in &machine.pacing {
+            canonical.push_str(&format!("pace {} {side} {window}\n", machine.name));
+        }
     }
 
     Ok(Contract {
@@ -494,6 +576,9 @@ impl<'g> Rules<'g> {
             Ok(Machine {
                 name: String::from(kind),
                 states,
+                pacing: BTreeMap::new(),
+                cancelling: BTreeMap::new(),
+                limit: None,
             })
         } else {
             Err(errors)
