@@ -62,87 +62,86 @@ What prior art settles for contracts, and what contracts infer from it. Where
 a point rests on the survey researchers' reasoning or ours rather than on a
 stated result, it says so.
 
-- **One sender per state.** Two peers that each follow their view of one
-  shared state machine, where each state has one side that may send and the
-  messages leaving a state have distinct labels, have no deadlocks, no orphan
-  messages, and no unexpected receptions, even while messages are in flight
-  and their positions differ (Deniélou and Yoshida, ICALP 2013, Theorems 3.1,
-  4.1, 4.3: such machines are *basic*), provided the two sides' machines are
-  also compatible, which two views of one machine are by construction, an
-  inference. The theorems cover runs of the machines alone: what crosses a
-  cancellation or a lost end, and a sender waiting on credit the application
-  withholds, are outside them (*Beyond prior art*). Messages in flight then travel one way
-  at a time (Stutz and Zufferey 2022, Theorem 3). These theorems are stated
-  for global types written as terms; that they hold for a shared machine
-  written as a graph, through the extension in an appendix of Deniélou and
-  Yoshida the survey did not read, is an inference. A state from which both
-  sides may send is where these results stop, and implementing a protocol
-  that is an implementable global type never needs one (Li, Stutz, Wies,
-  Zufferey, CAV 2023, Corollary 5.5).
-- **Signals the other side may send from any state stay outside the
-  conversation machine.** Cancellation in the calculi the survey read is a
-  marker the other side's next action meets, not a message in the protocol
-  (Mostrous and Vasconcelos, Affine Sessions; Lagaillardie, Neykova, Yoshida,
-  ECOOP 2022); that this holds of cancellation generally is the survey's
-  inference.
-  Credit, cancellation, and failure reasons are of this kind. Putting them in
-  a connection-level layer beside the conversations is the survey's
-  recommendation, an inference rather than a result, with invariants taken
-  from the specifications that define them: credit that only grows and is
-  settled on cancellation (RFC 9000 §4), and cumulative demand (RSocket
-  `REQUEST_N`; Reactive Streams).
-- **End reachability is CFSM liveness.** "An end can be reached from each
-  state" is the liveness of Deniélou and Yoshida's Definition 2.4, and for
-  processes it is equivalent to fair termination (Padovani and Zavattaro,
-  ECOOP 2025, Theorem 4). That checking it on the shared machine gives it for
-  the two running sides, through Deniélou and Yoshida's Theorem 4.1, is an
-  inference: no paper states the check as a theorem. It is checked on the
-  machine without the library's *lost* end, which is reachable from each state
-  and would make the check pass for any machine.
+- **One sender per state.** Two peers that each follow their view of one shared
+  state machine, where each state has one side that may send and the messages
+  leaving a state have distinct labels, have no deadlocks, no orphan messages,
+  and no unexpected receptions, even while messages are in flight and their
+  positions differ (Deniélou and Yoshida, ICALP 2013, Theorems 3.1, 4.1, 4.3:
+  such machines are *basic*), provided the two sides' machines are also
+  compatible, which two views of one machine are by construction, an inference.
+  The theorems cover runs of the machines alone: what crosses a cancellation or
+  a lost end, and a sender waiting on credit the application withholds, are
+  outside them (*Beyond prior art*). Messages in flight then travel one way at a
+  time (Stutz and Zufferey 2022, Theorem 3). These theorems are stated for
+  global types written as terms; that they hold for a shared machine written as
+  a graph, through the extension in an appendix of Deniélou and Yoshida the
+  survey did not read, is an inference. A state from which both sides may send
+  is where these results stop, and implementing a protocol that is an
+  implementable global type never needs one (Li, Stutz, Wies, Zufferey, CAV
+  2023, Corollary 5.5).
+- **Signals the other side may send from any state stay outside the conversation
+  machine.** Cancellation in the calculi the survey read is a marker the other
+  side's next action meets, not a message in the protocol (Mostrous and
+  Vasconcelos, Affine Sessions; Lagaillardie, Neykova, Yoshida, ECOOP 2022);
+  that this holds of cancellation generally is the survey's inference. Credit,
+  cancellation, and failure reasons are of this kind. Putting them in a
+  connection-level layer beside the conversations is the survey's
+  recommendation, an inference rather than a result, with invariants taken from
+  the specifications that define them: credit that only grows and is settled on
+  cancellation (RFC 9000 §4), and cumulative demand (RSocket `REQUEST_N`;
+  Reactive Streams).
+- **End reachability is CFSM liveness.** "An end can be reached from each state"
+  is the liveness of Deniélou and Yoshida's Definition 2.4, and for processes it
+  is equivalent to fair termination (Padovani and Zavattaro, ECOOP 2025, Theorem
+  4). That checking it on the shared machine gives it for the two running sides,
+  through Deniélou and Yoshida's Theorem 4.1, is an inference: no paper states
+  the check as a theorem. It is checked on the machine without the library's
+  *lost* end, which is reachable from each state and would make the check pass
+  for any machine.
 - **Lost is declared, not observed.** A delayed message cannot be told from a
   lost one, so the end of a connection is decided by a timeout policy (Le Brun
-  and Dardha, MAGπ, ESOP 2023), and a side that reaches lost cannot know
-  whether its last message was acted on (Adameit, Peters, Nestmann: the
-  sender on an unreliable link "may never know about the failure"). That lost
-  corresponds to the crash branches of crash-stop session types (Barwell, Hou,
-  Yoshida, Zhou, LMCS 2025) is an inference; their failure detector is
-  perfect, where lost is declared.
-- **A violation ends the conversation.** A monitor that drops a bad message
-  and keeps waiting gives safety (Bocchi et al., TCS 2017) but, the survey
-  infers, lets a hostile peer stall the honest side; one that turns the violation into a signal ends
-  it (van den Heuvel, Pérez, Dobre 2023). Contracts take the second.
+  and Dardha, MAGπ, ESOP 2023), and a side that reaches lost cannot know whether
+  its last message was acted on (Adameit, Peters, Nestmann: the sender on an
+  unreliable link "may never know about the failure"). That lost corresponds to
+  the crash branches of crash-stop session types (Barwell, Hou, Yoshida, Zhou,
+  LMCS 2025) is an inference; their failure detector is perfect, where lost is
+  declared.
+- **A violation ends the conversation.** A monitor that drops a bad message and
+  keeps waiting gives safety (Bocchi et al., TCS 2017) but, the survey infers,
+  lets a hostile peer stall the honest side; one that turns the violation into a
+  signal ends it (van den Heuvel, Pérez, Dobre 2023). Contracts take the second.
 - **Machines are finite.** Each result above is about finite state machines.
   Letting values index a protocol's structure, such as a loop counted by a
-  number a message carries, makes even the equality of two protocols
-  undecidable (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's
-  values do not shape the machine.
+  number a message carries, makes even the equality of two protocols undecidable
+  (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's values do not
+  shape the machine.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time, for peers that follow it
-  (Deniélou and Yoshida, CONCUR 2010, Definitions 3.2, 3.4, 3.5); it is
-  infinite for a loop that never changes direction, which credit bounds
-  instead (*Beyond prior art*). A bound that sizes memory
-  has to hold for each schedule, not for some good one; the literature makes
-  that distinction for k-synchronisability (Di Giusto, Laversa, Lozes 2020,
-  Remark 1; Bollig et al. 2021), and contracts apply it here.
+  (Deniélou and Yoshida, CONCUR 2010, Definitions 3.2, 3.4, 3.5); it is infinite
+  for a loop that never changes direction, which credit bounds instead (*Beyond
+  prior art*). A bound that sizes memory has to hold for each schedule, not for
+  some good one; the literature makes that distinction for k-synchronisability
+  (Di Giusto, Laversa, Lozes 2020, Remark 1; Bollig et al. 2021), and contracts
+  apply it here.
 - **Agreement is equality.** Both sides hold the same contract, so checking it
   is an equality of canonical forms. Where one protocol is checked against
   another, synchronous subtyping is decidable in O(n²) and precise for safety
-  (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping
-  keeps liveness (Ciccone and Padovani 2022); asynchronous subtyping is
-  undecidable even for two parties, and contracts do not use it.
-- **Safety composes; liveness is checked on the whole.** Conversations that
-  are each safe are safe together, but conversations that each make progress
-  can deadlock together (Coppo, Dezani-Ciancaglini, Yoshida, Padovani, MSCS
-  2016), and lock-freedom does not compose even where deadlock-freedom does
-  (Barbanera, Lanese, Tuosto, ICE 2022, Theorem 5.1, Example 5.4).
-- **The stream outlives its paths.** Portal's session carries one ordered
-  stream across tunnels without loss or repetition within its
-  `rejoin_budget_seconds` (Step 12), so the conversations see one ordered
-  channel, the setting the results above assume. A path that breaks and is
-  found again within that budget is invisible to them: each side keeps what
-  its peer has not acknowledged and sends it again on the next tunnel. What
-  conversations see is the session ending. This rests on Portal, not on the
-  literature, which has no theory of resumption.
+  (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping keeps
+  liveness (Ciccone and Padovani 2022); asynchronous subtyping is undecidable
+  even for two parties, and contracts do not use it.
+- **Safety composes; liveness is checked on the whole.** Conversations that are
+  each safe are safe together, but conversations that each make progress can
+  deadlock together (Coppo, Dezani-Ciancaglini, Yoshida, Padovani, MSCS 2016),
+  and lock-freedom does not compose even where deadlock-freedom does (Barbanera,
+  Lanese, Tuosto, ICE 2022, Theorem 5.1, Example 5.4).
+- **The stream outlives its paths.** Portal's session carries one ordered stream
+  across tunnels without loss or repetition within its `rejoin_budget_seconds`
+  (Step 12), so the conversations see one ordered channel, the setting the
+  results above assume. A path that breaks and is found again within that budget
+  is invisible to them: each side keeps what its peer has not acknowledged and
+  sends it again on the next tunnel. What conversations see is the session
+  ending. This rests on Portal, not on the literature, which has no theory of
+  resumption.
 
 ## Two parts
 
