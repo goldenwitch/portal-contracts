@@ -16,10 +16,14 @@ Contracts are an
 built on what a `PortalKey` and a session expose. A portal uses contracts when
 its key carries a group contract.
 
-The library is a way to write protocols down, and a runtime that carries what
-they say. It does not choose how a protocol paces, orders, or ends its
-conversations: each protocol says that for itself, and the library holds both
-sides to it.
+The library has two layers. The protocol layer is a way to write protocols
+down, a checker that judges a protocol before it is used, and a runtime that
+holds both sides to it. It does not choose how a protocol paces, orders, or
+ends its conversations: each protocol says that for itself. The behavior layer
+is where developers attach what their application does: code that runs when a
+conversation enters a state of its machine. The protocol manages the
+complexity of the conversation, and each state it enters is a reliable point
+to attach behavior to.
 
 ## What it is for
 
@@ -67,12 +71,11 @@ What prior art settles for contracts:
   marker the other side's next action meets, not a message in the protocol
   (Mostrous and Vasconcelos, Affine Sessions; Lagaillardie, Neykova, Yoshida,
   ECOOP 2022).
-  Credit, cancellation, failure reasons, and supersession are of this kind,
-  so they belong to a connection-level layer beside the conversations, with
-  invariants taken from the specifications that define them: credit that only
-  grows and is settled on cancellation (RFC 9000 §4), cumulative demand
-  (RSocket `REQUEST_N`; Reactive Streams), and a dropped message never leaving
-  its receiver waiting (RFC 3758, rule G1).
+  Credit, cancellation, and failure reasons are of this kind, so they belong
+  to a connection-level layer beside the conversations, with invariants taken
+  from the specifications that define them: credit that only grows and is
+  settled on cancellation (RFC 9000 §4), and cumulative demand (RSocket
+  `REQUEST_N`; Reactive Streams).
 - **End reachability is CFSM liveness.** "An end can be reached from each
   state" is the liveness of Deniélou and Yoshida's Definition 2.4, equivalent
   to fair termination (Padovani and Zavattaro, ECOOP 2025, Theorem 4). It is
@@ -112,15 +115,19 @@ What prior art settles for contracts:
   Lagaillardie et al. 2022), where others panic or report it only at run
   time.
 
-## Two parts
+## Three parts
 
-The outcomes come in two parts:
+The outcomes come in three parts:
 
 - **A. What a protocol can say.** The choices a contract can express, so that
   each protocol makes its own.
 - **B. What the library holds to.** One foundation that holds for any contract
   the library accepts, and guarantees that a protocol, an application, or a
   community opts into.
+- **C. What developers can attach.** How application code runs when the
+  protocol reaches its states, and the few actions that bound the whole flow.
+
+Parts A and B are the protocol layer; part C is the behavior layer.
 
 The library accepts a contract that is in canonical form, whose state
 machines each meet the conditions in the foundation, and that passes *Fit*.
@@ -195,16 +202,23 @@ the contract says, however large the transfer is.
 
 ### Supersession
 
-A protocol can say that a stream's values replace one another. Taking a value
-from such a stream gives the most recent value that has arrived, or nothing if
-none has, and older values not taken are discarded. Supersession is a kind of
-stream, not a transition of a conversation's machine, so a discarded value is
-never a message the machine was waiting for.
+A protocol can say that a message supersedes the one before it. A superseding
+message leads from a state back to that same state, so consecutive messages of
+its label take the receiver round the same loop. When several of them are
+waiting for the receiver, it enters the state they lead to once, with the
+newest, and the older ones are discarded unseen: its behavior cannot know how
+many there were. Skipping identical trips round a loop leaves
+the receiver at the position it would have reached, so its position stays
+consistent with the sender's. A message of another label between them is kept
+in order, and ends the run that is superseded.
 
-*Shown by:* a superseding stream and a stream that keeps each value, side by
-side; a receiver slower than its sender gets the most recent arrived value
-from the first each time it takes one, and each value from the second, in
-order.
+*Shown by:* a conversation that sends a superseding message in a loop, beside
+one that sends the same loop without supersession; a receiver slower than its
+sender enters the state of the first with the newest message each time, and
+the state of the second once per message, in order; a message of another label
+sent between superseding ones arrives in its place; and a protocol that
+declares supersession on a message that does not lead back to its own state is
+refused when the contract is checked.
 
 ### Sizes and limits
 
@@ -356,6 +370,69 @@ reported as not capped, naming the second part; two conversations that each
 make progress, written to wait on each other, are reported as not making
 progress together.
 
+## C. What developers can attach
+
+A behavior is code bound to a state of a kind of conversation, which runs when
+this side's machine enters that state. Because each state has one side that
+may send, each state is one of two kinds for a side:
+
+- **This side's move.** The behavior decides: it returns the next message,
+  which is one the state allows. This is where an application's choices become
+  the protocol's.
+- **The peer's move.** The behavior reacts to the message that led there, and
+  the machine then waits for the peer.
+
+The ends of a conversation are states too, the library's included: finished,
+failed, cancelled, violation, and lost.
+
+Around the behaviors, three meta-actions bound the whole flow, and are the only
+ways application code acts other than from a state it has entered:
+
+- **open** a conversation of a kind, which enters its initial state;
+- **cancel** an open conversation, with a reason, where the protocol lets this
+  side cancel it;
+- **close** the session: open no more conversations, and let those open end.
+
+### Bound by state
+
+Behaviors attach to states of a kind of conversation, and run when the
+conversation enters them. The behaviors of one conversation share a context
+of their own, which lasts as long as the conversation.
+
+*Shown by:* a protocol whose application is written entirely as behaviors
+bound to its states and the three meta-actions, and runs end to end.
+
+### Complete before running
+
+Before a session starts, the library checks that each state where this side
+moves has a deciding behavior, and reports each that does not, naming the
+state: without one, the conversation would stop there. A deciding behavior
+returns only messages its state allows.
+
+*Shown by:* a set of behaviors missing a deciding behavior is refused, naming
+the state; one whose deciding behavior could return a message its state does
+not allow is refused, naming the message.
+
+### Isolated
+
+A behavior that is slow delays only its own conversation, and the library goes
+on reading while it runs. A behavior that fails ends its conversation as
+failed, and other conversations continue. A deciding behavior returns its
+message, and the library sends it when the protocol's pacing allows.
+
+*Shown by:* a behavior that never returns holds back only its own
+conversation, while others proceed and the member keeps reading; a behavior
+that fails ends only its own conversation, as failed.
+
+### Every end has a place
+
+Each way a conversation ends, the library's ends included, is a state a
+behavior can be bound to, so an application handles a cancellation, a
+violation, or a lost connection where it handles a finish.
+
+*Shown by:* behaviors bound to each end run when their conversations end that
+way, in each of the demonstrations of part B's foundation.
+
 ## Beyond prior art
 
 These outcomes go past what the survey found in the literature. Each needs
@@ -367,14 +444,14 @@ in flight, and checks that cannot pass for every machine.
   ordered channel of messages per direction. Contracts frame several
   conversations, fragmented, on one byte stream; that each conversation still
   sees an ordered channel of messages is an argument of contracts' own.
-- **The connection-level layer.** Credit, cancellation with reasons, and
-  supersession have specifications (RFC 9000, RSocket, RFC 3758) but no
-  session-type theory, and their interaction with the conversations' machines
-  needs its own invariants.
+- **The connection-level layer.** Credit and cancellation with reasons have
+  specifications (RFC 9000, RSocket) but no session-type theory, and their
+  interaction with the conversations' machines needs its own invariants.
 - **Precedence as a bound.** Prior art treats precedence as advice (RFC 9218);
   *Precedence* promises a bound on how long a message waits.
 - **Supersession as intended.** The literature treats discarded messages as
-  failures to survive; contracts make them a kind of stream.
+  failures to survive; contracts discard superseded messages by design, on a
+  loop, with an argument of their own that the two positions stay consistent.
 - **Byte-level bounds.** The literature bounds messages; *Capped* bounds
   bytes.
 - **A ceiling with obligations.** The literature constrains the shape of a
