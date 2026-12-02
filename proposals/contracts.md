@@ -67,7 +67,11 @@ stated result, it says so.
   messages leaving a state have distinct labels, have no deadlocks, no orphan
   messages, and no unexpected receptions, even while messages are in flight
   and their positions differ (Deniélou and Yoshida, ICALP 2013, Theorems 3.1,
-  4.1, 4.3: such machines are *basic*). Messages in flight then travel one way
+  4.1, 4.3: such machines are *basic*), provided the two sides' machines are
+  also compatible, which two views of one machine are by construction, an
+  inference. The theorems cover runs of the machines alone: what crosses a
+  cancellation or a lost end, and a sender waiting on credit the application
+  withholds, are outside them (*Beyond prior art*). Messages in flight then travel one way
   at a time (Stutz and Zufferey 2022, Theorem 3). These theorems are stated
   for global types written as terms; that they hold for a shared machine
   written as a graph, through the extension in an appendix of Deniélou and
@@ -76,10 +80,11 @@ stated result, it says so.
   that is an implementable global type never needs one (Li, Stutz, Wies,
   Zufferey, CAV 2023, Corollary 5.5).
 - **Signals the other side may send from any state stay outside the
-  conversation machine.** Cancellation in the calculi that model it is a
+  conversation machine.** Cancellation in the calculi the survey read is a
   marker the other side's next action meets, not a message in the protocol
   (Mostrous and Vasconcelos, Affine Sessions; Lagaillardie, Neykova, Yoshida,
-  ECOOP 2022).
+  ECOOP 2022); that this holds of cancellation generally is the survey's
+  inference.
   Credit, cancellation, and failure reasons are of this kind. Putting them in
   a connection-level layer beside the conversations is the survey's
   recommendation, an inference rather than a result, with invariants taken
@@ -98,12 +103,13 @@ stated result, it says so.
   lost one, so the end of a connection is decided by a timeout policy (Le Brun
   and Dardha, MAGπ, ESOP 2023), and a side that reaches lost cannot know
   whether its last message was acted on (Adameit, Peters, Nestmann: the
-  sender on an unreliable link "may never know about the failure"). Lost
+  sender on an unreliable link "may never know about the failure"). That lost
   corresponds to the crash branches of crash-stop session types (Barwell, Hou,
-  Yoshida, Zhou, LMCS 2025).
+  Yoshida, Zhou, LMCS 2025) is an inference; their failure detector is
+  perfect, where lost is declared.
 - **A violation ends the conversation.** A monitor that drops a bad message
-  and keeps waiting gives safety but lets a hostile peer stall the honest side
-  (Bocchi et al., TCS 2017); one that turns the violation into a signal ends
+  and keeps waiting gives safety (Bocchi et al., TCS 2017) but, the survey
+  infers, lets a hostile peer stall the honest side; one that turns the violation into a signal ends
   it (van den Heuvel, Pérez, Dobre 2023). Contracts take the second.
 - **Machines are finite.** Each result above is about finite state machines.
   Letting values index a protocol's structure, such as a loop counted by a
@@ -112,7 +118,9 @@ stated result, it says so.
   values do not shape the machine.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time, for peers that follow it
-  (Deniélou and Yoshida, CONCUR 2010, Corollary 3.9). A bound that sizes memory
+  (Deniélou and Yoshida, CONCUR 2010, Definitions 3.2, 3.4, 3.5); it is
+  infinite for a loop that never changes direction, which credit bounds
+  instead (*Beyond prior art*). A bound that sizes memory
   has to hold for each schedule, not for some good one; the literature makes
   that distinction for k-synchronisability (Di Giusto, Laversa, Lozes 2020,
   Remark 1; Bollig et al. 2021), and contracts apply it here.
@@ -125,14 +133,16 @@ stated result, it says so.
 - **Safety composes; liveness is checked on the whole.** Conversations that
   are each safe are safe together, but conversations that each make progress
   can deadlock together (Coppo, Dezani-Ciancaglini, Yoshida, Padovani, MSCS
-  2016; Barbanera, Lanese, Tuosto, ICE 2022, Example 5.4).
+  2016), and lock-freedom does not compose even where deadlock-freedom does
+  (Barbanera, Lanese, Tuosto, ICE 2022, Theorem 5.1, Example 5.4).
 - **The stream outlives its paths.** Portal's session carries one ordered
   stream across tunnels without loss or repetition within its
   `rejoin_budget_seconds` (Step 12), so the conversations see one ordered
   channel, the setting the results above assume. A path that breaks and is
   found again within that budget is invisible to them: each side keeps what
   its peer has not acknowledged and sends it again on the next tunnel. What
-  conversations see is the session ending.
+  conversations see is the session ending. This rests on Portal, not on the
+  literature, which has no theory of resumption.
 
 ## Two parts
 
@@ -270,7 +280,8 @@ Each side tracks its own position in that machine from what it has itself
 sent and received, and the two positions may differ while messages are in
 flight. Because each state has one side that may send and distinct labels,
 the two sides cannot reach a deadlock, an orphan message, or a message their
-position does not expect (Deniélou and Yoshida 2013). Neither side sends or
+position does not expect, in runs without cancellation or lost (Deniélou and
+Yoshida 2013). Neither side sends or
 accepts a message its position does not allow, and a side that receives one
 detects it from its own position, without the peer's help, and ends the
 conversation with a violation that both sides learn of where the stream still
@@ -310,9 +321,7 @@ sent.
   then reach their ends, no conversation is open on either side. When the
   demonstration severs the path and the session finds its peer again within
   its budget, the conversations in flight continue to the ends they would
-  have reached otherwise. A conversation whose machine lets it continue
-  indefinitely stays open after a close until it ends; how it can be made to
-  end is an open decision.
+  have reached otherwise.
 
 ### Opt-in guarantees
 
@@ -367,7 +376,7 @@ Conversations wait on one another only through the application, in what its
 sources wait for in the world, which the protocol layer does not see, so the
 protocol layer promises no progress across conversations; parts that each make
 progress can still deadlock together when the application waits across them
-(Coppo et al.; Barbanera, Lanese, Tuosto).
+(Coppo et al.).
 
 *Shown by:* a contract composed of a capped part and a part without pacing is
 reported as not capped, naming the second part; a contract whose parts are
@@ -483,8 +492,14 @@ in flight, and checks that cannot pass for every machine.
 - **Precedence as a bound.** Prior art treats precedence as advice (RFC 9218);
   *Precedence* promises a bound, in bytes, on how much of other conversations'
   data a message waits behind on the stream.
-- **Byte-level bounds.** The literature bounds messages; *Capped* bounds
-  bytes.
+- **Bounds from credit, in bytes.** The literature bounds messages, and
+  gives no bound for a loop that never changes direction; *Capped* bounds
+  them by credit, and in bytes, against a peer that does not follow the
+  contract.
+- **Cancellation and lost across messages in flight.** A cancellation can
+  cross a message, and the two sides can then record different ends; what
+  each side does with messages that arrive after its end is the library's
+  own.
 - **A ceiling with obligations.** The literature constrains the shape of a
   sub-protocol; a ceiling here also requires guarantees.
 

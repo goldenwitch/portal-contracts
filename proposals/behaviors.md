@@ -152,7 +152,7 @@ arrive quickly travel together rather than waiting on each other.
 ```text
 screen  = viewer:Watch(width, height) showing
 showing = sharer:Frame(image) showing / sharer:Stopped
-input   = viewer:Key(code) input / viewer:Click(x, y) input / viewer:Done
+input   = viewer:Events(events) input / viewer:Done
 ```
 
 The viewer can keep its screen current in two ways. In the first, `Frame` is
@@ -165,26 +165,28 @@ credit, so that frames are in flight while the viewer paints, and the viewer
 paints through a window: the newest `Frame`, each time its previous paint
 finishes. Frames that arrive during a paint are passed over, their credit
 returns, and the painter is not told how many there were. Input is its own
-conversation, since in `showing` only the sharer may send: the viewer's
-source supplies `Key` and `Click` from local input, and the sharer's
-behaviors inject them, in order where `input` is paced as the shell's
-`typing` is.
+conversation, since in `showing` only the sharer may send. `input` is paced
+as the shell's `typing` is: the viewer's source supplies the keys and clicks
+since it was last asked in one `Events` message, and the sharer's behavior
+injects them in order.
 
 ### Uploading a file
 
 ```text
 upload    = desk:Offer(name, size) answer
 answer    = rescue:Accept receiving / rescue:Refuse(reason)
-receiving = desk:Chunk(offset, bytes) receiving / desk:Finish(hash) verdict
+receiving = desk:Chunk(offset, bytes) receiving / desk:Finish(name, hash) verdict
 verdict   = rescue:Ok / rescue:Corrupt
 ```
 
 Each `Chunk` carries its offset, so the rescue side's behaviors each write
-their chunk where it belongs, in any order. The rescue side grants credit as
-writes complete, so the desk's source, which reads the file, is asked as fast
-as the rescue side's disk writes. A write that fails does not change the
-protocol's state; at `verdict`, the rescue side's source checks the file
-against the hash and supplies `Corrupt`.
+their chunk where it belongs. `receiving` is paced with one message of credit,
+which the rescue side grants as a write completes, so the desk's source, which
+reads the file, is asked as fast as the rescue side's disk writes, and the
+last write has completed before `Finish` can be sent. A write that fails does
+not change the protocol's state; at `verdict`, the rescue side's source,
+created from `Finish`, checks the named file against the hash and supplies
+`Corrupt`.
 
 ## Outcomes
 
@@ -281,8 +283,9 @@ peer sees a cancellation.
 
 *Shown by:* a source that does not answer holds back its own conversation, while
 others proceed and the member keeps reading; a source that fails ends its
-conversation and no other; a source dropped mid-conversation, including by a
-task cancelled while it awaits, reaches the peer as a cancellation.
+conversation and no other; in a conversation this side may cancel, a source
+dropped mid-conversation, including by a task cancelled while it awaits,
+reaches the peer as a cancellation.
 
 ### Ends can be bound
 
@@ -321,10 +324,10 @@ covers has been read for this proposal; the rest is not yet surveyed.
 - **Demand-driven streams,** where a consumer's demand decides when a producer
   is asked for its next element, such as Reactive Streams and RSocket's
   `REQUEST_N`, which *Asked, not pushed* and *Paced by the world* follow.
-- **Newest-value delivery,** such as DDS `KEEP_LAST` and RSocket's `LEASE`,
-  which a later one overrides. Not yet surveyed. The protocol layer's survey
-  found no session-type model of it, and that a superseded message in the
-  protocol is an orphan message (Deniélou and Yoshida 2013, Definition 2.4);
+- **Newest-value delivery,** such as DDS `KEEP_LAST`. Not yet surveyed. The
+  protocol layer's survey found no session-type model of it, and infers that
+  a superseded message in the protocol is an orphan message (Deniélou and
+  Yoshida 2013, Definition 2.4);
   a window keeps each message in the protocol, and selects among them on one
   side, so the protocol layer's results are untouched.
 - **Actors and supervision,** where a failing piece of work ends without
@@ -342,19 +345,6 @@ As in the protocol layer, each outcome will name the result it rests on, or
 state that it goes beyond prior art and owes its own argument. One already
 goes beyond it: no library or paper analyses an async task cancelled while it
 awaits, and *Isolated* makes that a cancellation the peer sees.
-
-## Open questions
-
-- **Signatures.** What a behavior receives, and how a source is created, asked,
-  and answers.
-- **Meta-actions in code.** How application code holds and uses open, grant,
-  cancel, and close, from a behavior, a source, or outside both.
-- **Ending without cancellation.** What the peer sees when a source fails or
-  is dropped, in a conversation the protocol does not let this side cancel.
-- **Other windows.** Selections that hold several entries, such as the last
-  few, and windows across conversations, which would need the entries of a
-  session's journals put in one order, such as by a sequence number shared
-  across them ([*The journal is minimal*](contracts.md#the-journal-is-minimal)).
 
 ## How the work proceeds
 
