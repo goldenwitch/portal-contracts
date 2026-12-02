@@ -418,8 +418,11 @@ conversations, and needs only this from the protocol layer:
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes never holds back the stream. Each journal holds a bounded
-number of entries not yet consumed. An application that grants credit itself,
+that code takes never holds back the stream. Entries are consumed as their
+behaviors start, so a journal holds only what the behavior layer has yet to
+start, and a conversation without pacing costs the library no more than one
+with it; what such a conversation's behaviors cost is the application's, and
+is why *Capped* reports it. An application that grants credit itself,
 such as when a write it started completes, makes the peer's pace follow what
 it has done in the world. Entries for a superseding message that wait to be
 consumed are compacted to the newest, and the credit for each one discarded
