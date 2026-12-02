@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The jobs only read the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The workspace builds, is formatted, passes Clippy with every warning an error,
+  # and passes its tests on Linux.
+  rust:
+    name: Rust workspace
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # The newest stable Rust on each run: a new release's lints can fail a
+      # commit that passed before.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: thumbv7em-none-eabi
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Every source file carries the SPDX identifier of the repository's license.
+      - name: License identifiers
+        run: ci/spdx.sh
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Check
+        run: cargo check --workspace --all-targets
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-targets
+
+      # The checker is no_std, which keeps it free of I/O. On the host, std is
+      # always there for a dependency to pull in; only a target without std
+      # fails when one does.
+      - name: Build the checker without std
+        run: cargo build -p contracts-check --target thumbv7em-none-eabi
+
+  # Every formula in the Markdown draws on GitHub: it survives GitHub's parser,
+  # MathJax renders it, and it fits the page.
+  math:
+    name: Formulas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check the formulas
+        run: ci/math.sh

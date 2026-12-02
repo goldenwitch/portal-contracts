@@ -1,0 +1,64 @@
+# Portal Contracts
+
+Contracts let two peers exchange typed messages in conversations that a
+protocol defines, over a reliable, ordered byte stream, with both peers holding
+the same protocol. A protocol says how its conversations proceed, are paced,
+share the stream, and end; the library judges a protocol before it is used and
+holds both peers to it while it runs.
+
+Contracts build on [Portal](https://github.com/goldenwitch/portal), whose
+groups agree on their contracts through
+[extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md),
+but only the Portal adapter knows Portal: the checker and the runtime know a
+stream and nothing else.
+
+The work is at the stage of agreeing what contracts must do. Start with
+[the proposal](proposals/contracts.md).
+
+## Repository map
+
+- [Proposal](proposals/contracts.md): the intentions and outcomes contracts
+  are to meet, grounded in prior art, before any mechanism.
+- [Specifications](spec/index.md): the normative documents, which follow once
+  the proposal is agreed.
+- [Research](research/): surveys of the session-types literature behind the
+  proposal, with their notes. The
+  [full-text survey](research/reports/multiparty-session-types-survey-2.md) is
+  the one the proposal cites.
+- [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
+  its own with no I/O, which judges a contract and reports what it guarantees.
+- [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
+  contract over a reliable, ordered byte stream.
+- [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
+  one crate that knows Portal.
+
+## Development
+
+The acceptance gate:
+
+```sh
+bash ci/spdx.sh
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+cargo build -p contracts-check --target thumbv7em-none-eabi
+bash ci/math.sh
+```
+
+## Licensing
+
+**Dual-license (BUSL-1.1 + Commercial):**
+
+- **Community**: Business Source License 1.1 (BUSL-1.1) with an Additional Use
+	Grant permitting Production Use if you and your affiliates made **less than
+	100 million US dollars** in combined gross revenue in the prior fiscal year.
+	See [`LICENSE`](LICENSE).
+- **Commercial/Enterprise**: available under a separate agreement. See
+	[`COMMERCIAL-TERMS.md`](COMMERCIAL-TERMS.md).
+
+*Change Date/License*: [`LICENSE`](LICENSE) specifies a Change License of
+**MIT** on **2030-11-28**.
+
+Every source file opens with `SPDX-License-Identifier: BUSL-1.1`, which
+[`ci/spdx.sh`](ci/spdx.sh) checks; `ci/spdx.sh --fix` adds it to new files.
