@@ -337,13 +337,15 @@ most memory a peer can make it hold for the session, over each schedule the
 contract allows. The message counts follow Deniélou and Yoshida (CONCUR
 2010); the byte count weights them by the largest size of each message, which
 needs each value to have a largest size. A member keeps reading its peer's
-messages while its behaviors are busy, and what waits for a behavior counts
-toward that memory.
+messages while its application code runs, and what the library holds, its
+journals, queued messages, and credit, counts toward that memory. Behaviors
+that are still running belong to the application, and their memory is outside
+this bound: the application keeps it within bounds by how it grants credit.
 
 *Shown by:* for each capped protocol of part A, the numbers are computed
 before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose behaviors are all
-busy goes on reading messages. A protocol with a conversation that has no
+still running goes on reading messages. A protocol with a conversation that has no
 pacing, or a value with no largest size, is reported as not capped, naming it.
 
 #### Resilient
@@ -382,9 +384,10 @@ contract does not hold is reported with the part, or the interaction between
 parts, that keeps it from holding.
 
 Conversations wait on one another only through the application, in what its
-behaviors do and its sources wait for, which the protocol layer does not see, so the protocol layer promises no progress across
-conversations; parts that each make progress can still deadlock together when
-behaviors wait across them (Coppo et al.; Barbanera, Lanese, Tuosto).
+sources wait for in the world, which the protocol layer does not see, so the
+protocol layer promises no progress across conversations; parts that each make
+progress can still deadlock together when the application waits across them
+(Coppo et al.; Barbanera, Lanese, Tuosto).
 
 *Shown by:* a contract composed of a capped part and a part without pacing is
 reported as not capped, naming the second part; a contract whose parts are
@@ -401,23 +404,26 @@ conversations, and needs only this from the protocol layer:
   the state, and the message that led there. Entries come in the order the
   machine passes through its states, once for each state entered. The
   library's ends, cancelled, violation, and lost, are entries like any other.
-  The behavior layer consumes each entry when the behavior it runs for it
-  finishes.
+  The behavior layer consumes each entry when it starts the behaviors bound to
+  it, and does not wait for them.
 - **Asking for moves.** In a state where this side moves, once the protocol's
   pacing allows a message, the protocol layer asks the behavior layer's source
   for the next one. It checks that the state allows the message, sends it, and
   journals the transition like any other.
+- **Granting credit.** Where the protocol paces a conversation this side
+  receives, the behavior layer grants the peer credit. Unless the application
+  grants it itself, the library grants it as entries are consumed.
 - **Opening, cancelling, and closing.** The behavior layer can open a
   conversation of a kind, cancel an open conversation with a reason where the
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
 that code takes never holds back the stream. Each journal holds a bounded
-number of entries not yet consumed: credit returns to the peer as entries are
-consumed, so pacing follows what the application has done. Entries for a
-superseding message that wait to be consumed are compacted to the newest, and
-the credit for each one discarded returns then; this is how *Supersession*
-reaches the behavior layer.
+number of entries not yet consumed. An application that grants credit itself,
+such as when a write it started completes, makes the peer's pace follow what
+it has done in the world. Entries for a superseding message that wait to be
+consumed are compacted to the newest, and the credit for each one discarded
+returns then; this is how *Supersession* reaches the behavior layer.
 
 ## Decisions
 
@@ -464,8 +470,8 @@ outcome     = rescue:Exited(code) / rescue:Failed(reason)
 ### The journal is minimal
 
 Each conversation has a journal of its own, and an entry is the state entered
-and the message that led there, and nothing more. A slow conversation then
-holds back its own journal, and no other. Protocols that add their own journal
+and the message that led there, and nothing more. One conversation's entries
+then never wait behind another's. Protocols that add their own journal
 entries, or that act on windows of entries, are a later extension point,
 outside this proposal. Should entries of different conversations ever need to
 be put in one order, a sequence number shared across a session's journals,
@@ -473,7 +479,7 @@ increasing with each entry, would let them be interlaced; it is not added
 until something needs it.
 
 *Serves:* the interface the behavior layer builds on, and the behavior layer's
-*Isolated* and *In order, at the application's pace*.
+*Fired and forgotten* and *Isolated*.
 
 ## Beyond prior art
 
