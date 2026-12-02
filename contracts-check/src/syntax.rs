@@ -6,14 +6,29 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 use crate::{Error, Problem};
 
-/// A word the notation reserves: `kind` marks a kind of conversation, and `end` names the state
-/// a conversation finishes in.
-pub(crate) const RESERVED: [&str; 2] = ["kind", "end"];
+/// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
+/// conversation finishes in, and `pace` declares how a side's messages are paced.
+pub(crate) const RESERVED: [&str; 3] = ["kind", "end", "pace"];
 
 /// A contract as written.
 #[derive(Debug)]
 pub(crate) struct Grammar {
     pub rules: Vec<Rule>,
+    pub paces: Vec<Pace>,
+}
+
+/// A declaration that, in a kind of conversation, a side's messages are paced by credit.
+#[derive(Debug)]
+pub(crate) struct Pace {
+    pub kind: String,
+    pub side: String,
+    pub window: u32,
+    pub line: usize,
+}
+
+enum Statement {
+    Rule(Rule),
+    Pace(Pace),
 }
 
 #[derive(Debug)]
@@ -48,15 +63,17 @@ pub struct Message {
 
 pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
+    let mut paces = Vec::new();
     let mut errors = Vec::new();
     for (line, source) in logical_rules(text, &mut errors) {
-        match parse_rule(&source, line) {
-            Ok(rule) => rules.push(rule),
+        match parse_statement(&source, line) {
+            Ok(Statement::Rule(rule)) => rules.push(rule),
+            Ok(Statement::Pace(pace)) => paces.push(pace),
             Err(error) => errors.push(error),
         }
     }
     if errors.is_empty() {
-        Ok(Grammar { rules })
+        Ok(Grammar { rules, paces })
     } else {
         Err(errors)
     }
@@ -93,6 +110,7 @@ fn logical_rules(text: &str, errors: &mut Vec<Error>) -> Vec<(usize, String)> {
 enum Token {
     Lower(String),
     Upper(String),
+    Number(String),
     Equals,
     Colon,
     Slash,
@@ -119,6 +137,18 @@ fn tokens(source: &str, line: usize) -> Result<Vec<Token>, Error> {
             '(' => Token::Open,
             ')' => Token::Close,
             ',' => Token::Comma,
+            c if c.is_ascii_digit() => {
+                let mut end = start + 1;
+                while let Some(&(i, d)) = chars.peek() {
+                    if d.is_ascii_alphanumeric() || d == '_' {
+                        end = i + 1;
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                Token::Number(String::from(&source[start..end]))
+            }
             c if c.is_ascii_alphabetic() => {
                 let mut end = start + c.len_utf8();
                 while let Some(&(i, d)) = chars.peek() {
@@ -161,12 +191,55 @@ struct Parser {
     line: usize,
 }
 
-fn parse_rule(source: &str, line: usize) -> Result<Rule, Error> {
+fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
     let mut p = Parser {
         tokens: tokens(source, line)?,
         at: 0,
         line,
     };
+    if p.peek() == Some(&Token::Lower(String::from("pace")))
+        && matches!(p.tokens.get(1), Some(Token::Lower(_)))
+    {
+        p.next();
+        return parse_pace(&mut p).map(Statement::Pace);
+    }
+    parse_rule(&mut p).map(Statement::Rule)
+}
+
+/// `pace kind side window`: in conversations of `kind`, `side` sends only within the credit its
+/// peer grants, and the peer may grant at most `window` messages beyond those it has consumed.
+fn parse_pace(p: &mut Parser) -> Result<Pace, Error> {
+    let kind = p.lower("a kind of conversation")?;
+    let side = p.lower("a side")?;
+    let window = match p.next() {
+        Some(Token::Number(digits)) => match digits.parse::<u32>() {
+            Ok(0) | Err(_) => {
+                return Err(p.error(format!(
+                    "a window is a whole number of messages, at least 1 and at most {}, not \
+                     `{digits}`",
+                    u32::MAX
+                )));
+            }
+            Ok(window) => window,
+        },
+        Some(found) => {
+            return Err(p.error(format!("expected a window, found {}", describe(&found))));
+        }
+        None => return Err(p.error(String::from("expected a window at the end of the line"))),
+    };
+    if let Some(token) = p.peek() {
+        return Err(p.error(format!("unexpected {}", describe(token))));
+    }
+    Ok(Pace {
+        kind,
+        side,
+        window,
+        line: p.line,
+    })
+}
+
+fn parse_rule(p: &mut Parser) -> Result<Rule, Error> {
+    let line = p.line;
     let mut kind = false;
     let mut name = p.lower("a rule name")?;
     if name == "kind" && matches!(p.peek(), Some(Token::Lower(_))) {
@@ -333,7 +406,7 @@ impl Parser {
 
 fn describe(token: &Token) -> String {
     match token {
-        Token::Lower(word) | Token::Upper(word) => format!("`{word}`"),
+        Token::Lower(word) | Token::Upper(word) | Token::Number(word) => format!("`{word}`"),
         Token::Equals => String::from("`=`"),
         Token::Colon => String::from("`:`"),
         Token::Slash => String::from("`/`"),

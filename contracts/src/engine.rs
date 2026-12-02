@@ -4,7 +4,7 @@
 //! [`Engine::open`], [`Engine::send`], and [`Engine::cancel`]; the frames to send come out of
 //! [`Engine::transmit`], and what each conversation did comes out of its journal.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use contracts_check::{Contract, Machine};
@@ -84,6 +84,14 @@ pub enum Frame {
         /// The conversation.
         id: WireId,
     },
+    /// The sender grants credit for the receiver's messages in a conversation it paces: the
+    /// receiver may send messages up to this total, counted from the conversation's first.
+    Credit {
+        /// The conversation.
+        id: WireId,
+        /// The total number of messages the receiver may send in it.
+        limit: u64,
+    },
     /// The sender has closed: it opens no more conversations, and lets those open end.
     Close,
     /// The sender found a violation no single conversation answers for, and has ended the
@@ -159,6 +167,11 @@ pub enum Refusal {
     /// The message was not one the conversation's position allows, so the conversation has
     /// ended as a violation found by this side.
     Violated(ConversationId),
+    /// The peer has granted no credit for another message in this conversation yet; nothing was
+    /// sent.
+    NoCredit(ConversationId),
+    /// This side does not pace the peer's messages in this conversation, so it grants no credit.
+    NotPaced(ConversationId),
 }
 
 impl fmt::Display for Refusal {
@@ -178,6 +191,10 @@ impl fmt::Display for Refusal {
                     f,
                     "conversation {id:?} did not allow that message, and has ended"
                 )
+            }
+            Self::NoCredit(id) => write!(f, "conversation {id:?} has no credit for a message"),
+            Self::NotPaced(id) => {
+                write!(f, "this side does not pace the peer in conversation {id:?}")
             }
         }
     }
@@ -242,11 +259,42 @@ impl fmt::Display for SessionViolation {
 
 impl std::error::Error for SessionViolation {}
 
+/// Who grants the credit for the peer's messages in a kind of conversation this side paces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Granting {
+    /// The engine grants as the journal's entries for the peer's messages are taken, up to the
+    /// kind's window. This is the default.
+    Library,
+    /// The application grants, through [`Engine::grant`].
+    Application,
+}
+
 struct Conversation {
     kind: usize,
     state: usize,
     journal: VecDeque<Entry>,
     ended: bool,
+    /// Credit for this side's messages, where the peer paces them.
+    paced: Option<Paced>,
+    /// Credit this side grants for the peer's messages, where it paces them.
+    pacing: Option<Pacing>,
+}
+
+/// This side's messages, paced by the peer.
+struct Paced {
+    window: u64,
+    sent: u64,
+    limit: u64,
+}
+
+/// The peer's messages, paced by this side.
+struct Pacing {
+    window: u64,
+    received: u64,
+    consumed: u64,
+    granted: u64,
+    /// The most this side has told the peer it may send.
+    announced: u64,
 }
 
 /// One member's side of a session.
@@ -260,6 +308,10 @@ pub struct Engine {
     /// used.
     next_peers: u64,
     outgoing: VecDeque<Frame>,
+    /// Conversations whose credit has grown past what the peer has been told.
+    credit_due: BTreeSet<ConversationId>,
+    /// The kinds of conversation whose credit the application grants.
+    granted_by_application: BTreeSet<usize>,
     closed: bool,
     peer_closed: bool,
     over: bool,
@@ -283,6 +335,8 @@ impl Engine {
             next_mine: 0,
             next_peers: 0,
             outgoing: VecDeque::new(),
+            credit_due: BTreeSet::new(),
+            granted_by_application: BTreeSet::new(),
             closed: false,
             peer_closed: false,
             over: false,
@@ -320,6 +374,90 @@ impl Engine {
         &self.contract.kinds()[conversation.kind]
     }
 
+    /// The side the contract names that is not this one, if it names one.
+    fn peer_side(&self) -> Option<&str> {
+        self.contract
+            .sides()
+            .iter()
+            .map(String::as_str)
+            .find(|side| *side != self.me)
+    }
+
+    /// A conversation of a kind, in its initial state, with the credit each side starts with.
+    fn fresh(&self, kind: usize) -> Conversation {
+        let machine = &self.contract.kinds()[kind];
+        let paced = machine.pace(&self.me).map(|window| Paced {
+            window: window.into(),
+            sent: 0,
+            limit: window.into(),
+        });
+        let pacing = self
+            .peer_side()
+            .and_then(|side| machine.pace(side))
+            .map(|window| Pacing {
+                window: window.into(),
+                received: 0,
+                consumed: 0,
+                granted: window.into(),
+                announced: window.into(),
+            });
+        Conversation {
+            kind,
+            state: 0,
+            journal: VecDeque::new(),
+            ended: false,
+            paced,
+            pacing,
+        }
+    }
+
+    fn kind_index(&self, kind: &str) -> Option<usize> {
+        self.contract
+            .kinds()
+            .iter()
+            .position(|machine| machine.name() == kind)
+    }
+
+    /// Says who grants the credit for the peer's messages in conversations of `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a kind the contract does not have.
+    pub fn set_granting(&mut self, kind: &str, granting: Granting) -> Result<(), Refusal> {
+        let index = self
+            .kind_index(kind)
+            .ok_or_else(|| Refusal::UnknownKind(kind.to_owned()))?;
+        match granting {
+            Granting::Library => self.granted_by_application.remove(&index),
+            Granting::Application => self.granted_by_application.insert(index),
+        };
+        Ok(())
+    }
+
+    /// Grants the peer credit for up to `count` more messages in a conversation this side paces,
+    /// within the kind's window beyond the peer's messages whose entries have been taken from the
+    /// journal. Returns how many it granted.
+    ///
+    /// # Errors
+    ///
+    /// Refuses when the session is over, the conversation is unknown or has ended, or this side
+    /// does not pace the peer in it.
+    pub fn grant(&mut self, id: ConversationId, count: u64) -> Result<u64, Refusal> {
+        if self.over {
+            return Err(Refusal::SessionOver);
+        }
+        self.live(id)?;
+        let conversation = self.conversations.get_mut(&id).expect("live");
+        let pacing = conversation.pacing.as_mut().ok_or(Refusal::NotPaced(id))?;
+        let most = pacing.consumed + pacing.window;
+        let granted = count.min(most - pacing.granted);
+        pacing.granted += granted;
+        if pacing.granted > pacing.announced {
+            self.credit_due.insert(id);
+        }
+        Ok(granted)
+    }
+
     /// Opens a conversation of `kind` by sending its first message.
     ///
     /// # Errors
@@ -340,10 +478,7 @@ impl Engine {
             return Err(Refusal::Closed);
         }
         let index = self
-            .contract
-            .kinds()
-            .iter()
-            .position(|machine| machine.name() == kind)
+            .kind_index(kind)
             .ok_or_else(|| Refusal::UnknownKind(kind.to_owned()))?;
         let machine = &self.contract.kinds()[index];
         if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Me) {
@@ -361,12 +496,12 @@ impl Engine {
         };
         self.next_mine += 1;
         let state = self.contract.kinds()[index].states()[to].name().to_owned();
-        let mut conversation = Conversation {
-            kind: index,
-            state: to,
-            journal: VecDeque::new(),
-            ended: false,
-        };
+        let mut conversation = self.fresh(index);
+        conversation.state = to;
+        // A window is at least one message, so the first is always within the credit.
+        if let Some(paced) = &mut conversation.paced {
+            paced.sent = 1;
+        }
         conversation.journal.push_back(Entry {
             to: Position::State(state),
             message: Some(Sent {
@@ -404,10 +539,11 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses when the session is over or the conversation is unknown or has ended. When the
-    /// message is not one the conversation's position allows, including when it is not this
-    /// side's move, the conversation ends as a violation this side found, the peer is told, and
-    /// the refusal says so.
+    /// Refuses when the session is over or the conversation is unknown or has ended, and, with
+    /// nothing sent, when the peer paces this side and has granted no credit for the message.
+    /// When the message is not one the conversation's position allows, including when it is not
+    /// this side's move, the conversation ends as a violation this side found, the peer is told,
+    /// and the refusal says so.
     pub fn send(
         &mut self,
         id: ConversationId,
@@ -430,6 +566,13 @@ impl Engine {
             self.violate(id, Who::Me);
             return Err(Refusal::Violated(id));
         };
+        let conversation = self.conversations.get_mut(&id).expect("live");
+        if let Some(paced) = &mut conversation.paced {
+            if paced.sent == paced.limit {
+                return Err(Refusal::NoCredit(id));
+            }
+            paced.sent += 1;
+        }
         self.advance(
             id,
             to,
@@ -542,7 +685,10 @@ impl Engine {
 
     fn take(&mut self, frame: Frame) -> Result<(), SessionViolation> {
         let wire = match frame {
-            Frame::Message { id, .. } | Frame::Cancel { id, .. } | Frame::Violation { id } => id,
+            Frame::Message { id, .. }
+            | Frame::Cancel { id, .. }
+            | Frame::Violation { id }
+            | Frame::Credit { id, .. } => id,
             Frame::Close => {
                 self.peer_closed = true;
                 return Ok(());
@@ -568,25 +714,15 @@ impl Engine {
                 return Err(SessionViolation::BadNumber(wire));
             }
             let index = self
-                .contract
-                .kinds()
-                .iter()
-                .position(|machine| machine.name() == kind)
+                .kind_index(kind)
                 .ok_or_else(|| SessionViolation::UnknownKind(kind.clone()))?;
             let machine = &self.contract.kinds()[index];
             if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Peer) {
                 return Err(SessionViolation::NotOpener(kind.clone()));
             }
             self.next_peers = id.number + 1;
-            self.conversations.insert(
-                id,
-                Conversation {
-                    kind: index,
-                    state: 0,
-                    journal: VecDeque::new(),
-                    ended: false,
-                },
-            );
+            let conversation = self.fresh(index);
+            self.conversations.insert(id, conversation);
             self.take_message(id, label, values);
             return Ok(());
         }
@@ -615,6 +751,7 @@ impl Engine {
                     found_by: Who::Peer,
                 },
             ),
+            Frame::Credit { limit, .. } => self.take_credit(id, limit),
             Frame::Close | Frame::Fatal => unreachable!("taken above"),
         }
         Ok(())
@@ -630,6 +767,14 @@ impl Engine {
         } else {
             None
         };
+        let conversation = self.conversations.get_mut(&id).expect("open");
+        if let (Some(_), Some(pacing)) = (to, &mut conversation.pacing) {
+            if pacing.received == pacing.granted {
+                self.violate(id, Who::Me);
+                return;
+            }
+            pacing.received += 1;
+        }
         match to {
             Some(to) => self.advance(
                 id,
@@ -641,6 +786,18 @@ impl Engine {
                 },
             ),
             None => self.violate(id, Who::Me),
+        }
+    }
+
+    /// Credit the peer grants must grow, and stay within what it could have granted: its window
+    /// beyond each message this side has sent.
+    fn take_credit(&mut self, id: ConversationId, limit: u64) {
+        let conversation = self.conversations.get_mut(&id).expect("open");
+        match &mut conversation.paced {
+            Some(paced) if limit > paced.limit && limit <= paced.sent + paced.window => {
+                paced.limit = limit;
+            }
+            _ => self.violate(id, Who::Me),
         }
     }
 
@@ -658,6 +815,8 @@ impl Engine {
     }
 
     fn end(&mut self, id: ConversationId, to: Position) {
+        // Credit is settled when a conversation ends: nothing more is owed in it.
+        self.credit_due.remove(&id);
         let conversation = self.conversations.get_mut(&id).expect("conversation");
         conversation.ended = true;
         conversation.journal.push_back(Entry { to, message: None });
@@ -671,16 +830,54 @@ impl Engine {
         }
     }
 
-    /// The next frame to send the peer, in order.
+    /// The next frame to send the peer. Grants of credit come first, one for each conversation
+    /// with the total granted so far; then the other frames, in order.
     pub fn transmit(&mut self) -> Option<Frame> {
+        while let Some(id) = self.credit_due.pop_first() {
+            let Some(pacing) = self
+                .conversations
+                .get_mut(&id)
+                .filter(|c| !c.ended)
+                .and_then(|c| c.pacing.as_mut())
+            else {
+                continue;
+            };
+            if pacing.granted > pacing.announced {
+                pacing.announced = pacing.granted;
+                return Some(Frame::Credit {
+                    id: id.to_wire(),
+                    limit: pacing.granted,
+                });
+            }
+        }
         self.outgoing.pop_front()
     }
 
-    /// The next entry in a conversation's journal, in order. Once a conversation has ended and
-    /// its last entry is taken, the engine holds nothing more for it.
+    /// The next entry in a conversation's journal, in order. Taking an entry for a peer's
+    /// message in a conversation this side paces lets the peer be granted one more, which the
+    /// engine grants unless the application grants for the kind. Once a conversation has ended
+    /// and its last entry is taken, the engine holds nothing more for it.
     pub fn journal(&mut self, id: ConversationId) -> Option<Entry> {
+        let by_application = self
+            .granted_by_application
+            .contains(&self.conversations.get(&id)?.kind);
         let conversation = self.conversations.get_mut(&id)?;
         let entry = conversation.journal.pop_front();
+        if let (
+            Some(pacing),
+            Some(Entry {
+                message: Some(sent),
+                ..
+            }),
+        ) = (&mut conversation.pacing, &entry)
+            && sent.by == Who::Peer
+        {
+            pacing.consumed += 1;
+            if !by_application && !conversation.ended {
+                pacing.granted = pacing.consumed + pacing.window;
+                self.credit_due.insert(id);
+            }
+        }
         if conversation.ended && conversation.journal.is_empty() {
             self.conversations.remove(&id);
         }
@@ -697,12 +894,14 @@ impl Engine {
             .collect()
     }
 
-    /// The open conversations where it is this side's move, each with the state it is in.
+    /// The open conversations where it is this side's move and the peer's credit allows a
+    /// message, each with the state it is in.
     #[must_use]
     pub fn awaiting_me(&self) -> Vec<(ConversationId, &str)> {
         self.conversations
             .iter()
             .filter(|(_, c)| !c.ended)
+            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.limit))
             .filter_map(|(id, c)| {
                 let state = &self.machine(c).states()[c.state];
                 (state.sender().map(|side| self.who(side)) == Some(Who::Me))

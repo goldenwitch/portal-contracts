@@ -162,6 +162,49 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
         return Err(errors);
     }
 
+    // Pacing is declared for a side in a kind of conversation where that side sends.
+    let mut paced: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+    for pace in &grammar.paces {
+        let Some(machine) = machines.iter_mut().find(|m| m.name == pace.kind) else {
+            errors.push(Error::at(
+                pace.line,
+                Problem::PaceUnknownKind(pace.kind.clone()),
+            ));
+            continue;
+        };
+        if !machine
+            .states
+            .iter()
+            .any(|state| state.sender.as_deref() == Some(pace.side.as_str()))
+        {
+            errors.push(Error::at(
+                pace.line,
+                Problem::PaceSilentSide {
+                    kind: pace.kind.clone(),
+                    side: pace.side.clone(),
+                },
+            ));
+            continue;
+        }
+        if paced
+            .insert((pace.kind.as_str(), pace.side.as_str()), pace.window)
+            .is_some()
+        {
+            errors.push(Error::at(
+                pace.line,
+                Problem::DuplicatePace {
+                    kind: pace.kind.clone(),
+                    side: pace.side.clone(),
+                },
+            ));
+            continue;
+        }
+        machine.pacing.insert(pace.side.clone(), pace.window);
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
     let mut canonical = String::new();
     let mut ordered_rules: Vec<_> = grammar.rules.iter().collect();
     ordered_rules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -172,6 +215,9 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
             rule.name,
             syntax::render(&rule.body)
         ));
+    }
+    for ((kind, side), window) in &paced {
+        canonical.push_str(&format!("pace {kind} {side} {window}\n"));
     }
 
     Ok(Contract {
@@ -494,6 +540,7 @@ impl<'g> Rules<'g> {
             Ok(Machine {
                 name: String::from(kind),
                 states,
+                pacing: BTreeMap::new(),
             })
         } else {
             Err(errors)

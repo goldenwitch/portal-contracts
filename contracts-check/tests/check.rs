@@ -390,3 +390,72 @@ fn a_repetition_whose_sender_differs_from_what_follows_is_refused() {
         [Problem::MixedState { .. }]
     ));
 }
+
+const RUN: &str = "\
+kind run_command = desk:Run(argv) running
+running = output running / outcome
+output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+outcome = rescue:Exited(code) / rescue:Failed(reason)
+";
+
+#[test]
+fn a_side_can_be_paced_in_a_kind() {
+    let contract = accept(&format!("{RUN}pace run_command rescue 16\n"));
+    let machine = contract.kind("run_command").expect("kind");
+    assert_eq!(machine.pace("rescue"), Some(16));
+    assert_eq!(machine.pace("desk"), None);
+    assert!(
+        contract
+            .canonical()
+            .ends_with("pace run_command rescue 16\n")
+    );
+}
+
+#[test]
+fn pacing_is_part_of_the_canonical_form() {
+    let paced = accept(&format!(
+        "pace run_command rescue 1\n{RUN}pace run_command desk 2\n"
+    ));
+    let reordered = accept(&format!(
+        "pace run_command desk 2\npace run_command rescue 1\n{RUN}"
+    ));
+    assert_eq!(paced, reordered);
+    assert_ne!(paced, accept(RUN));
+    assert_ne!(paced, accept(&format!("{RUN}pace run_command desk 2\n")));
+    assert_eq!(accept(paced.canonical()), paced);
+}
+
+#[test]
+fn pacing_is_checked() {
+    assert_eq!(
+        refuse(&format!("{RUN}pace running rescue 4\n")),
+        [Problem::PaceUnknownKind("running".into())]
+    );
+    assert_eq!(
+        refuse("kind note = a:Note b:Ack\nkind poke = a:Poke\npace poke b 4\n"),
+        [Problem::PaceSilentSide {
+            kind: "poke".into(),
+            side: "b".into()
+        }]
+    );
+    assert_eq!(
+        refuse(&format!(
+            "{RUN}pace run_command rescue 4\npace run_command rescue 8\n"
+        )),
+        [Problem::DuplicatePace {
+            kind: "run_command".into(),
+            side: "rescue".into()
+        }]
+    );
+    for bad in ["0", "4294967296", "x", "4 4", ""] {
+        let problems = refuse(&format!("{RUN}pace run_command rescue {bad}\n"));
+        assert!(
+            matches!(problems.as_slice(), [Problem::Syntax(_)]),
+            "{bad}: {problems:?}"
+        );
+    }
+    assert!(matches!(
+        refuse("kind pace = a:Note\n").as_slice(),
+        [Problem::Syntax(_)]
+    ));
+}
