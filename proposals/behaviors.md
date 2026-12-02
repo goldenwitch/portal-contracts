@@ -1,0 +1,131 @@
+# Proposal: behaviors
+
+Status: draft of intentions and outcomes. It names no mechanism yet: the
+mechanism comes once these are agreed, and is judged by them.
+
+## Purpose
+
+The behavior layer is where developers attach what their application does to
+the conversations a protocol defines. It sits on the protocol layer, which
+[its own proposal](contracts.md) describes: the protocol layer manages the
+complexity of each conversation and holds both sides to the protocol, and the
+behavior layer runs application code at the points the protocol reaches. A
+condition for running code is entering a state of a conversation's local
+machine, so each state is a reliable point to attach behavior to.
+
+The protocols of [the protocol layer's proposal](contracts.md#what-it-is-for),
+remote control and remote screen, are written as behaviors on this layer.
+
+## What it builds on
+
+The behavior layer uses only what
+[the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
+entering a state, moving with a message the state allows, and opening,
+cancelling, and closing. It knows nothing of how the protocol layer reads,
+frames, paces, or checks.
+
+## The model
+
+A behavior is code bound to a state of a kind of conversation, which runs when
+this side's machine enters that state. Because each state has one side that
+may send, each state is one of two kinds for a side:
+
+- **This side's move.** The behavior decides: it returns the next message,
+  which is one the state allows. This is where an application's choices become
+  the protocol's.
+- **The peer's move.** The behavior reacts to the message that led there, and
+  the machine then waits for the peer.
+
+The ends of a conversation are states too, the library's included: finished,
+failed, cancelled, violation, and lost.
+
+Around the behaviors, three meta-actions bound the whole flow, and are the only
+ways application code acts other than from a state it has entered:
+
+- **open** a conversation of a kind, which enters its initial state;
+- **cancel** an open conversation, with a reason, where the protocol lets this
+  side cancel it;
+- **close** the session: open no more conversations, and let those open end.
+
+## Outcomes
+
+Each outcome states what holds and under which conditions, and comes with the
+demonstration that shows it. An outcome is met when its demonstration passes.
+
+### Bound by state
+
+Behaviors attach to states of a kind of conversation, and run when the
+conversation enters them. The behaviors of one conversation share a context
+of their own, which lasts as long as the conversation.
+
+*Shown by:* a protocol whose application is written entirely as behaviors
+bound to its states and the three meta-actions, and runs end to end.
+
+### Complete before running
+
+Before a session starts, the library checks that each state where this side
+moves has a deciding behavior, and reports each that does not, naming the
+state: without one, the conversation would stop there. A deciding behavior
+returns only messages its state allows.
+
+*Shown by:* a set of behaviors missing a deciding behavior is refused, naming
+the state; one whose deciding behavior could return a message its state does
+not allow is refused, naming the message.
+
+### Isolated
+
+A behavior that is slow delays only its own conversation, and the library goes
+on reading while it runs. A behavior that fails ends its conversation as
+failed, and other conversations continue. A deciding behavior returns its
+message, and the library sends it when the protocol's pacing allows.
+
+*Shown by:* a behavior that never returns holds back only its own
+conversation, while others proceed and the member keeps reading; a behavior
+that fails ends only its own conversation, as failed.
+
+### Every end has a place
+
+Each way a conversation ends, the library's ends included, is a state a
+behavior can be bound to, so an application handles a cancellation, a
+violation, or a lost connection where it handles a finish.
+
+*Shown by:* behaviors bound to each end run when their conversations end that
+way, in each of the demonstrations of
+[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine).
+
+## Building on prior art
+
+This layer's prior art is a different body of work from the protocol layer's
+session types, and its survey comes next:
+
+- **Event-driven state machines,** whose handlers run on entering a state,
+  such as the P language.
+- **Endpoint APIs generated from a protocol,** with a callback for each state,
+  such as Hu and Yoshida's endpoint API generation (FASE 2016), which the
+  [protocol layer's survey](../research/reports/multiparty-session-types-survey-2.md)
+  already cites.
+- **Actors and supervision,** where a failing piece of work ends without
+  taking down the rest, such as Erlang/OTP.
+
+As in the protocol layer, each outcome will name the result it rests on, or
+state that it goes beyond prior art and owes its own argument.
+
+## Open questions
+
+- **A behavior's signature.** What a behavior receives on entering a state,
+  such as the message that led there and the conversation's context, and how a
+  deciding behavior returns its message.
+- **The conversation's context.** How behaviors of one conversation share
+  state, and how that context begins and ends with the conversation.
+- **Meta-actions in code.** How application code holds and uses open, cancel,
+  and close, from a behavior or from outside one.
+- **Where *Typed* belongs.** The protocol layer's *Typed* guarantee describes
+  how application code binds to a contract, which is this layer's concern, and
+  may move here.
+
+## How the work proceeds
+
+As for the protocol layer: the mechanism is designed to reach these outcomes,
+each design choice names the outcomes it serves and the prior art it builds
+on, the demonstrations are written first, and a change to an outcome is made
+here.

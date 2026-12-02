@@ -23,7 +23,8 @@ ends its conversations: each protocol says that for itself. The behavior layer
 is where developers attach what their application does: code that runs when a
 conversation enters a state of its machine. The protocol manages the
 complexity of the conversation, and each state it enters is a reliable point
-to attach behavior to.
+to attach behavior to. This proposal is the protocol layer; the behavior layer
+is [its own proposal](behaviors.md).
 
 ## What it is for
 
@@ -115,19 +116,17 @@ What prior art settles for contracts:
   Lagaillardie et al. 2022), where others panic or report it only at run
   time.
 
-## Three parts
+## Two parts
 
-The outcomes come in three parts:
+This proposal is the protocol layer, and its outcomes come in two parts:
 
 - **A. What a protocol can say.** The choices a contract can express, so that
   each protocol makes its own.
 - **B. What the library holds to.** One foundation that holds for any contract
   the library accepts, and guarantees that a protocol, an application, or a
   community opts into.
-- **C. What developers can attach.** How application code runs when the
-  protocol reaches its states, and the few actions that bound the whole flow.
 
-Parts A and B are the protocol layer; part C is the behavior layer.
+The behavior layer has its own proposal, [behaviors](behaviors.md).
 
 The library accepts a contract that is in canonical form, whose state
 machines each meet the conditions in the foundation, and that passes *Fit*.
@@ -370,68 +369,26 @@ reported as not capped, naming the second part; two conversations that each
 make progress, written to wait on each other, are reported as not making
 progress together.
 
-## C. What developers can attach
+## What the protocol layer offers the behavior layer
 
-A behavior is code bound to a state of a kind of conversation, which runs when
-this side's machine enters that state. Because each state has one side that
-may send, each state is one of two kinds for a side:
+The [behavior layer](behaviors.md) attaches application code to conversations,
+and needs only this from the protocol layer:
 
-- **This side's move.** The behavior decides: it returns the next message,
-  which is one the state allows. This is where an application's choices become
-  the protocol's.
-- **The peer's move.** The behavior reacts to the message that led there, and
-  the machine then waits for the peer.
+- **Entering a state.** Each time a conversation enters a state of this side's
+  machine, the protocol layer says which conversation, which state, and the
+  message that led there. A conversation's entries come in the order its
+  machine passes through its states, once for each state entered, with
+  superseded messages collapsed as *Supersession* says. The library's ends,
+  cancelled, violation, and lost, are entered like any other state.
+- **Moving.** In a state where this side moves, the behavior layer gives a
+  message the state allows, and the protocol layer sends it when the
+  protocol's pacing allows.
+- **Opening, cancelling, and closing.** The behavior layer can open a
+  conversation of a kind, cancel an open conversation with a reason where the
+  protocol lets this side cancel it, and close the session.
 
-The ends of a conversation are states too, the library's included: finished,
-failed, cancelled, violation, and lost.
-
-Around the behaviors, three meta-actions bound the whole flow, and are the only
-ways application code acts other than from a state it has entered:
-
-- **open** a conversation of a kind, which enters its initial state;
-- **cancel** an open conversation, with a reason, where the protocol lets this
-  side cancel it;
-- **close** the session: open no more conversations, and let those open end.
-
-### Bound by state
-
-Behaviors attach to states of a kind of conversation, and run when the
-conversation enters them. The behaviors of one conversation share a context
-of their own, which lasts as long as the conversation.
-
-*Shown by:* a protocol whose application is written entirely as behaviors
-bound to its states and the three meta-actions, and runs end to end.
-
-### Complete before running
-
-Before a session starts, the library checks that each state where this side
-moves has a deciding behavior, and reports each that does not, naming the
-state: without one, the conversation would stop there. A deciding behavior
-returns only messages its state allows.
-
-*Shown by:* a set of behaviors missing a deciding behavior is refused, naming
-the state; one whose deciding behavior could return a message its state does
-not allow is refused, naming the message.
-
-### Isolated
-
-A behavior that is slow delays only its own conversation, and the library goes
-on reading while it runs. A behavior that fails ends its conversation as
-failed, and other conversations continue. A deciding behavior returns its
-message, and the library sends it when the protocol's pacing allows.
-
-*Shown by:* a behavior that never returns holds back only its own
-conversation, while others proceed and the member keeps reading; a behavior
-that fails ends only its own conversation, as failed.
-
-### Every end has a place
-
-Each way a conversation ends, the library's ends included, is a state a
-behavior can be bound to, so an application handles a cancellation, a
-violation, or a lost connection where it handles a finish.
-
-*Shown by:* behaviors bound to each end run when their conversations end that
-way, in each of the demonstrations of part B's foundation.
+The protocol layer goes on reading while application code runs, so how long
+that code takes never holds back the stream.
 
 ## Beyond prior art
 
