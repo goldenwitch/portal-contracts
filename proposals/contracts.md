@@ -9,10 +9,12 @@ them.
 A portal carries a byte stream between two members of a group. Contracts let
 those members exchange typed messages in conversations that a protocol
 defines, where the protocol is one their community and their group agreed on
-when they were minted, carried as [extensions](../spec/extensions.md).
-Contracts are an [extension layer](../spec/vocabulary.md#objects), built on
-what a `PortalKey` and a session expose. A portal uses contracts when its key
-carries a group contract.
+when they were minted, carried as
+[extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md).
+Contracts are an
+[extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
+built on what a `PortalKey` and a session expose. A portal uses contracts when
+its key carries a group contract.
 
 The library is a way to write protocols down, and a runtime that carries what
 they say. It does not choose how a protocol paces, orders, or ends its
@@ -47,7 +49,7 @@ and results, and an outcome below names the result it rests on. Where the
 literature has nothing, the outcome says so, and contracts owe their own
 argument for it. The survey behind these choices, with definitions and
 theorems cited by number, is
-[the full-text survey](../reports/multiparty-session-types-survey-2.md).
+[the full-text survey](../research/reports/multiparty-session-types-survey-2.md).
 
 What prior art settles for contracts:
 
