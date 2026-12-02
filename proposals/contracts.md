@@ -25,8 +25,8 @@ execute changes in the world when a conversation receives a message or ends,
 and sources supply this side's messages from the world when the protocol asks
 for them. The protocol manages the complexity of the conversation, and the
 points it reaches are reliable places to connect the application to. This
-proposal is the protocol layer; the behavior layer
-is [its own proposal](behaviors.md).
+proposal is the protocol layer; the behavior layer is
+[its own proposal](behaviors.md).
 
 ## What it is for
 
@@ -147,7 +147,8 @@ This proposal is the protocol layer, and its outcomes come in two parts:
 The behavior layer has its own proposal, [behaviors](behaviors.md).
 
 The library accepts a contract that is in canonical form, whose state
-machines each meet the conditions in the foundation, and that passes *Fit*.
+machines each meet the conditions in the foundation, and that passes *Fit*
+where its community has a ceiling.
 
 The design problem lies between the two parts. The more a contract can say,
 the harder it is to keep B true for each thing it says. Prior art draws much
@@ -259,9 +260,10 @@ conversation's position is always one of them or one of the library's ends.
 What a peer sends moves a conversation between named states and never makes a
 new one, and the values a message carries never decide which states exist.
 So the states a conversation can be in are bounded, and known from the
-contract alone. A member's whole state, its open conversations, their queued
-messages, and its outstanding credit, is finite at each moment of a session;
-a bound on it known before the session starts is what *Capped* adds.
+contract alone. What the library holds for a member, its open conversations,
+their journals and queued messages, and its outstanding credit, is finite at
+each moment of a session; a bound on it known before the session starts is
+what *Capped* adds.
 
 Each side tracks its own position in that machine from what it has itself
 sent and received, and the two positions may differ while messages are in
@@ -287,8 +289,8 @@ A member that closes starts no new conversations and lets those already open
 on its side end.
 
 The runtime carries what the contract says: its cancellation, pacing, and
-precedence. Within a conversation, messages arrive in the
-order they were sent.
+precedence. Within a conversation, messages arrive in the order they were
+sent.
 
 *Shown by:*
 
@@ -307,9 +309,9 @@ order they were sent.
   then reach their ends, no conversation is open on either side. When the
   demonstration severs the path and the session finds its peer again within
   its budget, the conversations in flight continue to the ends they would
-  have reached otherwise. A conversation whose machine
-  lets it continue indefinitely stays open after a close until it ends; how it
-  can be made to end is an open decision.
+  have reached otherwise. A conversation whose machine lets it continue
+  indefinitely stays open after a close until it ends; how it can be made to
+  end is an open decision.
 
 ### Opt-in guarantees
 
@@ -333,8 +335,9 @@ this bound: the application keeps it within bounds by how it grants credit.
 *Shown by:* for each capped protocol of part A, the numbers are computed
 before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose behaviors are all
-still running goes on reading messages. A protocol with a conversation that has no
-pacing, or a value with no largest size, is reported as not capped, naming it.
+still running goes on reading messages. A protocol with a conversation that
+has no pacing, or a value with no largest size, is reported as not capped,
+naming it.
 
 #### Fit
 
@@ -390,7 +393,8 @@ conversations, and needs only this from the protocol layer:
   receives, the behavior layer grants the peer credit. Unless the application
   grants it itself, the library grants it as entries are consumed.
 - **Opening, cancelling, and closing.** The behavior layer can open a
-  conversation of a kind, cancel an open conversation with a reason where the
+  conversation of a kind, with what the application gives it to begin with,
+  cancel an open conversation with a reason where the
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
@@ -398,12 +402,12 @@ that code takes never holds back the stream. Entries are consumed as their
 behaviors start, so a journal holds only what the behavior layer has yet to
 start, and a conversation without pacing costs the library no more than one
 with it; what such a conversation's behaviors cost is the application's, and
-is why *Capped* reports it. An application that grants credit itself,
-such as when a write it started completes, makes the peer's pace follow what
-it has done in the world. The protocol layer journals each message it
-receives; an application that wants only the newest of a run of messages, such
-as a viewer's frames, selects it from the journal in the behavior layer,
-through a window.
+is why *Capped* reports it. An application that grants credit itself, such
+as when a write it started completes, makes the peer's pace follow what it
+has done in the world. The protocol layer journals each message it receives;
+an application that wants only the newest of a run of messages, such as a
+viewer's frames, selects it from the journal in the behavior layer, through a
+window.
 
 ## Decisions
 

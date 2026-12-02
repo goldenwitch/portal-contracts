@@ -60,7 +60,9 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   world.
 - **A source** is bound to states of a kind of conversation where this side
   moves. It is created when the conversation enters the first of them, from
-  the message that led there, and is asked for the next message while the
+  the message that led there, or, where that is the conversation's initial
+  state, from what the application gave when it opened the conversation, such
+  as the command a user typed. It is asked for the next message while the
   conversation is in them and its pacing allows one; it answers with a message
   the state allows. It is dropped when the conversation leaves those states or
   ends. A source is where state that lasts across messages lives, such as the
@@ -85,7 +87,8 @@ Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
 outside the states it moves in:
 
-- **open** a conversation of a kind, which enters its initial state;
+- **open** a conversation of a kind, with what the application gives it to
+  begin with, which enters its initial state;
 - **grant** credit to the peer, in a conversation the protocol paces;
 - **cancel** an open conversation, with a reason, where the protocol lets this
   side cancel it;
@@ -104,20 +107,23 @@ output      = rescue:Stdout(bytes) / rescue:Stderr(bytes)
 outcome     = rescue:Exited(code) / rescue:Failed(reason)
 ```
 
-| Side   | Binding   | Bound to              | What it does                                                         |
-| ------ | --------- | --------------------- | -------------------------------------------------------------------- |
-| desk   | source    | `run_command`         | supplies `Run` with the command the user typed                       |
-| rescue | source    | `running`             | created from `Run`: starts the program, and supplies its output      |
-| desk   | behavior  | `Stdout`, `Stderr`    | prints the bytes                                                     |
-| desk   | behavior  | `Exited`, `Failed`    | shows how the program ended                                          |
+| Side   | Binding  | Bound to           | What it does                                  |
+| ------ | -------- | ------------------ | --------------------------------------------- |
+| desk   | source   | `run_command`      | supplies `Run` with the command the user gave |
+| rescue | source   | `running`          | created from `Run`: runs it, supplies output  |
+| desk   | behavior | `Stdout`, `Stderr` | prints the bytes                              |
+| desk   | behavior | `Exited`, `Failed` | shows how the program ended                   |
 
 The rescue side's source starts the program when it is created, and supplies
 `Stdout` and `Stderr` from its pipes and `Exited` when it exits. A program
 that cannot start becomes `Failed` from the same source. When the desk
 cancels, the rescue side's source is dropped, and dropping it stops the
 program. The two `Stdout` messages of a run are printed by two behaviors,
-which may finish in either order; a desk that needs its output in order
-prints from its own ordered queue, or the protocol numbers its messages.
+which may finish in either order. A desk that needs its output in order puts
+that order in the protocol, as the shell below does for keystrokes: it paces
+`running` with one message of credit, which it grants when a print finishes,
+and the rescue side's source supplies all the output since it was last
+asked.
 
 ### Working in a shell
 
@@ -157,9 +163,11 @@ at that moment. In the second, `Frame` is paced with several messages of
 credit, so that frames are in flight while the viewer paints, and the viewer
 paints through a window: the newest `Frame`, each time its previous paint
 finishes. Frames that arrive during a paint are passed over, their credit
-returns, and the painter never learns how many there were. Input is its own conversation,
-since in `showing` only the sharer may send: the viewer's source supplies
-`Key` and `Click` from local input, and the sharer's behaviors inject them.
+returns, and the painter never learns how many there were. Input is its own
+conversation, since in `showing` only the sharer may send: the viewer's
+source supplies `Key` and `Click` from local input, and the sharer's
+behaviors inject them, in order where `input` is paced as the shell's
+`typing` is.
 
 ### Uploading a file
 
@@ -198,8 +206,8 @@ source starts the program once.
 
 The behavior layer starts the behaviors bound to an entry in the order of the
 journal, and does not wait for them, except where a window's trigger is its
-previous run finishing. A behavior that is slow, never returns,
-or fails, changes nothing in the protocol: the library goes on reading, its
+previous run finishing. A behavior that is slow, never returns, or fails,
+changes nothing in the protocol: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
 meta-action, as for any other change in the world.
@@ -265,17 +273,21 @@ allow ends its conversation.
 
 A source that is slow delays its own conversation, and the library goes on
 reading, and other conversations go on, while it waits. A source that fails,
-or that cannot supply a message, ends its conversation, and no other.
+that cannot supply a message, or that is dropped while its conversation is in
+its states, such as by a task cancelled while it awaits, ends its
+conversation, and no other; where the protocol lets this side cancel, the
+peer sees a cancellation.
 
 *Shown by:* a source that never answers holds back its own conversation, while
 others proceed and the member keeps reading; a source that fails ends its
-conversation and no other.
+conversation and no other; a source dropped mid-conversation, including by a
+task cancelled while it awaits, reaches the peer as a cancellation.
 
 ### Every end has a place
 
 Each way a conversation ends, the library's ends included, is a point a
 behavior can be bound to, so an application acts on a cancellation, a
-violation, or a lost connection where it acts on a finish.
+violation, or a lost peer where it acts on a finish.
 
 *Shown by:* behaviors bound to each end are started when their conversations
 end that way, in each of the demonstrations of
@@ -286,16 +298,12 @@ end that way, in each of the demonstrations of
 Opted into by an application, for the bindings it makes. Behaviors receive
 values of the application language's own types, sources supply them, and a
 mismatch between those types and the contract is reported when they are bound,
-before the session carries a message for them. A source dropped before its
-conversation leaves its states cancels the conversation, and the peer sees the
-cancellation. An application that does not opt in works with the contract's
-values directly.
+before the session carries a message for them. An application that does not
+opt in works with the contract's values directly.
 
 *Shown by:* typed behaviors and sources whose types match the contract are
 accepted and run; ones whose types do not match are refused when they are
-bound; a source dropped mid-conversation, including by a task cancelled while
-it awaits, reaches the peer as a cancellation; untyped behaviors receive the
-same messages as values.
+bound; untyped behaviors receive the same messages as values.
 
 ## Building on prior art
 
@@ -332,7 +340,7 @@ covers has been read for this proposal; the rest is not yet surveyed.
 As in the protocol layer, each outcome will name the result it rests on, or
 state that it goes beyond prior art and owes its own argument. One already
 goes beyond it: no library or paper analyses an async task cancelled while it
-awaits, and *Typed* makes that a cancellation the peer sees.
+awaits, and *Isolated* makes that a cancellation the peer sees.
 
 ## Open questions
 
