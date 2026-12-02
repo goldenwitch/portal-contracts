@@ -119,6 +119,27 @@ program. The two `Stdout` messages of a run are printed by two behaviors,
 which may finish in either order; a desk that needs its output in order
 prints from its own ordered queue, or the protocol numbers its messages.
 
+### Working in a shell
+
+```text
+shell    = desk:Open(name, rows, cols) attached
+attached = rescue:Output(bytes) attached / rescue:Exited(code)
+typing   = desk:Keys(name, bytes) typing / desk:Resize(name, rows, cols) typing
+         / desk:Done
+```
+
+Output and input are two conversations, since in `attached` only the rescue
+side may send, and neither depends on the other's state: they meet in the
+world, at a terminal both name. The rescue side's source for `attached` is
+created from `Open`: it starts a shell on a terminal registered under the
+name, and supplies its output. The rescue side's behaviors for `Keys` and
+`Resize` write to the terminal of that name, as any program on the machine
+could. Keystrokes have to reach the terminal in order, and that order lives in
+the protocol: `typing` is paced with one message of credit, which the rescue
+side grants when a write completes. The desk's source is asked for keys only
+then, and supplies everything typed since it was last asked, so keys that
+arrive quickly travel together rather than waiting on each other.
+
 ### Sharing a screen
 
 ```text

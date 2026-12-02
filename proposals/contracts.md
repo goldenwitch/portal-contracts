@@ -129,7 +129,10 @@ stated result, it says so.
 - **The stream outlives its paths.** Portal's session carries one ordered
   stream across tunnels without loss or repetition within its
   `rejoin_budget_seconds` (Step 12), so the conversations see one ordered
-  channel, the setting the results above assume.
+  channel, the setting the results above assume. A path that breaks and is
+  found again within that budget is invisible to them: each side keeps what
+  its peer has not acknowledged and sends it again on the next tunnel. What
+  conversations see is the session ending.
 
 ## Two parts
 
@@ -247,7 +250,9 @@ against a peer written to break the contract.
 Each conversation follows a state machine its protocol defines, fixed when
 the community and group were minted, so both members hold the same one. A
 contract has one canonical form, so two contracts that differ only in how they
-are written are the same contract.
+are written are the same contract. Its names, of kinds of conversation, of
+rules, and of messages, are part of it: behaviors and sources bind to them, so
+two contracts that differ in a name are different contracts.
 
 Each machine has a finite set of states, all named in the contract, and a
 conversation's position is always one of them or one of the library's ends.
@@ -271,7 +276,7 @@ session; nothing more is agreed during it.
 
 The library accepts a machine only if an end can be reached from each of its
 states, checked without *lost*. It adds lost to each machine, reachable from
-each state that is not an end, for when the portal breaks or the library's
+each state that is not an end, for when the session ends or the library's
 timeout declares the peer gone: neither side can then know whether the other
 acted on what it last sent, and lost says so rather than guessing. So on each
 side, each conversation ends once, at an end its machine defines, as
@@ -298,8 +303,11 @@ order they were sent.
   does not name;
 - across the demonstrations, each conversation reaches one end on each side,
   including when a behavior or a source fails, when the peer cancels, and
-  when the portal breaks; after both sides close and the conversations open then reach their
-  ends, no conversation is open on either side. A conversation whose machine
+  when the session ends; after both sides close and the conversations open
+  then reach their ends, no conversation is open on either side. When the
+  demonstration severs the path and the session finds its peer again within
+  its budget, the conversations in flight continue to the ends they would
+  have reached otherwise. A conversation whose machine
   lets it continue indefinitely stays open after a close until it ends; how it
   can be made to end is an open decision.
 
@@ -327,18 +335,6 @@ before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose behaviors are all
 still running goes on reading messages. A protocol with a conversation that has no
 pacing, or a value with no largest size, is reported as not capped, naming it.
-
-#### Resilient
-
-Opted into by a protocol, for each kind of conversation. When the portal
-loses its path and finds its peer again within its `rejoin_budget_seconds`,
-the resilient conversations in flight continue, without loss or repetition of
-their messages, carried by Portal's session (Step 12). A conversation that is
-not resilient ends as lost when the path is lost.
-
-*Shown by:* when the demonstration severs the path, resilient conversations
-continue to their ends with the same messages they would have had otherwise,
-and the others end as lost.
 
 #### Fit
 
