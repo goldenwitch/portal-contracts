@@ -459,9 +459,8 @@ entries, or that act on windows of entries as part of the contract, are a
 later extension point, outside this proposal; an application's own windows
 over its journal are the behavior layer's. Should entries of different
 conversations ever need to be put in one order, a sequence number shared
-across a session's journals,
-increasing with each entry, would let them be interlaced; it is not added
-until something needs it.
+across a session's journals, increasing with each entry, would let them be
+interlaced; it is not added until something needs it.
 
 *Serves:* the interface the behavior layer builds on, and the behavior layer's
 *Fired and forgotten* and *Isolated*.
