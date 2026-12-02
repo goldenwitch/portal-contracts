@@ -12,6 +12,8 @@ running = output running / outcome
 output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
 outcome = rescue:Exited(code) / rescue:Failed(reason)
 kind note = rescue:Note(text)
+cancel run_command desk 64
+cancel run_command rescue 64
 ";
 
 fn engines() -> (Engine, Engine) {

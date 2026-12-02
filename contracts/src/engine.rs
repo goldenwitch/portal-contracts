@@ -172,6 +172,12 @@ pub enum Refusal {
     NoCredit(ConversationId),
     /// This side does not pace the peer's messages in this conversation, so it grants no credit.
     NotPaced(ConversationId),
+    /// The contract does not let this side cancel this conversation; nothing was sent.
+    MayNotCancel(ConversationId),
+    /// The reason is longer than the contract lets this side give; nothing was sent.
+    ReasonTooLong(ConversationId),
+    /// As many conversations of this kind are open as the contract allows; none was opened.
+    AtLimit(String),
 }
 
 impl fmt::Display for Refusal {
@@ -195,6 +201,16 @@ impl fmt::Display for Refusal {
             Self::NoCredit(id) => write!(f, "conversation {id:?} has no credit for a message"),
             Self::NotPaced(id) => {
                 write!(f, "this side does not pace the peer in conversation {id:?}")
+            }
+            Self::MayNotCancel(id) => write!(f, "this side may not cancel conversation {id:?}"),
+            Self::ReasonTooLong(id) => {
+                write!(
+                    f,
+                    "the reason is too long to cancel conversation {id:?} with"
+                )
+            }
+            Self::AtLimit(kind) => {
+                write!(f, "as many conversations of `{kind}` are open as may be")
             }
         }
     }
@@ -227,6 +243,9 @@ pub enum SessionViolation {
     NotOpener(String),
     /// A message opened a conversation after the peer had closed.
     OpenedAfterClose(WireId),
+    /// A message opened a conversation of this kind when as many were open as the contract
+    /// allows.
+    PastLimit(String),
 }
 
 impl fmt::Display for SessionViolation {
@@ -252,6 +271,9 @@ impl fmt::Display for SessionViolation {
             }
             Self::OpenedAfterClose(id) => {
                 write!(f, "a conversation was opened after the peer closed, {id:?}")
+            }
+            Self::PastLimit(kind) => {
+                write!(f, "a conversation of `{kind}` was opened past its limit")
             }
         }
     }
@@ -411,6 +433,20 @@ impl Engine {
         }
     }
 
+    /// Whether as many conversations of a kind are open as its limit allows. Each side counts
+    /// a conversation open until it has ended there; because the stream is ordered, the side
+    /// that opens never counts fewer than its peer when it opens another.
+    fn at_limit(&self, kind: usize) -> bool {
+        self.contract.kinds()[kind].limit().is_some_and(|most| {
+            let open = self
+                .conversations
+                .values()
+                .filter(|c| c.kind == kind && !c.ended)
+                .count();
+            open >= most as usize
+        })
+    }
+
     fn kind_index(&self, kind: &str) -> Option<usize> {
         self.contract
             .kinds()
@@ -484,6 +520,9 @@ impl Engine {
         if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Me) {
             return Err(Refusal::NotOpener(kind.to_owned()));
         }
+        if self.at_limit(index) {
+            return Err(Refusal::AtLimit(kind.to_owned()));
+        }
         let Some(to) = self.allowed(machine, 0, label, &values) else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
@@ -522,7 +561,7 @@ impl Engine {
     }
 
     /// The state a message leads to from `from`, if `from` allows it and its values match the
-    /// message's fields.
+    /// message's fields, in number and within their sizes.
     fn allowed(
         &self,
         machine: &Machine,
@@ -531,8 +570,13 @@ impl Engine {
         values: &[Vec<u8>],
     ) -> Option<usize> {
         let to = machine.step(from, label)?;
-        let fields = self.contract.message(label)?.fields.len();
-        (fields == values.len()).then_some(to)
+        let fields = &self.contract.message(label)?.fields;
+        let fit = fields.len() == values.len()
+            && fields
+                .iter()
+                .zip(values)
+                .all(|(field, value)| field.size.is_none_or(|most| value.len() <= most as usize));
+        fit.then_some(to)
     }
 
     /// Sends a message in a conversation where it is this side's move.
@@ -595,12 +639,21 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses when the session is over or the conversation is unknown or has ended.
+    /// Refuses, with nothing sent, when the session is over, the conversation is unknown or has
+    /// ended, the contract does not let this side cancel it, or the reason is longer than the
+    /// contract allows.
     pub fn cancel(&mut self, id: ConversationId, reason: Vec<u8>) -> Result<(), Refusal> {
         if self.over {
             return Err(Refusal::SessionOver);
         }
-        self.live(id)?;
+        let conversation = self.live(id)?;
+        let most = self
+            .machine(conversation)
+            .cancel(&self.me)
+            .ok_or(Refusal::MayNotCancel(id))?;
+        if reason.len() > most as usize {
+            return Err(Refusal::ReasonTooLong(id));
+        }
         self.end(
             id,
             Position::Cancelled {
@@ -720,6 +773,9 @@ impl Engine {
             if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Peer) {
                 return Err(SessionViolation::NotOpener(kind.clone()));
             }
+            if self.at_limit(index) {
+                return Err(SessionViolation::PastLimit(kind.clone()));
+            }
             self.next_peers = id.number + 1;
             let conversation = self.fresh(index);
             self.conversations.insert(id, conversation);
@@ -738,13 +794,23 @@ impl Engine {
         }
         match frame {
             Frame::Message { label, values, .. } => self.take_message(id, &label, &values),
-            Frame::Cancel { reason, .. } => self.end(
-                id,
-                Position::Cancelled {
-                    by: Who::Peer,
-                    reason,
-                },
-            ),
+            Frame::Cancel { reason, .. } => {
+                let conversation = &self.conversations[&id];
+                let most = self
+                    .peer_side()
+                    .and_then(|side| self.machine(conversation).cancel(side));
+                if most.is_some_and(|most| reason.len() <= most as usize) {
+                    self.end(
+                        id,
+                        Position::Cancelled {
+                            by: Who::Peer,
+                            reason,
+                        },
+                    );
+                } else {
+                    self.violate(id, Who::Me);
+                }
+            }
             Frame::Violation { .. } => self.end(
                 id,
                 Position::Violation {

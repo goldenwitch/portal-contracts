@@ -7,28 +7,35 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use crate::{Error, Problem};
 
 /// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
-/// conversation finishes in, and `pace` declares how a side's messages are paced.
-pub(crate) const RESERVED: [&str; 3] = ["kind", "end", "pace"];
+/// conversation finishes in, and `pace`, `cancel`, and `limit` begin declarations about a kind.
+pub(crate) const RESERVED: [&str; 5] = ["kind", "end", "pace", "cancel", "limit"];
 
 /// A contract as written.
 #[derive(Debug)]
 pub(crate) struct Grammar {
     pub rules: Vec<Rule>,
-    pub paces: Vec<Pace>,
+    /// `pace kind side window`
+    pub paces: Vec<Declared>,
+    /// `cancel kind side reason`
+    pub cancels: Vec<Declared>,
+    /// `limit kind most`
+    pub limits: Vec<Declared>,
 }
 
-/// A declaration that, in a kind of conversation, a side's messages are paced by credit.
+/// A declaration about a kind of conversation, and, for some, a side in it.
 #[derive(Debug)]
-pub(crate) struct Pace {
+pub(crate) struct Declared {
     pub kind: String,
-    pub side: String,
-    pub window: u32,
+    pub side: Option<String>,
+    pub number: u32,
     pub line: usize,
 }
 
 enum Statement {
     Rule(Rule),
-    Pace(Pace),
+    Pace(Declared),
+    Cancel(Declared),
+    Limit(Declared),
 }
 
 #[derive(Debug)]
@@ -57,23 +64,40 @@ pub struct Message {
     pub side: String,
     /// Its label.
     pub label: String,
-    /// The names of its fields, in order.
-    pub fields: Vec<String>,
+    /// Its fields, in order.
+    pub fields: Vec<Field>,
+}
+
+/// A field of a message: its name, and the most bytes its value may take, where the contract
+/// says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Field {
+    /// The field's name.
+    pub name: String,
+    /// The most bytes its value may take.
+    pub size: Option<u32>,
 }
 
 pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
-    let mut paces = Vec::new();
+    let (mut paces, mut cancels, mut limits) = (Vec::new(), Vec::new(), Vec::new());
     let mut errors = Vec::new();
     for (line, source) in logical_rules(text, &mut errors) {
         match parse_statement(&source, line) {
             Ok(Statement::Rule(rule)) => rules.push(rule),
-            Ok(Statement::Pace(pace)) => paces.push(pace),
+            Ok(Statement::Pace(declared)) => paces.push(declared),
+            Ok(Statement::Cancel(declared)) => cancels.push(declared),
+            Ok(Statement::Limit(declared)) => limits.push(declared),
             Err(error) => errors.push(error),
         }
     }
     if errors.is_empty() {
-        Ok(Grammar { rules, paces })
+        Ok(Grammar {
+            rules,
+            paces,
+            cancels,
+            limits,
+        })
     } else {
         Err(errors)
     }
@@ -197,43 +221,45 @@ fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
         at: 0,
         line,
     };
-    if p.peek() == Some(&Token::Lower(String::from("pace")))
-        && matches!(p.tokens.get(1), Some(Token::Lower(_)))
-    {
-        p.next();
-        return parse_pace(&mut p).map(Statement::Pace);
+    if let (Some(Token::Lower(word)), Some(Token::Lower(_))) = (p.peek(), p.tokens.get(1)) {
+        match word.as_str() {
+            "pace" => {
+                p.next();
+                return declared(&mut p, true, 1, "a window of messages").map(Statement::Pace);
+            }
+            "cancel" => {
+                p.next();
+                return declared(&mut p, true, 0, "the most bytes of a reason")
+                    .map(Statement::Cancel);
+            }
+            "limit" => {
+                p.next();
+                return declared(&mut p, false, 1, "the most conversations open at once")
+                    .map(Statement::Limit);
+            }
+            _ => {}
+        }
     }
     parse_rule(&mut p).map(Statement::Rule)
 }
 
-/// `pace kind side window`: in conversations of `kind`, `side` sends only within the credit its
-/// peer grants, and the peer may grant at most `window` messages beyond those it has consumed.
-fn parse_pace(p: &mut Parser) -> Result<Pace, Error> {
+/// The rest of a declaration: a kind, a side where it takes one, and a number of at least
+/// `least`.
+fn declared(p: &mut Parser, sided: bool, least: u32, what: &str) -> Result<Declared, Error> {
     let kind = p.lower("a kind of conversation")?;
-    let side = p.lower("a side")?;
-    let window = match p.next() {
-        Some(Token::Number(digits)) => match digits.parse::<u32>() {
-            Ok(0) | Err(_) => {
-                return Err(p.error(format!(
-                    "a window is a whole number of messages, at least 1 and at most {}, not \
-                     `{digits}`",
-                    u32::MAX
-                )));
-            }
-            Ok(window) => window,
-        },
-        Some(found) => {
-            return Err(p.error(format!("expected a window, found {}", describe(&found))));
-        }
-        None => return Err(p.error(String::from("expected a window at the end of the line"))),
+    let side = if sided {
+        Some(p.lower("a side")?)
+    } else {
+        None
     };
+    let number = p.number(least, what)?;
     if let Some(token) = p.peek() {
         return Err(p.error(format!("unexpected {}", describe(token))));
     }
-    Ok(Pace {
+    Ok(Declared {
         kind,
         side,
-        window,
+        number,
         line: p.line,
     })
 }
@@ -283,6 +309,31 @@ impl Parser {
             Some(found) => Err(self.error(format!("expected {what}, found {}", describe(&found)))),
             None => Err(self.error(format!("expected {what} at the end of the rule"))),
         }
+    }
+
+    /// A whole number from `least` to `u32::MAX`.
+    fn number(&mut self, least: u32, what: &str) -> Result<u32, Error> {
+        match self.next() {
+            Some(Token::Number(digits)) => match digits.parse::<u32>() {
+                Ok(n) if n >= least => Ok(n),
+                _ => Err(self.error(format!(
+                    "{what} is a whole number from {least} to {}, not `{digits}`",
+                    u32::MAX
+                ))),
+            },
+            Some(found) => Err(self.error(format!("expected {what}, found {}", describe(&found)))),
+            None => Err(self.error(format!("expected {what} at the end of the line"))),
+        }
+    }
+
+    fn field(&mut self) -> Result<Field, Error> {
+        let name = self.lower("a field name")?;
+        let size = if matches!(self.peek(), Some(Token::Number(_))) {
+            Some(self.number(0, "the most bytes of a value")?)
+        } else {
+            None
+        };
+        Ok(Field { name, size })
     }
 
     fn lower(&mut self, what: &str) -> Result<String, Error> {
@@ -379,10 +430,10 @@ impl Parser {
                 if self.peek() == Some(&Token::Open) {
                     self.next();
                     if self.peek() != Some(&Token::Close) {
-                        fields.push(self.lower("a field name")?);
+                        fields.push(self.field()?);
                         while self.peek() == Some(&Token::Comma) {
                             self.next();
-                            fields.push(self.lower("a field name")?);
+                            fields.push(self.field()?);
                         }
                     }
                     self.expect(&Token::Close, "`)`")?;
@@ -456,6 +507,14 @@ pub(crate) fn render_message(m: &Message) -> String {
     if m.fields.is_empty() {
         format!("{}:{}", m.side, m.label)
     } else {
-        format!("{}:{}({})", m.side, m.label, m.fields.join(", "))
+        let fields: Vec<String> = m
+            .fields
+            .iter()
+            .map(|field| match field.size {
+                Some(size) => format!("{} {size}", field.name),
+                None => field.name.clone(),
+            })
+            .collect();
+        format!("{}:{}({})", m.side, m.label, fields.join(", "))
     }
 }

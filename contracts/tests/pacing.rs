@@ -14,6 +14,7 @@ running = output running / outcome
 output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
 outcome = rescue:Exited(code) / rescue:Failed(reason)
 pace run_command rescue {window}
+cancel run_command desk 64
 "
     ))
     .expect("contract");
