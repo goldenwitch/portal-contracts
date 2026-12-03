@@ -6,7 +6,8 @@
 //! 1964). A rule that the remainder still refers to stays a reference, so a loop through a rule
 //! returns to the same state, and the state takes the rule's name. Because a rule leads back to
 //! itself only as the last thing it does, and only after a message, the derivatives are finitely
-//! many and each is found without unfolding a rule forever.
+//! many and each is found without unfolding a rule forever. The checker builds at most
+//! `MOST_STATES` states for a kind, and refuses a kind that needs more.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},

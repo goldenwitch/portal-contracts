@@ -4,9 +4,10 @@
 //! A side holds, for each open conversation, the journal entries its application has not yet
 //! taken. Of those, the peer causes the entries for its own messages and its cancellation. In a
 //! conversation where the side paces the peer, the peer's entries not yet taken are at most the
-//! window, since credit is granted only as entries are taken. Where it does not, they are bounded
-//! only if no loop of the machine carries a message of the peer's, and then by the heaviest path
-//! through it (Deniélou and Yoshida, CONCUR 2010, bound messages this way). Values count at their
+//! window, since the credit granted is at most the window beyond the entries taken. Where it
+//! does not, they are bounded only if no loop of the machine carries a message of the peer's,
+//! and then by the heaviest path through it (Deniélou and Yoshida, CONCUR 2010, bound messages
+//! this way). Values count at their
 //! largest size, so each value the peer sends needs one, and conversations count at their limit.
 
 use alloc::{string::String, vec, vec::Vec};

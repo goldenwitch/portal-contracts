@@ -121,8 +121,9 @@ fn bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// The longest frame a contract lets either side send, if each value and reason in it has a
-/// largest size: a decoder's limit for it.
+/// A bound on the length of each frame a contract lets either side send, if each value and
+/// reason in it has a largest size: a decoder's limit for it. It counts each number at its
+/// longest and each kind's name at the longest kind name, so it can exceed the longest frame.
 #[must_use]
 pub fn longest_frame(contract: &Contract) -> Option<u64> {
     let kind = contract

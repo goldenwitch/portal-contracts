@@ -371,14 +371,24 @@ stream, since parts that each hold it may not hold it together. A guarantee a
 contract does not hold is reported with the part, or the interaction between
 parts, that keeps it from holding.
 
-Within the protocol layer, a conversation waits on others for its share of the
-stream, by *Precedence*, and to open while its kind is at its limit, by *Sizes
-and limits*. Beyond those, conversations wait on one another through the
-application, in what its sources wait for in the world, which the protocol
-layer does not see, so the protocol layer promises no progress across
-conversations; parts that each make
-progress can still deadlock together when the application waits across them
-(Coppo et al.).
+Within the protocol layer, conversations delay one another, and none waits on
+another's state. A message that may be sent can be delayed behind other
+conversations' data on the stream, by no more than *Precedence* bounds; an
+opening is refused while its kind is at its limit, by *Sizes and limits*,
+before the conversation exists. The results under *One sender per state* are
+stated for asynchronous machines, in which a send can be taken late and a
+message can stay in flight, so such a delay is a schedule they already
+cover; they then hold for each conversation, provided it still sees an
+ordered channel of messages in each direction and each message that may be
+sent is sent after a bounded delay. That these two are enough is an
+inference, and the first is an argument contracts owe (*Beyond prior art*).
+A sender waiting on credit is the exception that section names.
+
+Beyond these, conversations wait on one another through the application, in
+what its sources wait for in the world, which the protocol layer does not see,
+so the protocol layer promises no progress across conversations; parts that
+each make progress can still deadlock together when the application waits
+across them (Coppo et al.).
 
 *Shown by:* a contract composed of a capped part and a part without pacing is
 reported as not capped, naming the second part; a contract whose parts are

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The checker: judges a contract before any member uses it. It is a library of its own, with no
+//! The checker: judges a contract before a member uses it. It is a library of its own, with no
 //! I/O and no async, so a minter, a build, or a member loading its key can use it without a
 //! runtime.
 //!
 //! [`check`] reads a contract written in the [notation](crate#notation) below, and either returns
 //! the [`Contract`], with the state machine of each kind of conversation it defines, or each
-//! [`Error`] it found. A contract it returns holds the protocol layer's foundation:
+//! [`Error`] it found. A contract it returns meets the conditions the protocol layer's foundation
+//! puts on its machines:
 //!
 //! - each state that is not an end has one side that may send, and the messages leaving it have
 //!   distinct labels;
@@ -45,7 +46,7 @@
 //! - `pace kind side window`, below.
 //!
 //! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:
-//! `side` sends only within the credit its peer grants, which counts messages and only grows.
+//! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
 //! The peer may grant at most `window` messages beyond those it has consumed, and starts with
 //! `window` granted, so the side's first message never waits for a grant.
 //!
