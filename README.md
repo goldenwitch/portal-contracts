@@ -23,8 +23,8 @@ built against them. Start with
   protocol layer, which writes protocols down, judges them, and holds both
   sides to them; [behaviors](proposals/behaviors.md) is the layer where
   developers connect their application to it, in both directions.
-- [Specifications](spec/index.md): the normative documents, which follow once
-  the proposals are agreed.
+- [Specifications](spec/index.md): the normative documents, which follow from
+  the proposals.
 - [Research](research/): surveys of the session-types literature behind the
   proposals, with their notes. The
   [full-text survey](research/reports/multiparty-session-types-survey-2.md) is

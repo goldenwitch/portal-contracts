@@ -1,8 +1,8 @@
 # Proposal: contracts
 
-Status: draft of intentions and outcomes, grounded in prior art. The mechanism
-comes once these are agreed, and is judged by them; the first decisions about
-it are recorded under *Decisions*.
+Status: agreed intentions and outcomes, grounded in prior art: the deliverable
+the protocol layer is built to. The mechanism is designed to reach them, and is
+judged by them; the first decisions about it are recorded under *Decisions*.
 
 ## Purpose
 
@@ -74,8 +74,8 @@ stated result, it says so.
   outside them (*Beyond prior art*). Messages in flight then travel one way at a
   time (Stutz and Zufferey 2022, Theorem 3). These theorems are stated for
   global types written as terms; that they hold for a shared machine written as
-  a graph, through the extension in an appendix of Deniélou and Yoshida the
-  survey did not read, is an inference. A state from which both sides may send
+  a graph, through the extension in an appendix of Deniélou and Yoshida, is an
+  inference. A state from which both sides may send
   is where these results stop, and implementing a protocol that is an
   implementable global type never needs one (Li, Stutz, Wies, Zufferey, CAV
   2023, Corollary 5.5).
@@ -442,8 +442,10 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
 - **No lookahead.** A side cannot act on messages it has not received, so the
   notation has no lookahead predicates.
 - **Positions are named.** The grammar names the positions of the machine it
-  describes, which are the states the journal reports and sources bind to; how
-  it names them is for its specification.
+  describes, which are the states the journal reports and sources bind to. A
+  state a rule begins is named by the rule, the state a conversation finishes
+  in is `end`, and any other state is named by what remains of the
+  conversation from it, in canonical form.
 - **Each rule can finish.** Each rule can derive a finite sentence; this is
   the end-reachability check, made on the grammar without the library's ends.
 
@@ -454,13 +456,10 @@ the protocol's points*.
 
 Each conversation has a journal of its own, and an entry is the state entered
 and the message that led there. One conversation's entries then do not wait
-behind another's. Protocols that add their own journal
-entries, or that act on windows of entries as part of the contract, are a
-later extension point, outside this proposal; an application's own windows
-over its journal are the behavior layer's. Should entries of different
-conversations ever need to be put in one order, a sequence number shared
-across a session's journals, increasing with each entry, would let them be
-interlaced; it is not added until something needs it.
+behind another's, and entries of different conversations are not put in one
+order. A protocol adds no entries of its own and selects none: selecting among
+a conversation's entries, such as its newest, is the application's, through
+the behavior layer's windows.
 
 *Serves:* the interface the behavior layer builds on, and the behavior layer's
 *Fired and forgotten* and *Isolated*.
@@ -503,5 +502,4 @@ in flight, and checks that cannot pass for every machine.
   would cost come back for a decision, and a change to an outcome is made
   here.
 - Protocols such as the two above are built in their own projects, against
-  the library's published interface. What one needs to say that part A does
-  not yet let it say is added here, as an outcome of part A.
+  the library's published interface.
