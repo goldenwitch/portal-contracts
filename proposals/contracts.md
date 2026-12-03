@@ -23,8 +23,8 @@ ends its conversations: each protocol says that for itself. The behavior layer
 is where developers connect their application to the protocol: behaviors
 execute changes in the world when a conversation receives a message or ends,
 and sources supply this side's messages from the world when the protocol asks
-for them. The protocol manages the complexity of the conversation, and the
-points it reaches are reliable places to connect the application to. This
+for them. The protocol layer tracks each conversation's position, and the
+messages and ends it journals are the points the application connects to. This
 proposal is the protocol layer; the behavior layer is
 [its own proposal](behaviors.md).
 
@@ -44,8 +44,8 @@ project that needs it.
 
 The two differ in structure, many short conversations against two long
 streams, and in what they keep: a file transfer needs all of its bytes, a
-screen needs its latest frame. A library meant to be general has to let both
-be written down, each as its authors intend.
+screen needs its latest frame. Contracts let both be written down, each as
+its authors intend.
 
 ## Building on prior art
 
@@ -53,7 +53,7 @@ Contracts are a two-party instance of session types: a protocol both sides
 hold, each side's view of it, and a check that each side keeps to its view.
 Where the literature has settled a question, contracts adopt its definitions
 and results, and an outcome below names the result it rests on. Where the
-literature has nothing, the outcome says so, and contracts owe their own
+survey found nothing, the outcome says so, and contracts owe their own
 argument for it. The survey behind these choices, with definitions and
 theorems cited by number, is
 [the full-text survey](../research/reports/multiparty-session-types-survey-2.md).
@@ -77,7 +77,7 @@ stated result, it says so.
   a graph, through the extension in an appendix of Deniélou and Yoshida, is an
   inference. A state from which both sides may send
   is where these results stop, and implementing a protocol that is an
-  implementable global type never needs one (Li, Stutz, Wies, Zufferey, CAV
+  implementable global type does not need one (Li, Stutz, Wies, Zufferey, CAV
   2023, Corollary 5.5).
 - **Signals the other side may send from any state stay outside the conversation
   machine.** Cancellation in the calculi the survey read is a marker the other
@@ -87,15 +87,15 @@ stated result, it says so.
   cancellation, and failure reasons are of this kind. Putting them in a
   connection-level layer beside the conversations is the survey's
   recommendation, an inference rather than a result, with invariants taken from
-  the specifications that define them: credit that only grows and is settled on
-  cancellation (RFC 9000 §4), and cumulative demand (RSocket `REQUEST_N`;
+  the specifications that define them: credit that each grant raises and that
+  is settled on cancellation (RFC 9000 §4), and cumulative demand (RSocket `REQUEST_N`;
   Reactive Streams).
 - **End reachability is CFSM liveness.** "An end can be reached from each state"
   is the liveness of Deniélou and Yoshida's Definition 2.4, and for processes it
   is equivalent to fair termination (Padovani and Zavattaro, ECOOP 2025, Theorem
   4). That checking it on the shared machine gives it for the two running sides,
-  through Deniélou and Yoshida's Theorem 4.1, is an inference: no paper states
-  the check as a theorem. It is checked on the machine without the library's
+  through Deniélou and Yoshida's Theorem 4.1, is an inference: no paper the
+  survey read states the check as a theorem. It is checked on the machine without the library's
   *lost* end, which is reachable from each state and would make the check pass
   for any machine.
 - **Lost is declared, not observed.** A delayed message cannot be told from a
@@ -140,8 +140,8 @@ stated result, it says so.
   results above assume. A path that breaks and is found again within that budget
   is invisible to them: each side keeps what its peer has not acknowledged and
   sends it again on the next tunnel. What conversations see is the session
-  ending. This rests on Portal, not on the literature, which has no theory of
-  resumption.
+  ending. This rests on Portal, not on the literature, in which the survey
+  found no theory of resumption.
 
 ## Two parts
 
@@ -210,8 +210,8 @@ when the other side was about to send.
 A protocol can say, for each kind of conversation, whether the receiver paces
 the sender with credit, and the most messages the receiver may grant beyond
 those it has consumed, which is at least one. Credit counts messages, is
-cumulative as RSocket's `REQUEST_N` is, is granted by the receiver, only
-grows, and is settled when the conversation ends, as in RFC 9000 §4.
+cumulative as RSocket's `REQUEST_N` is, is granted by the receiver, rises with
+each grant, and is settled when the conversation ends, as in RFC 9000 §4.
 
 *Shown by:* a conversation whose sender may be one message ahead, and one
 whose sender may be many ahead; in each, the sender stays within the credit
@@ -230,7 +230,7 @@ message waiting for credit waits for credit first.
 *Shown by:* a protocol whose small messages may overtake its bulk transfers,
 and one whose conversations take turns; in the first, a small message sent
 while a transfer keeps the stream full waits behind no more than the amount
-the contract says, however large the transfer is.
+the contract says, whatever the size of the transfer.
 
 ### Sizes and limits
 
@@ -371,9 +371,12 @@ stream, since parts that each hold it may not hold it together. A guarantee a
 contract does not hold is reported with the part, or the interaction between
 parts, that keeps it from holding.
 
-Conversations wait on one another only through the application, in what its
-sources wait for in the world, which the protocol layer does not see, so the
-protocol layer promises no progress across conversations; parts that each make
+Within the protocol layer, a conversation waits on others for its share of the
+stream, by *Precedence*, and to open while its kind is at its limit, by *Sizes
+and limits*. Beyond those, conversations wait on one another through the
+application, in what its sources wait for in the world, which the protocol
+layer does not see, so the protocol layer promises no progress across
+conversations; parts that each make
 progress can still deadlock together when the application waits across them
 (Coppo et al.).
 
@@ -385,7 +388,7 @@ reported as past it.
 ## What the protocol layer offers the behavior layer
 
 The [behavior layer](behaviors.md) connects application code to
-conversations, and needs only this from the protocol layer:
+conversations, and builds on this from the protocol layer:
 
 - **A journal for each conversation.** Each time a conversation enters a state
   of this side's machine, the protocol layer appends an entry to its journal:
@@ -408,10 +411,10 @@ conversations, and needs only this from the protocol layer:
 
 The protocol layer goes on reading while application code runs, so how long
 that code takes does not hold back the stream. Entries are consumed as their
-behaviors start, so a journal holds only what the behavior layer has yet to
-start, and a conversation without pacing costs the library no more than one
-with it; what such a conversation's behaviors cost is the application's, and
-is why *Capped* reports it. An application that grants credit itself, such
+behaviors start, so a journal holds the entries whose behaviors have yet to
+start, with pacing or without it. Without pacing, the peer is not held back
+by how far the application's behaviors have got, and what those behaviors
+cost is the application's; this is why *Capped* reports such a conversation. An application that grants credit itself, such
 as when a write it started completes, makes the peer's pace follow what it
 has done in the world. The protocol layer journals each message it receives;
 an application that wants only the newest of a run of messages, such as a
@@ -437,7 +440,7 @@ repetition, but its meaning is a deterministic regular grammar, not a PEG:
 - **One sender per choice.** At each choice, whether between alternatives or
   between repeating and going on, the first message of each way forward is
   sent by the same side, and their labels are distinct. So the alternatives
-  never overlap, their order does not matter, and each state has one side that
+  do not overlap, their order does not matter, and each state has one side that
   may send.
 - **No lookahead.** A side cannot act on messages it has not received, so the
   notation has no lookahead predicates.
@@ -476,21 +479,22 @@ in flight, and checks that cannot pass for every machine.
   conversations, fragmented, on one byte stream; that each conversation still
   sees an ordered channel of messages is an argument of contracts' own.
 - **The connection-level layer.** Credit and cancellation with reasons have
-  specifications (RFC 9000, RSocket) but no session-type theory, and their
+  specifications (RFC 9000, RSocket), and the survey found no session-type
+  theory of them; their
   interaction with the conversations' machines needs its own invariants.
-- **Precedence as a bound.** Prior art treats precedence as advice (RFC 9218);
-  *Precedence* promises a bound, in bytes, on how much of other conversations'
-  data a message waits behind on the stream.
-- **Bounds from credit, in bytes.** The literature bounds messages, and
-  gives no bound for a loop that never changes direction; *Capped* bounds
-  them by credit, and in bytes, against a peer that does not follow the
-  contract.
+- **Precedence as a bound.** The prior art the survey found treats precedence
+  as advice (RFC 9218); *Precedence* promises a bound, in bytes, on how much
+  of other conversations' data a message waits behind on the stream.
+- **Bounds from credit, in bytes.** The literature the survey read bounds
+  messages, and gives no bound for a loop that never changes direction;
+  *Capped* bounds them by credit, and in bytes, against a peer that does not
+  follow the contract.
 - **Cancellation and lost across messages in flight.** A cancellation can
   cross a message, and the two sides can then record different ends; what
   each side does with messages that arrive after its end is the library's
   own.
-- **A ceiling with obligations.** The literature constrains the shape of a
-  sub-protocol; a ceiling here also requires guarantees.
+- **A ceiling with obligations.** The literature the survey read constrains
+  the shape of a sub-protocol; a ceiling here also requires guarantees.
 
 ## How the work proceeds
 

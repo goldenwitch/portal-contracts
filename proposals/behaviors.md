@@ -38,7 +38,7 @@ layer.
 
 ## What it builds on
 
-The behavior layer uses only what
+The behavior layer builds on what
 [the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
@@ -168,11 +168,11 @@ a run for each.
 
 Before a session starts, the library checks that each state where this side
 moves has a source bound to it, and reports each that does not, naming the
-state: without one, the conversation would stop there. A source supplies only
-messages its state allows: for typed sources this is checked before the
-session, from their types; for untyped sources the protocol layer checks each
-message when the source supplies it, and a message the state does not allow
-ends the conversation.
+state: without one, the conversation would stop there. Each message a source
+supplies is checked against its state: for typed sources this is checked
+before the session, from their types; for untyped sources the protocol layer
+checks each message when the source supplies it, and a message the state does
+not allow ends the conversation.
 
 *Shown by:* a set of bindings missing a source is refused, naming the state; a
 typed source whose type allows a message its state does not is refused, naming
@@ -248,8 +248,9 @@ session types. Where the work below is cited in detail, it is from the
   embedding, up to a panic.
 
 The outcomes build on this work. One goes beyond it, and owes its own
-argument: no library or paper analyses an async task cancelled while it
-awaits, and *Isolated* makes that a cancellation the peer sees.
+argument: the survey found no library or paper that analyses an async task
+cancelled while it awaits, and *Isolated* makes that a cancellation the peer
+sees.
 
 ## How the work proceeds
 
