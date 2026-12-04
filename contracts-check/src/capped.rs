@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! What a peer can make a side hold: the *Capped* guarantee, computed from the contract.
 //!
-//! A side holds, for each open conversation, the journal entries its application has not yet
-//! taken. Of those, the peer causes the entries for its own messages and its cancellation. In a
-//! conversation where the side paces the peer, the peer's entries not yet taken are at most the
-//! window, since the credit granted is at most the window beyond the entries taken. Where it
-//! does not, they are bounded only if no loop of the machine carries a message of the peer's,
-//! and then by the heaviest path through it (Deniélou and Yoshida, CONCUR 2010, bound messages
-//! this way). Values count at their
-//! largest size, so each value the peer sends needs one, and conversations count at their limit.
+//! A side holds, for each conversation it counts against its kind's limit, the journal entries
+//! its application has not yet taken. It counts a conversation the peer opened until it has
+//! taken what was sent in it, and one it opened until its stream is done, so it counts at most
+//! the limit of each kind. Of the entries, the peer causes those for its own messages and its
+//! cancellation. In a conversation where the side paces the peer, the peer's entries not yet
+//! taken are at most the window, since the credit granted is at most the window beyond the
+//! entries taken. Where it does not, they are bounded if no loop of the machine carries a
+//! message of the peer's, and then by the heaviest path through it (Deniélou and Yoshida,
+//! CONCUR 2010, bound messages this way). Values count at their largest size, so each value the
+//! peer sends needs one.
 
 use alloc::{string::String, vec, vec::Vec};
 
@@ -40,9 +42,14 @@ pub enum Uncapped {
     /// In this kind of conversation, the side does not pace the peer, and a loop carries the
     /// peer's messages.
     Unpaced(String),
+    /// The contract names two sides, and this is neither.
+    UnknownSide(String),
 }
 
 pub(crate) fn capped(contract: &Contract, side: &str) -> Result<Capped, Vec<Uncapped>> {
+    if contract.sides.len() > 1 && !contract.sides.iter().any(|s| s == side) {
+        return Err(vec![Uncapped::UnknownSide(String::from(side))]);
+    }
     let peer = contract.sides.iter().find(|s| *s != side);
     let mut problems = Vec::new();
     let mut largest_message = 0u64;

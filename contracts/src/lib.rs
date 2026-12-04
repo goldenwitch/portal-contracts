@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The runtime: holds a live session to a contract over a session that carries ordered,
 //! reliable streams, one for each conversation and a control stream for each side. It carries
-//! the contract's machines, cancellation, pacing, sizes, and limits, and detects a peer that
-//! breaks them. It knows nothing of the transport beyond those streams.
+//! the contract's machines, cancellation, pacing, precedence, sizes, and limits, and detects a
+//! peer that breaks them. It knows nothing of the transport beyond those streams.
 //!
 //! Its core is the [`Engine`]: one member's side of a session, held to a contract the checker
 //! accepted, with no I/O. [`wire`] puts its frames on a stream and reads them back.

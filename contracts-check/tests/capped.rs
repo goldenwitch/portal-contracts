@@ -102,3 +102,30 @@ fn each_reason_a_contract_is_not_capped_is_named() {
         Err(vec![Uncapped::NoLimit("put".into())])
     );
 }
+
+#[test]
+fn capped_is_for_a_side_the_contract_names() {
+    let contract = contracts_check::check("kind ping = a:Ping(n 4) b:Pong(n 4)\nlimit ping 1\n")
+        .expect("contract");
+    assert_eq!(
+        contract.capped("viewer"),
+        Err(vec![contracts_check::Uncapped::UnknownSide(
+            "viewer".into()
+        )])
+    );
+}
+
+#[test]
+fn a_session_adds_what_portal_holds() {
+    let contract = contracts_check::check("kind ping = a:Ping(n 4) b:Pong(n 4)\nlimit ping 1\n")
+        .expect("contract");
+    let session = contracts_check::Session {
+        stream_total: 1000,
+        session_window_bytes: 1 << 16,
+        ..contracts_check::Session::default()
+    };
+    let capped = contract.capped_in("a", &session).expect("capped");
+    assert_eq!(capped.contract.most_held, 4);
+    assert_eq!(capped.portal_held, 1 << 16);
+    assert_eq!(capped.most_streams, 2000);
+}

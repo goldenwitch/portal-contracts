@@ -365,8 +365,9 @@ have a largest size. A member keeps reading its peer's messages while its
 application code runs. What counts toward that memory is what the peer's
 messages and cancellations put in its journals, and what Portal holds for the
 session's streams: what it has received and not yet passed on, and what it
-keeps of each finished stream for the session's life, which needs the
-community's `stream_total` to be finite. Behaviors that are still running
+keeps of each finished stream for the session's life, which grows with the
+streams the session opens, at most the community's `stream_total` for each
+side. Behaviors that are still running
 belong to the application, and their memory is outside this bound: the
 application keeps it within bounds by how it grants credit.
 
@@ -375,8 +376,7 @@ before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose behaviors are all
 still running goes on reading messages. A protocol with a conversation that
 has no pacing, or a value with no largest size, is reported as not capped,
-naming it, and so is a community whose `stream_total` leaves Portal's memory
-unbounded.
+naming it.
 
 #### Fit
 

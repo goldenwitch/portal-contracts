@@ -17,10 +17,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use contracts_check::{Contract, Machine};
+use contracts_check::{Contract, Machine, Session};
 
 /// The most bytes of a message's values one part carries.
 pub const FRAGMENT: usize = 16384;
+
+/// The most bytes a part takes on the wire beyond its values: its length and its tag.
+const PART_COST: u64 = 4;
 
 /// Which member did something, from this side's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -380,6 +383,12 @@ pub struct Engine {
     /// The conversation whose frame was written last, so that the next write goes to the one
     /// after it.
     cursor: Option<ConversationId>,
+    /// The session's window, and the room each kind keeps free in it for the kinds above it.
+    window: u64,
+    reserves: Vec<u64>,
+    /// The bytes this side holds unacknowledged across the session's streams, as last reported,
+    /// with the parts written since.
+    unacked: u64,
     closed: bool,
     /// How many conversations the peer opened, once its close said.
     peer_closed: Option<u64>,
@@ -411,11 +420,34 @@ impl Engine {
             credit_due: BTreeSet::new(),
             granted_by_application: BTreeSet::new(),
             cursor: None,
+            window: u64::MAX,
+            reserves: Vec::new(),
+            unacked: 0,
             closed: false,
             peer_closed: None,
             session_closed: false,
             over: false,
         })
+    }
+
+    /// Gives the engine its community's `[session]` settings, so that it keeps the room the
+    /// contract's precedence asks for: it writes a part of a message of a kind below others only
+    /// while what this side holds unacknowledged, with the part, leaves that room in the
+    /// session's window. Until it is given them, it keeps no room.
+    pub fn set_session(&mut self, session: &Session) {
+        self.window = session.session_window_bytes;
+        self.reserves = self
+            .contract
+            .kinds()
+            .iter()
+            .map(|kind| self.contract.reserve(kind.name(), session))
+            .collect();
+    }
+
+    /// Says how many bytes this side holds unacknowledged across the session's streams, as
+    /// Portal counts them. The engine adds the parts it writes until it is told again.
+    pub fn set_unacked(&mut self, bytes: u64) {
+        self.unacked = bytes;
     }
 
     /// The contract this engine holds the session to.
@@ -1289,6 +1321,24 @@ impl Engine {
         }
     }
 
+    /// Whether a conversation's next frame may be written now: it is not a part, or what this
+    /// side holds unacknowledged, with the part, leaves the room its kind keeps.
+    fn may_write(&self, conversation: &Conversation) -> bool {
+        match conversation.outgoing.front() {
+            Some(Frame::Part(part)) => {
+                let reserve = self.reserves.get(conversation.kind).copied().unwrap_or(0);
+                reserve == 0
+                    || self
+                        .unacked
+                        .saturating_add(PART_COST + part.len() as u64)
+                        .saturating_add(reserve)
+                        <= self.window
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// The next frame of a conversation's, from the conversation after the one written last.
     fn next_frame(&mut self) -> Option<Out> {
         let after = self.cursor;
@@ -1297,12 +1347,15 @@ impl Engine {
             .iter()
             .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
             .chain(self.conversations.iter())
-            .find(|(_, c)| !c.outgoing.is_empty())
+            .find(|(_, c)| self.may_write(c))
             .map(|(id, _)| *id)?;
         self.cursor = Some(id);
         let conversation = self.conversations.get_mut(&id).expect("found");
         let frame = conversation.outgoing.pop_front().expect("not empty");
         conversation.written = true;
+        if let Frame::Part(part) = &frame {
+            self.unacked = self.unacked.saturating_add(PART_COST + part.len() as u64);
+        }
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 

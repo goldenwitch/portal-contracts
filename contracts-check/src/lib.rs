@@ -29,7 +29,7 @@
 //! the rule above it. `kind` marks a rule as a kind of conversation. A message is a side, a
 //! colon, a label, and optionally its fields in parentheses. Sequence is juxtaposition,
 //! alternatives are separated by `/`, `*`, `+` and `?` repeat or make optional what they follow,
-//! and parentheses group. `kind`, `end`, `pace`, `cancel`, and `limit` are reserved.
+//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, and `precede` are reserved.
 //!
 //! A state that a rule begins is named by the rule; the state a conversation finishes in is
 //! `end`; any other state is named by what remains of the conversation from it, in canonical
@@ -37,23 +37,29 @@
 //!
 //! A field can say the most bytes its value may take, after its name: `Stdout(bytes 65536)`.
 //!
-//! Three kinds of line declare more about a kind of conversation:
+//! Four kinds of line declare more about a kind of conversation:
 //!
 //! - `cancel kind side reason`: `side` may cancel conversations of `kind`, with a reason of at
 //!   most `reason` bytes. A side without one may not; a side that only cancels is a side of the
 //!   contract too.
 //! - `limit kind most`: at most `most` conversations of `kind` are open at once.
+//! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
+//!   takes precedence over. A side keeps room in the session's window for each conversation of
+//!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). A kind
+//!   that takes precedence needs a limit, and no kind takes precedence over itself through any
+//!   chain of these lines.
 //! - `pace kind side window`, below.
 //!
 //! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:
 //! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
 //! The peer may grant at most `window` messages beyond those it has consumed, and starts with
-//! `window` granted, so the side's first message never waits for a grant.
+//! `window` granted, so the side's first message does not wait for a grant.
 //!
 //! ```text
 //! cancel run_command desk 64
 //! limit run_command 8
 //! pace run_command rescue 16
+//! precede run_command upload
 //! ```
 #![no_std]
 #![forbid(unsafe_code)]
@@ -62,12 +68,18 @@ extern crate alloc;
 
 mod capped;
 mod machine;
+mod session;
 mod syntax;
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 use core::fmt;
 
 pub use capped::{Capped, Uncapped};
+pub use session::{Session, SessionCapped, Unfit};
 pub use syntax::{Field, Message};
 
 /// Reads and judges a contract.
@@ -145,6 +157,8 @@ pub struct Machine {
     pacing: BTreeMap<String, u32>,
     cancelling: BTreeMap<String, u32>,
     limit: Option<u32>,
+    /// The kinds this one takes precedence over, as its `precede` lines name them.
+    below: BTreeSet<String>,
 }
 
 impl Machine {
@@ -179,6 +193,11 @@ impl Machine {
     #[must_use]
     pub fn limit(&self) -> Option<u32> {
         self.limit
+    }
+
+    /// The kinds this one takes precedence over directly, as its `precede` lines name them.
+    pub fn precedes(&self) -> impl Iterator<Item = &str> {
+        self.below.iter().map(String::as_str)
     }
 
     /// The index of the state of this name.
@@ -334,7 +353,7 @@ pub enum Problem {
     TooManyStates(String),
     /// A declaration names a kind of conversation the contract does not have.
     UnknownKind {
-        /// The declaration: `pace`, `cancel`, or `limit`.
+        /// The declaration: `pace`, `cancel`, `limit`, or `precede`.
         declaration: String,
         /// The name it gives.
         kind: String,
@@ -348,13 +367,18 @@ pub enum Problem {
     },
     /// A declaration is made twice for this kind of conversation, or this side of it.
     DuplicateDeclaration {
-        /// The declaration: `pace`, `cancel`, or `limit`.
+        /// The declaration: `pace`, `cancel`, `limit`, or `precede`.
         declaration: String,
         /// The kind of conversation.
         kind: String,
-        /// The side, for a declaration about one.
+        /// The side, for a declaration about one, or the kind below, for `precede`.
         side: Option<String>,
     },
+    /// These kinds take precedence over one another in a cycle.
+    PrecedenceCycle(Vec<String>),
+    /// This kind takes precedence over another and has no limit, so the room it needs is not
+    /// known.
+    PrecedenceWithoutLimit(String),
 }
 
 impl fmt::Display for Error {
@@ -435,6 +459,15 @@ impl fmt::Display for Problem {
             Self::DuplicateDeclaration {
                 declaration, kind, ..
             } => write!(f, "`{declaration}` is declared twice for `{kind}`"),
+            Self::PrecedenceCycle(kinds) => write!(
+                f,
+                "{} take precedence over one another in a cycle",
+                kinds.join(", ")
+            ),
+            Self::PrecedenceWithoutLimit(kind) => write!(
+                f,
+                "`{kind}` takes precedence and has no limit, so the room it needs is not known"
+            ),
         }
     }
 }
