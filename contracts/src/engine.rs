@@ -106,7 +106,7 @@ pub enum Out {
     /// End this side's half of a conversation's stream, and let the stream go: whatever of the
     /// peer's half still arrives is discarded.
     Finish(ConversationId),
-    /// Reset a conversation's stream with the code the specification gives violations.
+    /// Reset a conversation's stream with the code the specification gives violations, 1.
     Reset(ConversationId),
     /// Close the session.
     CloseSession,

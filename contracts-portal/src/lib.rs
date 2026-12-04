@@ -28,7 +28,8 @@ use contracts::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, watch};
 
-/// The code a stream is reset with when its conversation ends as a violation.
+/// The code a stream is reset with when its conversation ends as a violation, as the
+/// specification gives it (`spec/conversations.md`).
 pub const VIOLATION: u64 = 1;
 
 /// The most bytes the adapter reads from a stream at once.
