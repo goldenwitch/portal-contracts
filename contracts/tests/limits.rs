@@ -2,9 +2,10 @@
 //! What a contract says about cancelling, the size of values, and how many conversations are
 //! open at once.
 
-use contracts::{
-    ConversationId, Engine, Entry, Frame, Position, Refusal, SessionViolation, Who, WireId, check,
-};
+mod support;
+
+use contracts::{ConversationId, Engine, Entry, Frame, Position, Refusal, Stream, Who, check};
+use support::{Link, Side, flip as theirs, journal};
 
 const CONTRACT: &str = "\
 kind job = a:Start(spec 8) b:Done
@@ -13,29 +14,12 @@ cancel job a 4
 limit job 2
 ";
 
-fn engines() -> (Engine, Engine) {
-    let contract = check::check(CONTRACT).expect("contract");
-    (
-        Engine::new(contract.clone(), "a").expect("a"),
-        Engine::new(contract, "b").expect("b"),
-    )
+fn link() -> Link {
+    Link::new(CONTRACT, "a", "b")
 }
 
-fn deliver(from: &mut Engine, to: &mut Engine) {
-    while let Some(frame) = from.transmit() {
-        to.receive(frame).expect("no session violation");
-    }
-}
-
-fn drain(engine: &mut Engine, id: ConversationId) -> Vec<Entry> {
-    std::iter::from_fn(|| engine.journal(id)).collect()
-}
-
-fn theirs(id: ConversationId) -> ConversationId {
-    ConversationId {
-        opener: Who::Peer,
-        number: id.number,
-    }
+fn engine(side: &str) -> Engine {
+    Engine::new(check::check(CONTRACT).expect("contract"), side).expect("side")
 }
 
 fn violated_by_me(entries: &[Entry]) -> bool {
@@ -46,29 +30,54 @@ fn violated_by_me(entries: &[Entry]) -> bool {
         })
 }
 
+fn peers(number: u64) -> ConversationId {
+    ConversationId {
+        opener: Who::Peer,
+        number,
+    }
+}
+
+fn start(engine: &mut Engine, number: u64, spec: &[u8]) {
+    for frame in [
+        Frame::Message {
+            opens: Some("job".into()),
+            label: "Start".into(),
+            lengths: vec![spec.len() as u64],
+        },
+        Frame::Part(spec.to_vec()),
+    ] {
+        engine
+            .receive(Stream::Conversation(peers(number)), frame)
+            .expect("no violation of the session");
+    }
+}
+
 #[test]
 fn only_a_side_the_contract_lets_cancel_may_cancel() {
-    let (mut a, mut b) = engines();
-    let job = a.open("job", "Start", vec![b"x".to_vec()]).expect("open");
-    deliver(&mut a, &mut b);
+    let mut link = link();
+    let job = link
+        .a
+        .open("job", "Start", vec![b"x".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
 
     // b may not cancel the job: refused, and nothing is sent.
     assert_eq!(
-        b.cancel(theirs(job), vec![]),
+        link.b.cancel(theirs(job), vec![]),
         Err(Refusal::MayNotCancel(theirs(job)))
     );
-    assert_eq!(b.transmit(), None);
-    assert!(b.is_open(theirs(job)));
+    assert_eq!(link.b.transmit(), None);
+    assert!(link.b.is_open(theirs(job)));
 
     // a may, within its reason's size, and b learns why.
     assert_eq!(
-        a.cancel(job, b"too long".to_vec()),
+        link.a.cancel(job, b"too long".to_vec()),
         Err(Refusal::ReasonTooLong(job))
     );
-    a.cancel(job, b"stop".to_vec()).expect("cancel");
-    deliver(&mut a, &mut b);
+    link.a.cancel(job, b"stop".to_vec()).expect("cancel");
+    link.flow(Side::A);
     assert_eq!(
-        drain(&mut b, theirs(job)).last(),
+        link.drain(Side::B, theirs(job)).last(),
         Some(&Entry {
             to: Position::Cancelled {
                 by: Who::Peer,
@@ -81,40 +90,31 @@ fn only_a_side_the_contract_lets_cancel_may_cancel() {
 
 #[test]
 fn a_cancellation_the_contract_does_not_allow_ends_the_conversation_as_a_violation() {
-    let (mut a, mut b) = engines();
+    let mut a = engine("a");
     let job = a.open("job", "Start", vec![b"x".to_vec()]).expect("open");
-    deliver(&mut a, &mut b);
-    let mine = WireId {
-        opened_by_sender: false,
-        number: job.number,
-    };
-    a.receive(Frame::Cancel {
-        id: mine,
-        reason: vec![],
-    })
-    .expect("a conversation's matter");
-    assert!(violated_by_me(&drain(&mut a, job)), "b may not cancel");
+    while a.transmit().is_some() {}
+    a.receive(Stream::Conversation(job), Frame::Cancel { reason: vec![] })
+        .expect("a conversation's matter");
+    assert!(violated_by_me(&journal(&mut a, job)), "b may not cancel");
 
-    let (mut a, mut b) = engines();
-    let job = a.open("job", "Start", vec![b"x".to_vec()]).expect("open");
-    deliver(&mut a, &mut b);
-    b.receive(Frame::Cancel {
-        id: WireId {
-            opened_by_sender: true,
-            number: job.number,
+    let mut b = engine("b");
+    start(&mut b, 0, b"x");
+    b.receive(
+        Stream::Conversation(peers(0)),
+        Frame::Cancel {
+            reason: b"far too long".to_vec(),
         },
-        reason: b"far too long".to_vec(),
-    })
+    )
     .expect("a conversation's matter");
     assert!(
-        violated_by_me(&drain(&mut b, theirs(job))),
+        violated_by_me(&journal(&mut b, peers(0))),
         "reason too long"
     );
 }
 
 #[test]
 fn values_keep_to_their_sizes() {
-    let (mut a, mut b) = engines();
+    let mut a = engine("a");
     assert_eq!(
         a.open("note", "Note", vec![b"12345".to_vec()]),
         Err(Refusal::NotFirst {
@@ -124,80 +124,111 @@ fn values_keep_to_their_sizes() {
     );
     a.open("note", "Note", vec![b"1234".to_vec()])
         .expect("fits");
-    deliver(&mut a, &mut b);
 
-    let note = WireId {
-        opened_by_sender: true,
-        number: 1,
-    };
-    b.receive(Frame::Message {
-        id: note,
-        opens: Some("note".into()),
-        label: "Note".into(),
-        values: vec![b"12345".to_vec()],
-    })
+    // A message is judged from its lengths, before its values arrive.
+    let mut b = engine("b");
+    b.receive(
+        Stream::Conversation(peers(0)),
+        Frame::Message {
+            opens: Some("note".into()),
+            label: "Note".into(),
+            lengths: vec![5],
+        },
+    )
     .expect("a conversation's matter");
-    assert!(violated_by_me(&drain(
-        &mut b,
-        ConversationId {
-            opener: Who::Peer,
-            number: 1
-        }
-    )));
+    assert!(violated_by_me(&journal(&mut b, peers(0))));
 }
 
 #[test]
 fn a_kind_keeps_to_its_limit_of_open_conversations() {
-    let (mut a, mut b) = engines();
-    let first = a.open("job", "Start", vec![b"1".to_vec()]).expect("first");
-    a.open("job", "Start", vec![b"2".to_vec()]).expect("second");
+    let mut link = link();
+    let first = link
+        .a
+        .open("job", "Start", vec![b"1".to_vec()])
+        .expect("first");
+    let second = link
+        .a
+        .open("job", "Start", vec![b"2".to_vec()])
+        .expect("second");
     assert_eq!(
-        a.open("job", "Start", vec![b"3".to_vec()]),
+        link.a.open("job", "Start", vec![b"3".to_vec()]),
         Err(Refusal::AtLimit("job".into()))
     );
-    a.open("note", "Note", vec![])
+    link.a
+        .open("note", "Note", vec![])
         .expect_err("a note needs its text");
-    a.open("note", "Note", vec![b"n".to_vec()])
+    link.a
+        .open("note", "Note", vec![b"n".to_vec()])
         .expect("other kinds are not limited");
-    deliver(&mut a, &mut b);
+    link.run();
 
-    // Once one ends on the opener's side, it may open another at once: whatever ended it
-    // reaches the peer first.
-    a.cancel(first, vec![]).expect("cancel");
-    a.open("job", "Start", vec![b"3".to_vec()]).expect("third");
-    deliver(&mut a, &mut b);
-
-    // And when the peer ends one, the opener learns of it before it can open another.
-    let second = ConversationId {
-        opener: Who::Peer,
-        number: 1,
-    };
-    b.send(second, "Done", vec![]).expect("Done");
+    // A conversation the opener ended still counts until its stream is done, which takes the
+    // peer's taking what was sent in it.
+    link.a.cancel(first, vec![]).expect("cancel");
+    journal(&mut link.a, first);
+    link.run();
+    assert!(!link.done(Side::A, first));
     assert_eq!(
-        a.open("job", "Start", vec![b"4".to_vec()]),
+        link.a.open("job", "Start", vec![b"3".to_vec()]),
         Err(Refusal::AtLimit("job".into()))
     );
-    deliver(&mut b, &mut a);
-    a.open("job", "Start", vec![b"4".to_vec()]).expect("fourth");
-    deliver(&mut a, &mut b);
+    link.drain(Side::B, theirs(first));
+    link.run();
+    assert!(link.done(Side::A, first));
+    let third = link
+        .a
+        .open("job", "Start", vec![b"3".to_vec()])
+        .expect("third");
+    link.run();
+
+    // When the peer ends one, the opener can open another once it has taken the end and the
+    // stream is done.
+    journal(&mut link.b, theirs(second));
+    link.b.send(theirs(second), "Done", vec![]).expect("Done");
+    link.run();
+    assert_eq!(
+        link.a.open("job", "Start", vec![b"4".to_vec()]),
+        Err(Refusal::AtLimit("job".into()))
+    );
+    link.drain(Side::A, second);
+    link.drain(Side::B, theirs(second));
+    link.run();
+    link.a
+        .open("job", "Start", vec![b"4".to_vec()])
+        .expect("fourth");
+    link.run();
+    assert!(link.violations.is_empty());
+    assert!(link.b.is_open(theirs(third)));
 }
 
 #[test]
-fn a_peer_that_opens_past_the_limit_ends_the_session() {
-    let (_, mut b) = engines();
-    let start = |number| Frame::Message {
-        id: WireId {
-            opened_by_sender: true,
-            number,
-        },
-        opens: Some("job".into()),
-        label: "Start".into(),
-        values: vec![b"x".to_vec()],
-    };
-    b.receive(start(0)).expect("first");
-    b.receive(start(1)).expect("second");
+fn an_opening_past_the_limit_waits_until_one_is_taken() {
+    let mut b = engine("b");
+    start(&mut b, 0, b"x");
+    start(&mut b, 1, b"y");
+    start(&mut b, 2, b"z");
+    assert!(b.is_open(peers(0)) && b.is_open(peers(1)));
+    assert!(
+        !b.is_open(peers(2)),
+        "it waits, unread past its first frame"
+    );
+    assert!(!b.wants(peers(2)));
+
+    // Once one has ended and its journal is taken, the waiting one is taken in.
+    journal(&mut b, peers(0));
+    b.send(peers(0), "Done", vec![]).expect("Done");
+    journal(&mut b, peers(0));
+    while b.transmit().is_some() {}
+    assert!(b.is_open(peers(2)));
     assert_eq!(
-        b.receive(start(2)),
-        Err(SessionViolation::PastLimit("job".into()))
+        journal(&mut b, peers(2)),
+        [Entry {
+            to: Position::State("b:Done".into()),
+            message: Some(contracts::Sent {
+                by: Who::Peer,
+                label: "Start".into(),
+                values: vec![b"z".to_vec()],
+            }),
+        }]
     );
 }

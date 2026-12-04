@@ -6,7 +6,8 @@
 //! 1964). A rule that the remainder still refers to stays a reference, so a loop through a rule
 //! returns to the same state, and the state takes the rule's name. Because a rule leads back to
 //! itself only as the last thing it does, and only after a message, the derivatives are finitely
-//! many and each is found without unfolding a rule forever.
+//! many and each is found without unfolding a rule forever. The checker builds at most
+//! `MOST_STATES` states for a kind, and refuses a kind that needs more.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -17,7 +18,7 @@ use alloc::{
 
 use crate::{
     Contract, Error, Machine, Move, Problem, State,
-    syntax::{self, Expr, Grammar, Message},
+    syntax::{self, Declared, Expr, Grammar, Message},
 };
 
 /// The most states the checker builds for one kind of conversation.
@@ -228,6 +229,10 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
     if !errors.is_empty() {
         return Err(errors);
     }
+    precedence(&grammar.precedes, &mut machines, &mut errors);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
 
     let mut canonical = String::new();
     let mut ordered_rules: Vec<_> = grammar.rules.iter().collect();
@@ -253,6 +258,11 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Contract, Vec<Error>> {
     for machine in &machines {
         for (side, window) in &machine.pacing {
             canonical.push_str(&format!("pace {} {side} {window}\n", machine.name));
+        }
+    }
+    for machine in &machines {
+        for below in &machine.below {
+            canonical.push_str(&format!("precede {} {below}\n", machine.name));
         }
     }
 
@@ -579,6 +589,7 @@ impl<'g> Rules<'g> {
                 pacing: BTreeMap::new(),
                 cancelling: BTreeMap::new(),
                 limit: None,
+                below: BTreeSet::new(),
             })
         } else {
             Err(errors)
@@ -605,4 +616,101 @@ fn state_name(remainder: &[Expr]) -> String {
         [item] => syntax::render(item),
         items => syntax::render(&Expr::Seq(items.to_vec())),
     }
+}
+
+/// Takes the `precede` lines: each names two kinds, once, with no kind above itself through any
+/// chain of them, and each kind that takes precedence has a limit.
+fn precedence(declared: &[Declared], machines: &mut [Machine], errors: &mut Vec<Error>) {
+    for d in declared {
+        let below = d
+            .side
+            .clone()
+            .expect("the parser gives `precede` the kind below");
+        let unknown = [&d.kind, &below]
+            .into_iter()
+            .find(|name| !machines.iter().any(|m| m.name == **name));
+        if let Some(name) = unknown {
+            errors.push(Error::at(
+                d.line,
+                Problem::UnknownKind {
+                    declaration: String::from("precede"),
+                    kind: name.clone(),
+                },
+            ));
+            continue;
+        }
+        let machine = machines
+            .iter_mut()
+            .find(|m| m.name == d.kind)
+            .expect("known");
+        if !machine.below.insert(below.clone()) {
+            errors.push(Error::at(
+                d.line,
+                Problem::DuplicateDeclaration {
+                    declaration: String::from("precede"),
+                    kind: d.kind.clone(),
+                    side: Some(below),
+                },
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        return;
+    }
+    // A kind that can reach itself through the kinds below it lies on a cycle.
+    let mut cycles: BTreeSet<Vec<String>> = BTreeSet::new();
+    for machine in machines.iter() {
+        let mut seen = BTreeSet::new();
+        let mut waiting: Vec<&str> = machine.below.iter().map(String::as_str).collect();
+        while let Some(name) = waiting.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            if let Some(next) = machines.iter().find(|m| m.name == name) {
+                waiting.extend(next.below.iter().map(String::as_str));
+            }
+        }
+        if seen.contains(machine.name.as_str()) {
+            // The cycle's kinds: those that reach this one and that this one reaches.
+            let mut members: Vec<String> = machines
+                .iter()
+                .filter(|m| {
+                    seen.contains(m.name.as_str()) && reaches(machines, &m.name, &machine.name)
+                })
+                .map(|m| m.name.clone())
+                .collect();
+            members.sort_unstable();
+            cycles.insert(members);
+        }
+    }
+    for cycle in cycles {
+        errors.push(Error::anywhere(Problem::PrecedenceCycle(cycle)));
+    }
+    for machine in machines.iter() {
+        if !machine.below.is_empty() && machine.limit.is_none() {
+            errors.push(Error::anywhere(Problem::PrecedenceWithoutLimit(
+                machine.name.clone(),
+            )));
+        }
+    }
+}
+
+/// Whether `from` takes precedence over `to` through some chain of `precede` lines.
+fn reaches(machines: &[Machine], from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut waiting = alloc::vec![from];
+    while let Some(name) = waiting.pop() {
+        let Some(machine) = machines.iter().find(|m| m.name == name) else {
+            continue;
+        };
+        for below in &machine.below {
+            if below == to {
+                return true;
+            }
+            if seen.insert(below.as_str()) {
+                waiting.push(below);
+            }
+        }
+    }
+    false
 }

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! Two sides of a contract, each run by the adapter over one session in memory.
+
+mod support;
+
+use std::time::Duration;
+
+use contracts::check::{self, Session as Settings};
+use contracts::{ConversationId, Entry, Position, Who};
+use contracts_portal::Contracted;
+use support::{Memory, lose, pair};
+
+const CONTRACT: &str = "\
+kind run_command = desk:Run(argv) running
+running = output running / outcome
+output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+outcome = rescue:Exited(code) / rescue:Failed(reason)
+kind note = rescue:Note(text)
+cancel run_command desk 64
+limit run_command 1
+";
+
+async fn sides() -> (Contracted<Memory>, Contracted<Memory>, Memory) {
+    let contract = check::check(CONTRACT).expect("contract");
+    let (a, b) = pair();
+    let observer = a.handle();
+    let settings = Settings::default();
+    let desk = Contracted::start(a, contract.clone(), "desk", &settings)
+        .await
+        .expect("desk");
+    let rescue = Contracted::start(b, contract, "rescue", &settings)
+        .await
+        .expect("rescue");
+    (desk, rescue, observer)
+}
+
+fn peer(id: ConversationId) -> ConversationId {
+    ConversationId {
+        opener: Who::Peer,
+        number: id.number,
+    }
+}
+
+/// Takes entries from a conversation's journal, waiting for them, until it has ended and its
+/// journal is empty.
+async fn until_ended(side: &Contracted<Memory>, id: ConversationId) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    loop {
+        let mut changes = side.subscribe();
+        while let Some(entry) = side.journal(id) {
+            entries.push(entry);
+        }
+        if !side.is_open(id) && !side.journaled().contains(&id) {
+            return entries;
+        }
+        let _ = changes.changed().await;
+    }
+}
+
+async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .expect("in time")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_runs_over_its_own_stream_and_the_session_closes() {
+    within(async {
+        let (desk, rescue, observer) = sides().await;
+        let id = desk
+            .open("run_command", "Run", vec![b"ls".to_vec()])
+            .expect("open");
+        rescue
+            .until(|engine| !engine.awaiting_me().is_empty())
+            .await;
+        let theirs = peer(id);
+        assert_eq!(
+            rescue.journal(theirs).map(|e| e.message.is_some()),
+            Some(true)
+        );
+        let big = vec![b'x'; 40_000];
+        rescue
+            .send(theirs, "Stdout", vec![big.clone()])
+            .expect("Stdout");
+        rescue
+            .send(theirs, "Exited", vec![b"0".to_vec()])
+            .expect("Exited");
+
+        let entries = until_ended(&desk, id).await;
+        let labels: Vec<&str> = entries
+            .iter()
+            .filter_map(|e| e.message.as_ref().map(|m| m.label.as_str()))
+            .collect();
+        assert_eq!(labels, ["Run", "Stdout", "Exited"]);
+        assert_eq!(entries[1].message.as_ref().expect("Stdout").values, [big]);
+        while rescue.journal(theirs).is_some() {}
+
+        desk.close();
+        rescue.close();
+        desk.until(contracts::Engine::is_finished).await;
+        rescue.until(contracts::Engine::is_finished).await;
+        observer_ended(&observer).await;
+        assert!(desk.violations().is_empty() && rescue.violations().is_empty());
+    })
+    .await;
+}
+
+async fn observer_ended(observer: &Memory) {
+    use contracts_portal::Session;
+    observer.ended().await;
+    assert_eq!(observer.open_streams(), 0, "every stream is done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_holds_across_sides_as_streams_finish() {
+    within(async {
+        let (desk, rescue, _observer) = sides().await;
+        for round in 0..5u8 {
+            // The opener can open the next once the last one's stream is done.
+            let id = loop {
+                let mut changes = desk.subscribe();
+                match desk.open("run_command", "Run", vec![vec![round]]) {
+                    Ok(id) => break id,
+                    Err(contracts::Refusal::AtLimit(_)) => {
+                        let _ = changes.changed().await;
+                    }
+                    Err(other) => panic!("{other}"),
+                }
+            };
+            // Open as soon as the opening's start arrives; the rescue's move once it is whole.
+            rescue
+                .until(|engine| engine.awaiting_me().iter().any(|(c, _)| *c == peer(id)))
+                .await;
+            while rescue.journal(peer(id)).is_some() {}
+            rescue
+                .send(peer(id), "Exited", vec![b"0".to_vec()])
+                .expect("Exited");
+            while rescue.journal(peer(id)).is_some() {}
+            let entries = until_ended(&desk, id).await;
+            assert_eq!(entries.len(), 2, "round {round}");
+        }
+        assert!(desk.violations().is_empty() && rescue.violations().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_reaches_the_peer() {
+    within(async {
+        let (desk, rescue, _observer) = sides().await;
+        let id = desk
+            .open("run_command", "Run", vec![b"yes".to_vec()])
+            .expect("open");
+        rescue.until(|engine| engine.is_open(peer(id))).await;
+        desk.cancel(id, b"enough".to_vec()).expect("cancel");
+        let entries = until_ended(&rescue, peer(id)).await;
+        assert_eq!(
+            entries.last().map(|e| &e.to),
+            Some(&Position::Cancelled {
+                by: Who::Peer,
+                reason: b"enough".to_vec()
+            })
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_session_ends_open_conversations_as_lost() {
+    within(async {
+        let (desk, rescue, observer) = sides().await;
+        let id = desk
+            .open("run_command", "Run", vec![b"sleep".to_vec()])
+            .expect("open");
+        rescue.until(|engine| engine.is_open(peer(id))).await;
+        lose(&observer);
+        let entries = until_ended(&desk, id).await;
+        assert_eq!(entries.last().map(|e| &e.to), Some(&Position::Lost));
+        rescue.until(|engine| !engine.is_open(peer(id))).await;
+    })
+    .await;
+}

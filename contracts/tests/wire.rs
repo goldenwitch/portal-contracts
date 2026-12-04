@@ -1,43 +1,36 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! Frames on a byte stream.
+//! Frames on a stream.
+
+mod support;
 
 use contracts::wire::{Decoder, WireError, encode, longest_frame};
-use contracts::{ConversationId, Engine, Frame, Position, Who, WireId, check};
+use contracts::{FRAGMENT, Frame, Position, Who, check};
+use support::{Link, Side, flip};
 
 fn frames() -> Vec<Frame> {
-    let id = |opened_by_sender, number| WireId {
-        opened_by_sender,
-        number,
-    };
     vec![
         Frame::Message {
-            id: id(true, 0),
             opens: Some("run_command".into()),
             label: "Run".into(),
-            values: vec![b"ls".to_vec(), vec![]],
+            lengths: vec![2, 0],
         },
+        Frame::Part(b"ls".to_vec()),
         Frame::Message {
-            id: id(false, u64::MAX),
             opens: None,
             label: "Stdout".into(),
-            values: vec![vec![0xff; 300]],
+            lengths: vec![u64::MAX],
         },
+        Frame::Part(vec![0xff; FRAGMENT]),
         Frame::Message {
-            id: id(true, 128),
             opens: None,
             label: "Done".into(),
-            values: vec![],
+            lengths: vec![],
         },
         Frame::Cancel {
-            id: id(false, 7),
             reason: b"enough".to_vec(),
         },
-        Frame::Violation { id: id(true, 1) },
-        Frame::Credit {
-            id: id(false, 2),
-            limit: 1 << 40,
-        },
-        Frame::Close,
+        Frame::Credit { limit: 1 << 40 },
+        Frame::Close { opened: 300 },
         Frame::Fatal,
     ]
 }
@@ -71,10 +64,6 @@ fn a_frame_past_the_limit_is_refused_from_its_length() {
     let mut stream = Vec::new();
     encode(
         &Frame::Cancel {
-            id: WireId {
-                opened_by_sender: true,
-                number: 0,
-            },
             reason: vec![0; 1000],
         },
         &mut stream,
@@ -89,16 +78,18 @@ fn malformed_bodies_are_refused() {
     let cases: &[(&[u8], &str)] = &[
         (&[0], "an empty frame"),
         (&[1, 9], "an unknown tag"),
-        (&[1, 0x85], "a session's frame names a conversation"),
-        (&[2, 3, 0x80], "a frame ends within a number"),
-        (&[3, 3, 0x80, 0], "a number not in its shortest form"),
-        (&[3, 3, 0, 9], "bytes past the end of a frame"),
-        (&[4, 0, 0, 1, 0xff], "a string not in UTF-8"),
-        (&[5, 0, 0, 3, 0xff, 0xff], "a frame ends within a string"),
-        (&[4, 0, 0, 0, 9], "more values than bytes"),
+        (&[1, 2], "a part of no bytes, or past 16384"),
+        (&[1, 4], "a frame ends within a number"),
+        (&[2, 4, 0x80], "a frame ends within a number"),
+        (&[3, 4, 0x80, 0], "a number not in its shortest form"),
+        (&[3, 4, 0, 9], "bytes past the end of a frame"),
+        (&[2, 6, 0], "bytes past the end of a frame"),
+        (&[3, 0, 1, 0xff], "a string not in UTF-8"),
+        (&[4, 0, 3, 0xff, 0xff], "a frame ends within a string"),
+        (&[3, 0, 0, 9], "more lengths than bytes"),
         (
             &[
-                11, 3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+                11, 4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
             ],
             "a number past 64 bits",
         ),
@@ -112,6 +103,16 @@ fn malformed_bodies_are_refused() {
             "{bytes:?}"
         );
     }
+
+    // A part past the most a part carries.
+    let mut stream = Vec::new();
+    encode(&Frame::Part(vec![0; FRAGMENT + 1]), &mut stream);
+    let mut decoder = Decoder::new(1 << 20);
+    decoder.push(&stream);
+    assert_eq!(
+        decoder.next_frame(),
+        Err(WireError::Malformed("a part of no bytes, or past 16384"))
+    );
 }
 
 #[test]
@@ -134,7 +135,7 @@ fn arbitrary_bytes_never_panic_the_decoder() {
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv 64) running
 running = output running / outcome
-output  = rescue:Stdout(bytes 512) / rescue:Stderr(bytes 512)
+output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
 outcome = rescue:Exited(code 4) / rescue:Failed(reason 64)
 cancel run_command desk 32
 pace run_command rescue 2
@@ -143,70 +144,67 @@ pace run_command rescue 2
 #[test]
 fn the_longest_frame_a_contract_allows_bounds_what_its_sides_send() {
     let contract = check::check(CONTRACT).expect("contract");
-    let longest = longest_frame(&contract).expect("sized");
-    let mut stream = Vec::new();
-    encode(
-        &Frame::Message {
-            id: WireId {
-                opened_by_sender: true,
-                number: u64::MAX,
-            },
+    let longest = longest_frame(&contract);
+    for frame in [
+        Frame::Message {
             opens: Some("run_command".into()),
             label: "Stdout".into(),
-            values: vec![vec![0; 512]],
+            lengths: vec![u64::MAX],
         },
-        &mut stream,
-    );
-    assert!(stream.len() as u64 <= longest);
-    let open_ended = check::check("kind note = a:Note(text)\n").expect("contract");
-    assert_eq!(longest_frame(&open_ended), None);
+        Frame::Part(vec![0; FRAGMENT]),
+        Frame::Cancel {
+            reason: vec![0; 32],
+        },
+        Frame::Credit { limit: u64::MAX },
+        Frame::Close { opened: u64::MAX },
+    ] {
+        let mut stream = Vec::new();
+        encode(&frame, &mut stream);
+        assert!(stream.len() as u64 <= longest, "{frame:?}");
+    }
 }
 
-/// Two engines over a byte stream, each reading with a decoder limited by the contract.
+/// Two engines over streams, each frame through the wire format, with output past what one
+/// part carries.
 #[test]
 fn two_engines_hold_a_conversation_over_bytes() {
-    let contract = check::check(CONTRACT).expect("contract");
-    let longest = longest_frame(&contract).expect("sized");
-    let mut desk = Engine::new(contract.clone(), "desk").expect("desk");
-    let mut rescue = Engine::new(contract, "rescue").expect("rescue");
-    let (mut to_rescue, mut to_desk) = (Decoder::new(longest), Decoder::new(longest));
-
-    let pump = |from: &mut Engine, decoder: &mut Decoder, to: &mut Engine| {
-        let mut bytes = Vec::new();
-        while let Some(frame) = from.transmit() {
-            encode(&frame, &mut bytes);
-        }
-        decoder.push(&bytes);
-        while let Some(frame) = decoder.next_frame().expect("frame") {
-            to.receive(frame).expect("no session violation");
-        }
-    };
-
-    let id = desk
+    let mut link = Link::new(CONTRACT, "desk", "rescue");
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"yes".to_vec()])
         .expect("open");
-    pump(&mut desk, &mut to_rescue, &mut rescue);
-    let theirs = ConversationId {
-        opener: Who::Peer,
-        number: id.number,
-    };
+    link.flow(Side::A);
+    let theirs = flip(id);
+    while link.b.journal(theirs).is_some() {}
+    let line = vec![b'y'; FRAGMENT + 100];
     let mut lines = 0;
+    let mut read = 0;
     while lines < 10 {
-        while rescue.awaiting_me().iter().any(|(c, _)| *c == theirs) && lines < 10 {
-            rescue
-                .send(theirs, "Stdout", vec![b"y\n".to_vec()])
+        while link.b.awaiting_me().iter().any(|(c, _)| *c == theirs) && lines < 10 {
+            link.b
+                .send(theirs, "Stdout", vec![line.clone()])
                 .expect("Stdout");
             lines += 1;
         }
-        pump(&mut rescue, &mut to_desk, &mut desk);
-        while desk.journal(id).is_some() {}
-        pump(&mut desk, &mut to_rescue, &mut rescue);
+        link.run();
+        read += link
+            .drain(Side::A, id)
+            .iter()
+            .filter(|e| {
+                e.message
+                    .as_ref()
+                    .is_some_and(|m| m.values == [line.clone()])
+            })
+            .count();
+        link.run();
     }
-    desk.cancel(id, b"enough".to_vec()).expect("cancel");
-    pump(&mut desk, &mut to_rescue, &mut rescue);
-    let last = std::iter::from_fn(|| rescue.journal(theirs)).last();
+    assert_eq!(read, 10);
+    link.a.cancel(id, b"enough".to_vec()).expect("cancel");
+    link.run();
+    let last = link.drain(Side::B, theirs).pop();
     assert!(matches!(
         last.map(|e| e.to),
         Some(Position::Cancelled { by: Who::Peer, .. })
     ));
+    assert!(link.violations.is_empty());
 }

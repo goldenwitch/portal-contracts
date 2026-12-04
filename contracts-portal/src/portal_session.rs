@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! Portal's session and streams, as the adapter needs them.
+
+use std::future::Future;
+use std::io;
+
+use portal::{Portal, PortalStream};
+
+use crate::{Session, Stream};
+
+impl Session for Portal {
+    type Stream = PortalStream;
+
+    fn open_stream(&self) -> impl Future<Output = io::Result<PortalStream>> + Send {
+        Portal::open_stream(self)
+    }
+
+    fn accept_stream(&self) -> impl Future<Output = Option<PortalStream>> + Send {
+        Portal::accept_stream(self)
+    }
+
+    fn close(&self) {
+        Portal::close(self);
+    }
+
+    fn unacked(&self) -> u64 {
+        let progress = self.state().now().progress;
+        progress.written.saturating_sub(progress.acked)
+    }
+
+    fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut state = self.state();
+        async move {
+            state.settled().await;
+        }
+    }
+}
+
+impl Stream for PortalStream {
+    fn number(&self) -> u64 {
+        PortalStream::number(self)
+    }
+
+    fn reset(&self, code: u64) {
+        PortalStream::reset(self, code);
+    }
+
+    fn reset_by_peer(&self) -> Option<u64> {
+        PortalStream::reset_by_peer(self)
+    }
+
+    fn done(&self) -> impl Future<Output = ()> + Send + 'static {
+        let done = PortalStream::done(self);
+        async move {
+            done.await;
+        }
+    }
+
+    fn close(self) -> impl Future<Output = ()> + Send + 'static {
+        let done = PortalStream::close(self);
+        async move {
+            done.await;
+        }
+    }
+}

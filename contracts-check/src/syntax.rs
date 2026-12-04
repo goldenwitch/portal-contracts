@@ -7,8 +7,9 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use crate::{Error, Problem};
 
 /// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
-/// conversation finishes in, and `pace`, `cancel`, and `limit` begin declarations about a kind.
-pub(crate) const RESERVED: [&str; 5] = ["kind", "end", "pace", "cancel", "limit"];
+/// conversation finishes in, and `pace`, `cancel`, `limit`, and `precede` begin declarations
+/// about a kind.
+pub(crate) const RESERVED: [&str; 6] = ["kind", "end", "pace", "cancel", "limit", "precede"];
 
 /// A contract as written.
 #[derive(Debug)]
@@ -20,6 +21,8 @@ pub(crate) struct Grammar {
     pub cancels: Vec<Declared>,
     /// `limit kind most`
     pub limits: Vec<Declared>,
+    /// `precede kind below`, with the kind below as the declaration's side.
+    pub precedes: Vec<Declared>,
 }
 
 /// A declaration about a kind of conversation, and, for some, a side in it.
@@ -36,6 +39,7 @@ enum Statement {
     Pace(Declared),
     Cancel(Declared),
     Limit(Declared),
+    Precede(Declared),
 }
 
 #[derive(Debug)]
@@ -81,6 +85,7 @@ pub struct Field {
 pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
     let (mut paces, mut cancels, mut limits) = (Vec::new(), Vec::new(), Vec::new());
+    let mut precedes = Vec::new();
     let mut errors = Vec::new();
     for (line, source) in logical_rules(text, &mut errors) {
         match parse_statement(&source, line) {
@@ -88,6 +93,7 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             Ok(Statement::Pace(declared)) => paces.push(declared),
             Ok(Statement::Cancel(declared)) => cancels.push(declared),
             Ok(Statement::Limit(declared)) => limits.push(declared),
+            Ok(Statement::Precede(declared)) => precedes.push(declared),
             Err(error) => errors.push(error),
         }
     }
@@ -97,6 +103,7 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             paces,
             cancels,
             limits,
+            precedes,
         })
     } else {
         Err(errors)
@@ -236,6 +243,20 @@ fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
                 p.next();
                 return declared(&mut p, false, 1, "the most conversations open at once")
                     .map(Statement::Limit);
+            }
+            "precede" => {
+                p.next();
+                let kind = p.lower("a kind of conversation")?;
+                let below = p.lower("the kind of conversation it takes precedence over")?;
+                if let Some(token) = p.peek() {
+                    return Err(p.error(format!("unexpected {}", describe(token))));
+                }
+                return Ok(Statement::Precede(Declared {
+                    kind,
+                    side: Some(below),
+                    number: 0,
+                    line,
+                }));
             }
             _ => {}
         }

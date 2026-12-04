@@ -1,7 +1,8 @@
 # Proposal: behaviors
 
-Status: draft of intentions and outcomes. It names no mechanism yet: the
-mechanism comes once these are agreed, and is judged by them.
+Status: agreed intentions and outcomes: the deliverable the behavior layer is
+built to. It names no mechanism: the mechanism is designed to reach these
+outcomes, and is judged by them.
 
 ## Purpose
 
@@ -37,7 +38,7 @@ layer.
 
 ## What it builds on
 
-The behavior layer uses only what
+The behavior layer builds on what
 [the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
@@ -167,11 +168,11 @@ a run for each.
 
 Before a session starts, the library checks that each state where this side
 moves has a source bound to it, and reports each that does not, naming the
-state: without one, the conversation would stop there. A source supplies only
-messages its state allows: for typed sources this is checked before the
-session, from their types; for untyped sources the protocol layer checks each
-message when the source supplies it, and a message the state does not allow
-ends the conversation.
+state: without one, the conversation would stop there. Each message a source
+supplies is checked against its state: for typed sources this is checked
+before the session, from their types; for untyped sources the protocol layer
+checks each message when the source supplies it, and a message the state does
+not allow ends the conversation.
 
 *Shown by:* a set of bindings missing a source is refused, naming the state; a
 typed source whose type allows a message its state does not is refused, naming
@@ -218,26 +219,25 @@ bound; untyped behaviors receive the same messages as values.
 ## Building on prior art
 
 This layer's prior art is a different body of work from the protocol layer's
-session types. Of the work below, only what the
-[protocol layer's survey](../research/reports/multiparty-session-types-survey-2.md)
-covers has been read for this proposal; the rest is not yet surveyed.
+session types. Where the work below is cited in detail, it is from the
+[protocol layer's survey](../research/reports/multiparty-session-types-survey-2.md).
 
 - **Event-driven state machines,** whose handlers run on entering a state or
-  receiving an event, such as the P language. Not yet surveyed.
+  receiving an event, such as the P language.
 - **Endpoint APIs generated from a protocol,** such as Hu and Yoshida's
   endpoint API generation (FASE 2016), which offers a callback for each branch
   state and which the survey covers.
 - **Demand-driven streams,** where a consumer's demand decides when a producer
   is asked for its next element, such as Reactive Streams and RSocket's
   `REQUEST_N`, which *Asked, not pushed* and *Paced by the world* follow.
-- **Newest-value delivery,** such as DDS `KEEP_LAST`. Not yet surveyed. The
+- **Newest-value delivery,** such as DDS `KEEP_LAST`. The
   protocol layer's survey found no session-type model of it, and infers that
   a superseded message in the protocol is an orphan message (Deniélou and
   Yoshida 2013, Definition 2.4);
   a window keeps each message in the protocol, and selects among them on one
   side, so the protocol layer's results are untouched.
 - **Actors and supervision,** where a failing piece of work ends without
-  taking down the rest, such as Erlang/OTP. Not yet surveyed.
+  taking down the rest, such as Erlang/OTP.
 - **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
   make a conversation finish, because Rust's types are affine. Each Rust
   session-type library had to decide what a dropped endpoint means. `sesh` and
@@ -247,10 +247,10 @@ covers has been read for this proposal; the rest is not yet surveyed.
   success path at compile time, and Ferrite enforces linearity through its
   embedding, up to a panic.
 
-As in the protocol layer, each outcome will name the result it rests on, or
-state that it goes beyond prior art and owes its own argument. One already
-goes beyond it: no library or paper analyses an async task cancelled while it
-awaits, and *Isolated* makes that a cancellation the peer sees.
+The outcomes build on this work. One goes beyond it, and owes its own
+argument: the survey found no library or paper that analyses an async task
+cancelled while it awaits, and *Isolated* makes that a cancellation the peer
+sees.
 
 ## How the work proceeds
 

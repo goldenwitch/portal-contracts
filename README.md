@@ -1,16 +1,17 @@
 # Portal Contracts
 
 Contracts let two peers exchange typed messages in conversations that a
-protocol defines, over a reliable, ordered byte stream, with both peers holding
-the same protocol. A protocol says how its conversations proceed, are paced,
-share the stream, and end; the library judges a protocol before it is used and
-holds both peers to it while it runs.
+protocol defines, over a Portal session, with both peers holding the same
+protocol. Each conversation travels on a stream of the session's own, and a
+protocol says how its conversations proceed, are paced, share the session, and
+end; the library judges a protocol before it is used and holds both peers to it
+while it runs.
 
 Contracts build on [Portal](https://github.com/goldenwitch/portal), whose
 groups agree on their contracts through
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md),
 and the Portal adapter is the crate that knows Portal: the checker and the
-runtime depend on a reliable, ordered byte stream.
+runtime depend on ordered, reliable streams that a session carries.
 
 The proposals say what contracts must do, and the implementation is being
 built against them. Start with
@@ -23,8 +24,8 @@ built against them. Start with
   protocol layer, which writes protocols down, judges them, and holds both
   sides to them; [behaviors](proposals/behaviors.md) is the layer where
   developers connect their application to it, in both directions.
-- [Specifications](spec/index.md): the normative documents, which follow once
-  the proposals are agreed.
+- [Specifications](spec/index.md): the normative documents, which follow from
+  the proposals.
 - [Research](research/): surveys of the session-types literature behind the
   proposals, with their notes. The
   [full-text survey](research/reports/multiparty-session-types-survey-2.md) is
@@ -33,9 +34,10 @@ built against them. Start with
   its own with no I/O, which judges a contract and builds its state machines.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
   contract; its engine holds one side, with no I/O, and its wire module puts
-  frames on a byte stream.
+  frames on a conversation's stream.
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
-  one crate that knows Portal.
+  one crate that knows Portal: it runs a side of a contract the application
+  chooses over a portal's session, a stream for each conversation.
 
 ## Development
 

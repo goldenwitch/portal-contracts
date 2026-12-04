@@ -1,41 +1,39 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! Frames on a byte stream. Each frame is its length, then its body; numbers are unsigned
-//! LEB128 in their shortest form, and strings and byte strings are their length, then their
-//! bytes. A body is a tag byte, whose high bit is the conversation's `opened_by_sender` where the
-//! frame names one, then the frame's parts in order:
+//! Frames on a stream. Each frame is its length, then its body; numbers are unsigned LEB128 in
+//! their shortest form, and strings and byte strings are their length, then their bytes. A body
+//! is a tag byte, then the frame's parts in order:
 //!
-//! | tag | frame                | parts                                   |
-//! |-----|----------------------|-----------------------------------------|
-//! | 0   | message              | number, label, values                   |
-//! | 1   | opening message      | number, kind, label, values             |
-//! | 2   | cancel               | number, reason                          |
-//! | 3   | violation            | number                                  |
-//! | 4   | credit               | number, limit                           |
-//! | 5   | close                |                                         |
-//! | 6   | fatal                |                                         |
+//! | tag | frame           | parts                                   |
+//! |-----|-----------------|-----------------------------------------|
+//! | 0   | message         | label, lengths                          |
+//! | 1   | opening message | kind, label, lengths                    |
+//! | 2   | part            | the rest of the body: 1 to 16384 bytes  |
+//! | 3   | cancel          | reason                                  |
+//! | 4   | credit          | limit                                   |
+//! | 5   | close           | opened                                  |
+//! | 6   | fatal           |                                         |
 //!
-//! Values are their count, then each value. A decoder refuses a frame longer than its limit from
-//! the length alone, before it holds the body.
+//! Lengths are their count, then each length. A decoder refuses a frame longer than its limit
+//! from the frame's length alone, before it holds the body.
 
 use std::fmt;
 
 use contracts_check::Contract;
 
-use crate::engine::{Frame, WireId};
+use crate::engine::{FRAGMENT, Frame};
 
 const MESSAGE: u8 = 0;
 const OPENING: u8 = 1;
-const CANCEL: u8 = 2;
-const VIOLATION: u8 = 3;
+const PART: u8 = 2;
+const CANCEL: u8 = 3;
 const CREDIT: u8 = 4;
 const CLOSE: u8 = 5;
 const FATAL: u8 = 6;
-const OPENED_BY_SENDER: u8 = 0x80;
 
 /// The most bytes a number takes.
 const NUMBER: u64 = 10;
 
-/// Why bytes are not a frame. The stream is then no longer in step, so the session ends.
+/// Why bytes are not a frame. The stream is then no longer in step, so it is read no further.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WireError {
     /// A frame says it is longer than the decoder's limit.
@@ -58,46 +56,41 @@ impl std::error::Error for WireError {}
 /// Appends a frame to `out`.
 pub fn encode(frame: &Frame, out: &mut Vec<u8>) {
     let mut body = Vec::new();
-    let tagged = |body: &mut Vec<u8>, tag: u8, id: &WireId| {
-        body.push(
-            tag | if id.opened_by_sender {
-                OPENED_BY_SENDER
-            } else {
-                0
-            },
-        );
-        number(body, id.number);
-    };
     match frame {
         Frame::Message {
-            id,
             opens,
             label,
-            values,
+            lengths,
         } => {
             match opens {
                 Some(kind) => {
-                    tagged(&mut body, OPENING, id);
+                    body.push(OPENING);
                     bytes(&mut body, kind.as_bytes());
                 }
-                None => tagged(&mut body, MESSAGE, id),
+                None => body.push(MESSAGE),
             }
             bytes(&mut body, label.as_bytes());
-            number(&mut body, values.len() as u64);
-            for value in values {
-                bytes(&mut body, value);
+            number(&mut body, lengths.len() as u64);
+            for &length in lengths {
+                number(&mut body, length);
             }
         }
-        Frame::Cancel { id, reason } => {
-            tagged(&mut body, CANCEL, id);
+        Frame::Part(part) => {
+            body.push(PART);
+            body.extend_from_slice(part);
+        }
+        Frame::Cancel { reason } => {
+            body.push(CANCEL);
             bytes(&mut body, reason);
         }
-        Frame::Violation { id } => tagged(&mut body, VIOLATION, id),
-        Frame::Credit { id, limit } => {
-            tagged(&mut body, CREDIT, id);
+        Frame::Credit { limit } => {
+            body.push(CREDIT);
             number(&mut body, *limit);
         }
-        Frame::Close => body.push(CLOSE),
+        Frame::Close { opened } => {
+            body.push(CLOSE);
+            number(&mut body, *opened);
+        }
         Frame::Fatal => body.push(FATAL),
     }
     number(out, body.len() as u64);
@@ -121,42 +114,44 @@ fn bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// The longest frame a contract lets either side send, if each value and reason in it has a
-/// largest size: a decoder's limit for it.
+/// A bound on the length of each frame a contract lets either side send, with its length: a
+/// decoder's limit for it. It counts each number at its longest, each kind's name at the longest
+/// kind name, and each label at the longest label, so it can exceed the longest frame.
 #[must_use]
-pub fn longest_frame(contract: &Contract) -> Option<u64> {
+pub fn longest_frame(contract: &Contract) -> u64 {
+    let string = |len: u64| NUMBER + len;
     let kind = contract
         .kinds()
         .iter()
         .map(|k| k.name().len() as u64)
         .max()
         .unwrap_or(0);
-    let string = |len: u64| NUMBER + len;
-    let mut longest = 1 + NUMBER + NUMBER;
+    let mut longest = 1 + FRAGMENT as u64;
+    longest = longest.max(1 + NUMBER);
     for label in contract
         .kinds()
         .iter()
         .flat_map(|k| k.states())
         .flat_map(|s| s.moves())
     {
-        let message = contract.message(&label.label)?;
-        let mut body = 1 + NUMBER + string(kind) + string(message.label.len() as u64) + NUMBER;
-        for field in &message.fields {
-            body += string(u64::from(field.size?));
-        }
-        longest = longest.max(body);
+        let fields = contract
+            .message(&label.label)
+            .map_or(0, |message| message.fields.len() as u64);
+        let message =
+            1 + string(kind) + string(label.label.len() as u64) + NUMBER + fields * NUMBER;
+        longest = longest.max(message);
     }
     for machine in contract.kinds() {
         for side in contract.sides() {
             if let Some(reason) = machine.cancel(side) {
-                longest = longest.max(1 + NUMBER + string(reason.into()));
+                longest = longest.max(1 + string(reason.into()));
             }
         }
     }
-    Some(NUMBER + longest)
+    NUMBER + longest
 }
 
-/// Reads frames from a byte stream, as its bytes arrive.
+/// Reads frames from a stream, as its bytes arrive.
 pub struct Decoder {
     buffer: Vec<u8>,
     most: u64,
@@ -261,64 +256,48 @@ impl Reader<'_> {
 }
 
 fn body(bytes: &[u8]) -> Result<Frame, WireError> {
-    let (&tag, _) = bytes
+    let (&tag, rest) = bytes
         .split_first()
         .ok_or(WireError::Malformed("an empty frame"))?;
-    let mut reader = Reader { bytes, at: 1 };
-    let opened_by_sender = tag & OPENED_BY_SENDER != 0;
-    let kind = tag & !OPENED_BY_SENDER;
-    let mut id = || -> Result<WireId, WireError> {
-        Ok(WireId {
-            opened_by_sender,
-            number: reader.number()?,
-        })
-    };
-    let frame = match kind {
-        CLOSE | FATAL if opened_by_sender => {
-            return Err(WireError::Malformed(
-                "a session's frame names a conversation",
-            ));
+    if tag == PART {
+        if rest.is_empty() || rest.len() > FRAGMENT {
+            return Err(WireError::Malformed("a part of no bytes, or past 16384"));
         }
-        CLOSE => Frame::Close,
+        return Ok(Frame::Part(rest.to_vec()));
+    }
+    let mut reader = Reader { bytes, at: 1 };
+    let frame = match tag {
+        CLOSE => Frame::Close {
+            opened: reader.number()?,
+        },
         FATAL => Frame::Fatal,
         MESSAGE | OPENING => {
-            let id = id()?;
-            let opens = if kind == OPENING {
+            let opens = if tag == OPENING {
                 Some(reader.string()?)
             } else {
                 None
             };
             let label = reader.string()?;
             let count = reader.number()?;
-            // Each value takes at least a byte, so a count past the bytes left is malformed.
+            // Each length takes at least a byte, so a count past the bytes left is malformed.
             if count > (bytes.len() - reader.at) as u64 {
-                return Err(WireError::Malformed("more values than bytes"));
+                return Err(WireError::Malformed("more lengths than bytes"));
             }
-            let values = (0..count)
-                .map(|_| reader.bytes())
+            let lengths = (0..count)
+                .map(|_| reader.number())
                 .collect::<Result<_, _>>()?;
             Frame::Message {
-                id,
                 opens,
                 label,
-                values,
+                lengths,
             }
         }
-        CANCEL => {
-            let id = id()?;
-            Frame::Cancel {
-                id,
-                reason: reader.bytes()?,
-            }
-        }
-        VIOLATION => Frame::Violation { id: id()? },
-        CREDIT => {
-            let id = id()?;
-            Frame::Credit {
-                id,
-                limit: reader.number()?,
-            }
-        }
+        CANCEL => Frame::Cancel {
+            reason: reader.bytes()?,
+        },
+        CREDIT => Frame::Credit {
+            limit: reader.number()?,
+        },
         _ => return Err(WireError::Malformed("an unknown tag")),
     };
     if reader.at != bytes.len() {

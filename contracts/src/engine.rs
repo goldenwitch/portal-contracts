@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The conversation engine: one member's side of a session, held to a checked contract, with no
-//! I/O. Frames the peer sent go in through [`Engine::receive`]; this side's moves go in through
-//! [`Engine::open`], [`Engine::send`], and [`Engine::cancel`]; the frames to send come out of
-//! [`Engine::transmit`], and what each conversation did comes out of its journal.
+//! I/O. Each conversation travels on a stream of its own, and the session's own frames on this
+//! side's control stream. Frames the peer sent go in through [`Engine::receive`], with what
+//! became of the peer's half of a stream through [`Engine::peer_ended`] and
+//! [`Engine::peer_reset`]; this side's moves go in through [`Engine::open`], [`Engine::send`],
+//! and [`Engine::cancel`]; what to do on the streams comes out of [`Engine::transmit`], and what
+//! each conversation did comes out of its journal.
+//!
+//! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
+//! whether to give it the stream's next frame. A conversation counts against its kind's limit
+//! on the side that opened it until its stream is done, which [`Engine::done`] reports, and on
+//! the other side until it has ended there and its journal has been taken. An opening that
+//! arrives while the other side counts its kind at the limit waits, unread past its first frame,
+//! until one of them has been taken.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use contracts_check::{Contract, Machine};
+use contracts_check::{Contract, Machine, Session};
+
+/// The most bytes of a message's values one part carries.
+pub const FRAGMENT: usize = 16384;
+
+/// The most bytes a part takes on the wire beyond its values: its length and its tag.
+const PART_COST: u64 = 4;
 
 /// Which member did something, from this side's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -18,85 +34,82 @@ pub enum Who {
     Peer,
 }
 
-/// A conversation, from this side's view: who opened it, and the number its opener gave it.
-/// Each side numbers the conversations it opens, upward, so the two never collide.
+/// A conversation, from this side's view: who opened it, and its number among the conversations
+/// its opener opened. This side numbers the conversations it opens, upward from 0; the caller
+/// numbers the peer's, upward from 0 in the order the peer opened their streams, and gives the
+/// number with each of a stream's frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConversationId {
     /// Who opened it.
     pub opener: Who,
-    /// The number its opener gave it.
+    /// Its number among the conversations its opener opened.
     pub number: u64,
 }
 
-/// A conversation as a frame names it: whether the frame's sender opened it, and its number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WireId {
-    /// Whether the side sending the frame opened the conversation.
-    pub opened_by_sender: bool,
-    /// The number its opener gave it.
-    pub number: u64,
+/// A stream of the session, as the engine names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stream {
+    /// A side's control stream, which carries the session's own frames: this side's, going out,
+    /// and the peer's, coming in.
+    Control,
+    /// The stream a conversation travels on.
+    Conversation(ConversationId),
 }
 
-impl ConversationId {
-    fn to_wire(self) -> WireId {
-        WireId {
-            opened_by_sender: self.opener == Who::Me,
-            number: self.number,
-        }
-    }
-
-    fn from_wire(id: WireId) -> Self {
-        let opener = if id.opened_by_sender {
-            Who::Peer
-        } else {
-            Who::Me
-        };
-        Self {
-            opener,
-            number: id.number,
-        }
-    }
-}
-
-/// What one side sends the other.
+/// What one side sends the other on a stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
-    /// A message of a conversation. The message that opens a conversation names its kind.
+    /// The start of a message of the stream's conversation. Its values follow, concatenated, in
+    /// [`Frame::Part`]s; a message whose values are all empty has none. The first frame on a
+    /// conversation's stream is the message that opens it, which names its kind.
     Message {
-        /// The conversation.
-        id: WireId,
-        /// The kind of conversation this message opens, on its first message.
+        /// The kind of conversation this message opens, on the conversation's first message.
         opens: Option<String>,
         /// The message's label.
         label: String,
-        /// The message's values, one for each of its fields.
-        values: Vec<Vec<u8>>,
+        /// The length of each of the message's values, one for each of its fields.
+        lengths: Vec<u64>,
     },
-    /// The sender cancelled the conversation.
+    /// Part of the values of the message in progress: at most [`FRAGMENT`] bytes, and at least
+    /// one.
+    Part(Vec<u8>),
+    /// The sender cancelled the conversation. It can follow part of a message, which the
+    /// receiver then discards.
     Cancel {
-        /// The conversation.
-        id: WireId,
         /// Why.
         reason: Vec<u8>,
-    },
-    /// The sender ended the conversation as a violation of the contract.
-    Violation {
-        /// The conversation.
-        id: WireId,
     },
     /// The sender grants credit for the receiver's messages in a conversation it paces: the
     /// receiver may send messages up to this total, counted from the conversation's first.
     Credit {
-        /// The conversation.
-        id: WireId,
         /// The total number of messages the receiver may send in it.
         limit: u64,
     },
-    /// The sender has closed: it opens no more conversations, and lets those open end.
-    Close,
-    /// The sender found a violation no single conversation answers for, and has ended the
-    /// session.
+    /// On a control stream: the sender has closed. It opens no more conversations, and lets
+    /// those open end. Streams are not ordered with one another, so it says how many
+    /// conversations the sender opened, some of which may arrive after it.
+    Close {
+        /// How many conversations the sender opened.
+        opened: u64,
+    },
+    /// On a control stream: the sender found a violation no single conversation answers for,
+    /// and has ended the session.
     Fatal,
+}
+
+/// What this side does on the session's streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// Write a frame on a stream. The first frame for a conversation this side opened is the
+    /// one that opens its stream.
+    Frame(Stream, Frame),
+    /// End this side's half of a conversation's stream, and let the stream go: whatever of the
+    /// peer's half still arrives is discarded.
+    Finish(ConversationId),
+    /// Reset a conversation's stream with the code the specification gives violations.
+    Reset(ConversationId),
+    /// Close the session.
+    CloseSession,
 }
 
 /// A message a conversation carried.
@@ -233,31 +246,27 @@ impl std::error::Error for UnknownSide {}
 /// What the peer did that no single conversation can answer for, which ends the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionViolation {
-    /// A frame named a conversation that was never opened.
-    UnopenedConversation(WireId),
-    /// A message opened a conversation with a number other than the next the peer may give.
-    BadNumber(WireId),
+    /// A stream of the peer's began with a frame other than a message that opens a conversation.
+    NotOpened(ConversationId),
     /// A message opened a conversation of a kind the contract does not have.
     UnknownKind(String),
     /// A message opened a conversation of a kind whose first message is not the peer's to send.
     NotOpener(String),
-    /// A message opened a conversation after the peer had closed.
-    OpenedAfterClose(WireId),
-    /// A message opened a conversation of this kind when as many were open as the contract
-    /// allows.
-    PastLimit(String),
+    /// A message opened a conversation past the number the peer's close said it opened.
+    OpenedAfterClose(ConversationId),
+    /// The peer's control stream carried a frame of a conversation's.
+    ConversationFrameOnControl,
+    /// The peer's control stream carried bytes that do not read as frames.
+    UnreadableControl,
 }
 
 impl fmt::Display for SessionViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnopenedConversation(id) => {
-                write!(f, "a frame named an unopened conversation, {id:?}")
-            }
-            Self::BadNumber(id) => {
+            Self::NotOpened(id) => {
                 write!(
                     f,
-                    "a conversation was opened with a number other than the next, {id:?}"
+                    "the peer's stream for {id:?} did not open a conversation"
                 )
             }
             Self::UnknownKind(kind) => {
@@ -272,9 +281,10 @@ impl fmt::Display for SessionViolation {
             Self::OpenedAfterClose(id) => {
                 write!(f, "a conversation was opened after the peer closed, {id:?}")
             }
-            Self::PastLimit(kind) => {
-                write!(f, "a conversation of `{kind}` was opened past its limit")
+            Self::ConversationFrameOnControl => {
+                f.write_str("the peer's control stream carried a conversation's frame")
             }
+            Self::UnreadableControl => f.write_str("the peer's control stream was unreadable"),
         }
     }
 }
@@ -291,6 +301,15 @@ pub enum Granting {
     Application,
 }
 
+/// A message of the peer's whose values are still arriving.
+struct Partial {
+    to: usize,
+    label: String,
+    lengths: Vec<u64>,
+    bytes: Vec<u8>,
+    total: u64,
+}
+
 struct Conversation {
     kind: usize,
     state: usize,
@@ -300,6 +319,18 @@ struct Conversation {
     paced: Option<Paced>,
     /// Credit this side grants for the peer's messages, where it paces them.
     pacing: Option<Pacing>,
+    /// This side's frames of messages and cancellation not yet written.
+    outgoing: VecDeque<Frame>,
+    /// Whether a frame has been written on the conversation's stream: its stream exists.
+    written: bool,
+    /// The peer's message in progress.
+    partial: Option<Partial>,
+    /// This side found a violation, so its stream ends with a reset.
+    reset: bool,
+    /// This side has ended its half of the stream, or reset it.
+    released: bool,
+    /// The stream is done for this side, as the caller reported.
+    done: bool,
 }
 
 /// This side's messages, paced by the peer.
@@ -319,6 +350,14 @@ struct Pacing {
     announced: u64,
 }
 
+/// An opening of the peer's that waits while this side counts its kind at the limit, and the
+/// frames of its stream given to the engine since.
+struct Parked {
+    id: ConversationId,
+    kind: usize,
+    frames: Vec<Frame>,
+}
+
 /// One member's side of a session.
 pub struct Engine {
     contract: Contract,
@@ -326,16 +365,34 @@ pub struct Engine {
     conversations: BTreeMap<ConversationId, Conversation>,
     /// The next number this side gives a conversation it opens.
     next_mine: u64,
-    /// The next number the peer may give a conversation it opens; numbers below it the peer has
-    /// used.
-    next_peers: u64,
-    outgoing: VecDeque<Frame>,
+    /// Every conversation of the peer's numbered below this has arrived.
+    peer_below: u64,
+    /// The numbers of the peer's conversations that arrived, at and above `peer_below`.
+    peer_seen: BTreeSet<u64>,
+    /// Openings of the peer's that wait for their kind's count to fall, in the order they came.
+    parked: VecDeque<Parked>,
+    /// Frames for this side's control stream not yet written.
+    control: VecDeque<Frame>,
+    /// What this side does once the session has ended as a violation: all of it is done before
+    /// anything else.
+    last: VecDeque<Out>,
     /// Conversations whose credit has grown past what the peer has been told.
     credit_due: BTreeSet<ConversationId>,
     /// The kinds of conversation whose credit the application grants.
     granted_by_application: BTreeSet<usize>,
+    /// The conversation whose frame was written last, so that the next write goes to the one
+    /// after it.
+    cursor: Option<ConversationId>,
+    /// The session's window, and the room each kind keeps free in it for the kinds above it.
+    window: u64,
+    reserves: Vec<u64>,
+    /// The bytes this side holds unacknowledged across the session's streams, as last reported,
+    /// with the parts written since.
+    unacked: u64,
     closed: bool,
-    peer_closed: bool,
+    /// How many conversations the peer opened, once its close said.
+    peer_closed: Option<u64>,
+    session_closed: bool,
     over: bool,
 }
 
@@ -345,7 +402,7 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses a side the contract does not name, unless the contract names only one.
+    /// Refuses a side the contract does not name, unless the contract names one side.
     pub fn new(contract: Contract, me: &str) -> Result<Self, UnknownSide> {
         if contract.sides().len() > 1 && !contract.sides().iter().any(|side| side == me) {
             return Err(UnknownSide(me.to_owned()));
@@ -355,14 +412,42 @@ impl Engine {
             me: me.to_owned(),
             conversations: BTreeMap::new(),
             next_mine: 0,
-            next_peers: 0,
-            outgoing: VecDeque::new(),
+            peer_below: 0,
+            peer_seen: BTreeSet::new(),
+            parked: VecDeque::new(),
+            control: VecDeque::new(),
+            last: VecDeque::new(),
             credit_due: BTreeSet::new(),
             granted_by_application: BTreeSet::new(),
+            cursor: None,
+            window: u64::MAX,
+            reserves: Vec::new(),
+            unacked: 0,
             closed: false,
-            peer_closed: false,
+            peer_closed: None,
+            session_closed: false,
             over: false,
         })
+    }
+
+    /// Gives the engine its community's `[session]` settings, so that it keeps the room the
+    /// contract's precedence asks for: it writes a part of a message of a kind below others only
+    /// while what this side holds unacknowledged, with the part, leaves that room in the
+    /// session's window. Until it is given them, it keeps no room.
+    pub fn set_session(&mut self, session: &Session) {
+        self.window = session.session_window_bytes;
+        self.reserves = self
+            .contract
+            .kinds()
+            .iter()
+            .map(|kind| self.contract.reserve(kind.name(), session))
+            .collect();
+    }
+
+    /// Says how many bytes this side holds unacknowledged across the session's streams, as
+    /// Portal counts them. The engine adds the parts it writes until it is told again.
+    pub fn set_unacked(&mut self, bytes: u64) {
+        self.unacked = bytes;
     }
 
     /// The contract this engine holds the session to.
@@ -375,11 +460,20 @@ impl Engine {
         if side == self.me { Who::Me } else { Who::Peer }
     }
 
-    /// Whether this side or the peer has given a conversation this id.
+    /// Whether this side has given a conversation this id, or a conversation of the peer's with
+    /// it has arrived.
     fn given(&self, id: ConversationId) -> bool {
         match id.opener {
             Who::Me => id.number < self.next_mine,
-            Who::Peer => id.number < self.next_peers,
+            Who::Peer => id.number < self.peer_below || self.peer_seen.contains(&id.number),
+        }
+    }
+
+    /// A conversation of the peer's arrived.
+    fn seen(&mut self, number: u64) {
+        self.peer_seen.insert(number);
+        while self.peer_seen.remove(&self.peer_below) {
+            self.peer_below += 1;
         }
     }
 
@@ -430,20 +524,32 @@ impl Engine {
             ended: false,
             paced,
             pacing,
+            outgoing: VecDeque::new(),
+            written: false,
+            partial: None,
+            reset: false,
+            released: false,
+            done: false,
         }
     }
 
-    /// Whether as many conversations of a kind are open as its limit allows. Each side counts
-    /// a conversation open until it has ended there; because the stream is ordered, the side
-    /// that opens never counts fewer than its peer when it opens another.
+    /// Whether this side counts as many conversations of a kind as its limit allows. The side
+    /// that opened a conversation counts it until its stream is done; the other side counts it
+    /// until it has ended there and its journal has been taken.
     fn at_limit(&self, kind: usize) -> bool {
         self.contract.kinds()[kind].limit().is_some_and(|most| {
-            let open = self
+            let counted = self
                 .conversations
-                .values()
-                .filter(|c| c.kind == kind && !c.ended)
+                .iter()
+                .filter(|(id, c)| {
+                    c.kind == kind
+                        && match id.opener {
+                            Who::Me => !c.done,
+                            Who::Peer => !c.released,
+                        }
+                })
                 .count();
-            open >= most as usize
+            counted >= most as usize
         })
     }
 
@@ -486,7 +592,7 @@ impl Engine {
         let conversation = self.conversations.get_mut(&id).expect("live");
         let pacing = conversation.pacing.as_mut().ok_or(Refusal::NotPaced(id))?;
         let most = pacing.consumed + pacing.window;
-        let granted = count.min(most - pacing.granted);
+        let granted = count.min(most.saturating_sub(pacing.granted));
         pacing.granted += granted;
         if pacing.granted > pacing.announced {
             self.credit_due.insert(id);
@@ -499,8 +605,8 @@ impl Engine {
     /// # Errors
     ///
     /// Refuses when the session is over, this side has closed, the contract has no such kind,
-    /// this side does not send first in it, or the message is not one its first state allows;
-    /// in the last case no conversation is opened.
+    /// this side does not send first in it, as many of the kind are open as its limit allows, or
+    /// the message is not one its first state allows; in each case no conversation is opened.
     pub fn open(
         &mut self,
         kind: &str,
@@ -523,7 +629,8 @@ impl Engine {
         if self.at_limit(index) {
             return Err(Refusal::AtLimit(kind.to_owned()));
         }
-        let Some(to) = self.allowed(machine, 0, label, &values) else {
+        let lengths = lengths(&values);
+        let Some(to) = self.allowed(machine, 0, label, &lengths) else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
                 label: label.to_owned(),
@@ -534,48 +641,46 @@ impl Engine {
             number: self.next_mine,
         };
         self.next_mine += 1;
-        let state = self.contract.kinds()[index].states()[to].name().to_owned();
         let mut conversation = self.fresh(index);
-        conversation.state = to;
-        // A window is at least one message, so the first is always within the credit.
+        // A window is at least one message, so the first is within the credit.
         if let Some(paced) = &mut conversation.paced {
             paced.sent = 1;
         }
-        conversation.journal.push_back(Entry {
-            to: Position::State(state),
-            message: Some(Sent {
+        push_message(
+            &mut conversation.outgoing,
+            Some(kind.to_owned()),
+            label,
+            &values,
+        );
+        self.conversations.insert(id, conversation);
+        self.advance(
+            id,
+            to,
+            Sent {
                 by: Who::Me,
                 label: label.to_owned(),
-                values: values.clone(),
-            }),
-        });
-        conversation.ended = self.contract.kinds()[index].states()[to].is_end();
-        self.conversations.insert(id, conversation);
-        self.outgoing.push_back(Frame::Message {
-            id: id.to_wire(),
-            opens: Some(kind.to_owned()),
-            label: label.to_owned(),
-            values,
-        });
+                values,
+            },
+        );
         Ok(id)
     }
 
-    /// The state a message leads to from `from`, if `from` allows it and its values match the
-    /// message's fields, in number and within their sizes.
+    /// The state a message leads to from `from`, if `from` allows it and its values' lengths
+    /// match the message's fields, in number and within their sizes.
     fn allowed(
         &self,
         machine: &Machine,
         from: usize,
         label: &str,
-        values: &[Vec<u8>],
+        lengths: &[u64],
     ) -> Option<usize> {
         let to = machine.step(from, label)?;
         let fields = &self.contract.message(label)?.fields;
-        let fit = fields.len() == values.len()
+        let fit = fields.len() == lengths.len()
             && fields
                 .iter()
-                .zip(values)
-                .all(|(field, value)| field.size.is_none_or(|most| value.len() <= most as usize));
+                .zip(lengths)
+                .all(|(field, &length)| field.size.is_none_or(|most| length <= u64::from(most)));
         fit.then_some(to)
     }
 
@@ -602,12 +707,12 @@ impl Engine {
         let state = &machine.states()[conversation.state];
         let mine = state.sender().map(|side| self.who(side)) == Some(Who::Me);
         let to = if mine {
-            self.allowed(machine, conversation.state, label, &values)
+            self.allowed(machine, conversation.state, label, &lengths(&values))
         } else {
             None
         };
         let Some(to) = to else {
-            self.violate(id, Who::Me);
+            self.violate(id);
             return Err(Refusal::Violated(id));
         };
         let conversation = self.conversations.get_mut(&id).expect("live");
@@ -617,25 +722,24 @@ impl Engine {
             }
             paced.sent += 1;
         }
+        push_message(&mut conversation.outgoing, None, label, &values);
         self.advance(
             id,
             to,
             Sent {
                 by: Who::Me,
                 label: label.to_owned(),
-                values: values.clone(),
+                values,
             },
         );
-        self.outgoing.push_back(Frame::Message {
-            id: id.to_wire(),
-            opens: None,
-            label: label.to_owned(),
-            values,
-        });
         Ok(())
     }
 
-    /// Cancels an open conversation, and tells the peer why.
+    /// Cancels an open conversation, and tells the peer why. A message of this side's whose
+    /// frames have not all been written when it cancels is cut after its last part written,
+    /// which the peer then discards; a message none of whose frames was written is not sent,
+    /// unless it opens the conversation, whose first frame is sent so that the stream names the
+    /// conversation's kind.
     ///
     /// # Errors
     ///
@@ -661,10 +765,14 @@ impl Engine {
                 reason: reason.clone(),
             },
         );
-        self.outgoing.push_back(Frame::Cancel {
-            id: id.to_wire(),
-            reason,
-        });
+        let conversation = self.conversations.get_mut(&id).expect("live");
+        let opening = match conversation.outgoing.front() {
+            Some(Frame::Message { opens: Some(_), .. }) => conversation.outgoing.pop_front(),
+            _ => None,
+        };
+        conversation.outgoing.clear();
+        conversation.outgoing.extend(opening);
+        conversation.outgoing.push_back(Frame::Cancel { reason });
         Ok(())
     }
 
@@ -675,15 +783,27 @@ impl Engine {
             return;
         }
         self.closed = true;
-        self.outgoing.push_back(Frame::Close);
+        self.control.push_back(Frame::Close {
+            opened: self.next_mine,
+        });
     }
 
-    /// Whether the session has finished: both sides have closed and no conversation is open, or
-    /// the session has ended.
+    /// Whether the session has finished: both sides have closed, every conversation the peer
+    /// opened has arrived, and the engine holds no conversation; or the session has ended.
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        self.over
-            || (self.closed && self.peer_closed && self.conversations.values().all(|c| c.ended))
+        self.over || self.quiet()
+    }
+
+    /// Both sides have closed, every conversation the peer opened has arrived, and the engine
+    /// holds no conversation.
+    fn quiet(&self) -> bool {
+        self.closed
+            && self
+                .peer_closed
+                .is_some_and(|opened| self.peer_below >= opened)
+            && self.conversations.is_empty()
+            && self.parked.is_empty()
     }
 
     fn open_ids(&self) -> Vec<ConversationId> {
@@ -694,17 +814,29 @@ impl Engine {
             .collect()
     }
 
-    /// Ends the session: each conversation still open ends as lost.
+    /// Ends the session: each conversation still open ends as lost. The caller gives the engine
+    /// the frames that had reached this side before it calls this, so that each conversation
+    /// takes the whole messages that reached it; a message whose values had not all arrived is
+    /// discarded.
     pub fn lose(&mut self) {
+        if self.over {
+            return;
+        }
         for id in self.open_ids() {
             self.end(id, Position::Lost);
         }
+        for conversation in self.conversations.values_mut() {
+            conversation.outgoing.clear();
+        }
+        self.parked.clear();
+        self.control.clear();
         self.over = true;
     }
 
-    /// Takes a frame the peer sent.
+    /// Takes a frame the peer sent on a stream: its control stream, or a conversation's. A
+    /// frame on a stream of the peer's that the engine has not seen opens a conversation.
     ///
-    /// A message a conversation's position does not allow ends that conversation as a violation
+    /// A frame a conversation's position does not allow ends that conversation as a violation
     /// this side found, and the peer is told. A frame for a conversation that has ended on this
     /// side is dropped: it may have crossed this side's end on its way.
     ///
@@ -714,18 +846,121 @@ impl Engine {
     /// # Errors
     ///
     /// When the frame is one no conversation can answer for, the session ends: each open
-    /// conversation ends as a violation this side found, the peer is sent [`Frame::Fatal`], and
-    /// the problem is returned.
-    pub fn receive(&mut self, frame: Frame) -> Result<(), SessionViolation> {
+    /// conversation ends as a violation this side found, the peer is told, and the problem is
+    /// returned.
+    pub fn receive(&mut self, stream: Stream, frame: Frame) -> Result<(), SessionViolation> {
         if self.over {
             return Ok(());
         }
-        let result = self.take(frame);
+        let result = match stream {
+            Stream::Control => self.take_control(frame),
+            Stream::Conversation(id) => self.take(id, frame),
+        };
         if result.is_err() {
             self.fatal(Who::Me);
-            self.outgoing.push_back(Frame::Fatal);
         }
         result
+    }
+
+    /// The bytes of a stream did not read as frames. On a conversation's stream, the
+    /// conversation ends as a violation this side found.
+    ///
+    /// # Errors
+    ///
+    /// On the control stream, or on a stream of the peer's that has not opened a conversation,
+    /// the session ends as [`Engine::receive`] says for a violation of the session.
+    pub fn unreadable(&mut self, stream: Stream) -> Result<(), SessionViolation> {
+        if self.over {
+            return Ok(());
+        }
+        let problem = match stream {
+            Stream::Control => SessionViolation::UnreadableControl,
+            Stream::Conversation(id) if self.conversations.contains_key(&id) => {
+                if self.is_open(id) {
+                    self.violate(id);
+                }
+                return Ok(());
+            }
+            Stream::Conversation(id) => match self.parked.iter().position(|p| p.id == id) {
+                Some(at) => {
+                    // The opening is no longer the peer's to take: answer its stream with a
+                    // reset, as for a conversation's violation.
+                    self.parked.remove(at);
+                    self.last.push_back(Out::Reset(id));
+                    return Ok(());
+                }
+                None => SessionViolation::NotOpened(id),
+            },
+        };
+        self.fatal(Who::Me);
+        Err(problem)
+    }
+
+    /// The peer ended its half of a conversation's stream. A conversation that is open here
+    /// then cannot go on, so it ends as a violation this side found.
+    pub fn peer_ended(&mut self, id: ConversationId) {
+        if self.over {
+            return;
+        }
+        if self.is_open(id) {
+            self.violate(id);
+        }
+    }
+
+    /// The peer reset a conversation's stream. A conversation that is open here ends as a
+    /// violation the peer found.
+    pub fn peer_reset(&mut self, id: ConversationId) {
+        if self.over {
+            return;
+        }
+        if let Some(at) = self.parked.iter().position(|p| p.id == id) {
+            self.parked.remove(at);
+            return;
+        }
+        if self.is_open(id) {
+            self.end(
+                id,
+                Position::Violation {
+                    found_by: Who::Peer,
+                },
+            );
+        }
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.outgoing.clear();
+            conversation.partial = None;
+        }
+    }
+
+    /// The stream of a conversation this side opened is done, as Portal reports. The
+    /// conversation stops counting against its kind's limit.
+    pub fn done(&mut self, id: ConversationId) {
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.done = true;
+            if conversation.released {
+                self.conversations.remove(&id);
+            }
+        }
+    }
+
+    /// Whether to give the engine the next frame of a conversation's stream: the stream's
+    /// conversation has not ended here, and its journal holds no entry for a message of the
+    /// peer's, or a message of the peer's is in progress; or it has ended, and what still
+    /// arrives is discarded. An opening that waits for its kind's count to fall reads nothing
+    /// more until it is taken.
+    #[must_use]
+    pub fn wants(&self, id: ConversationId) -> bool {
+        match self.conversations.get(&id) {
+            Some(c) if c.released => false,
+            Some(c) => {
+                c.ended
+                    || c.partial.is_some()
+                    || !c
+                        .journal
+                        .iter()
+                        .any(|entry| entry.message.as_ref().is_some_and(|m| m.by == Who::Peer))
+            }
+            None => false,
+        }
     }
 
     /// Ends the session as a violation found by `found_by`.
@@ -733,73 +968,85 @@ impl Engine {
         for id in self.open_ids() {
             self.end(id, Position::Violation { found_by });
         }
+        if found_by == Who::Me {
+            self.last
+                .push_back(Out::Frame(Stream::Control, Frame::Fatal));
+            let streams: Vec<ConversationId> = self
+                .conversations
+                .iter()
+                .filter(|(id, c)| !c.released && (id.opener == Who::Peer || c.written))
+                .map(|(id, _)| *id)
+                .chain(self.parked.iter().map(|p| p.id))
+                .collect();
+            self.last.extend(streams.into_iter().map(Out::Reset));
+        }
+        if !self.session_closed {
+            self.session_closed = true;
+            self.last.push_back(Out::CloseSession);
+        }
+        for conversation in self.conversations.values_mut() {
+            conversation.outgoing.clear();
+            conversation.partial = None;
+        }
+        self.parked.clear();
+        self.control.clear();
         self.over = true;
     }
 
-    fn take(&mut self, frame: Frame) -> Result<(), SessionViolation> {
-        let wire = match frame {
-            Frame::Message { id, .. }
-            | Frame::Cancel { id, .. }
-            | Frame::Violation { id }
-            | Frame::Credit { id, .. } => id,
-            Frame::Close => {
-                self.peer_closed = true;
-                return Ok(());
+    fn take_control(&mut self, frame: Frame) -> Result<(), SessionViolation> {
+        match frame {
+            Frame::Close { opened } => {
+                if self.peer_closed.is_none() {
+                    if self
+                        .peer_below
+                        .max(self.peer_seen.last().map_or(0, |n| n + 1))
+                        > opened
+                    {
+                        return Err(SessionViolation::OpenedAfterClose(ConversationId {
+                            opener: Who::Peer,
+                            number: opened,
+                        }));
+                    }
+                    self.peer_closed = Some(opened);
+                }
+                Ok(())
             }
             Frame::Fatal => {
                 self.fatal(Who::Peer);
-                return Ok(());
+                Ok(())
             }
-        };
-        let id = ConversationId::from_wire(wire);
+            _ => Err(SessionViolation::ConversationFrameOnControl),
+        }
+    }
 
-        if let Frame::Message {
-            opens: Some(kind),
-            label,
-            values,
-            ..
-        } = &frame
-        {
-            if self.peer_closed {
-                return Err(SessionViolation::OpenedAfterClose(wire));
-            }
-            if id.opener != Who::Peer || id.number != self.next_peers {
-                return Err(SessionViolation::BadNumber(wire));
-            }
-            let index = self
-                .kind_index(kind)
-                .ok_or_else(|| SessionViolation::UnknownKind(kind.clone()))?;
-            let machine = &self.contract.kinds()[index];
-            if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Peer) {
-                return Err(SessionViolation::NotOpener(kind.clone()));
-            }
-            if self.at_limit(index) {
-                return Err(SessionViolation::PastLimit(kind.clone()));
-            }
-            self.next_peers = id.number + 1;
-            let conversation = self.fresh(index);
-            self.conversations.insert(id, conversation);
-            self.take_message(id, label, values);
+    fn take(&mut self, id: ConversationId, frame: Frame) -> Result<(), SessionViolation> {
+        if let Some(parked) = self.parked.iter_mut().find(|p| p.id == id) {
+            parked.frames.push(frame);
             return Ok(());
         }
-
-        if !self.given(id) {
-            return Err(SessionViolation::UnopenedConversation(wire));
-        }
         let Some(conversation) = self.conversations.get(&id) else {
+            if id.opener == Who::Peer && !self.given(id) {
+                return self.arrive(id, frame);
+            }
+            // A frame for a conversation the engine has let go of.
             return Ok(());
         };
         if conversation.ended {
             return Ok(());
         }
         match frame {
-            Frame::Message { label, values, .. } => self.take_message(id, &label, &values),
-            Frame::Cancel { reason, .. } => {
-                let conversation = &self.conversations[&id];
+            Frame::Message {
+                opens: None,
+                label,
+                lengths,
+            } if conversation.partial.is_none() => self.begin(id, label, lengths),
+            Frame::Part(bytes) => self.take_part(id, &bytes),
+            Frame::Cancel { reason } => {
                 let most = self
                     .peer_side()
                     .and_then(|side| self.machine(conversation).cancel(side));
                 if most.is_some_and(|most| reason.len() <= most as usize) {
+                    self.conversations.get_mut(&id).expect("open").partial = None;
                     self.end(
                         id,
                         Position::Cancelled {
@@ -808,51 +1055,147 @@ impl Engine {
                         },
                     );
                 } else {
-                    self.violate(id, Who::Me);
+                    self.violate(id);
                 }
             }
-            Frame::Violation { .. } => self.end(
-                id,
-                Position::Violation {
-                    found_by: Who::Peer,
-                },
-            ),
-            Frame::Credit { limit, .. } => self.take_credit(id, limit),
-            Frame::Close | Frame::Fatal => unreachable!("taken above"),
+            Frame::Credit { limit } => self.take_credit(id, limit),
+            Frame::Message { .. } | Frame::Close { .. } | Frame::Fatal => self.violate(id),
         }
         Ok(())
     }
 
-    fn take_message(&mut self, id: ConversationId, label: &str, values: &[Vec<u8>]) {
+    /// The first frame of a stream of the peer's.
+    fn arrive(&mut self, id: ConversationId, frame: Frame) -> Result<(), SessionViolation> {
+        let Frame::Message {
+            opens: Some(kind),
+            label,
+            lengths,
+        } = frame
+        else {
+            return Err(SessionViolation::NotOpened(id));
+        };
+        if self.peer_closed.is_some_and(|opened| id.number >= opened) {
+            return Err(SessionViolation::OpenedAfterClose(id));
+        }
+        let index = self
+            .kind_index(&kind)
+            .ok_or_else(|| SessionViolation::UnknownKind(kind.clone()))?;
+        let machine = &self.contract.kinds()[index];
+        if machine.states()[0].sender().map(|side| self.who(side)) != Some(Who::Peer) {
+            return Err(SessionViolation::NotOpener(kind));
+        }
+        self.seen(id.number);
+        let opening = Frame::Message {
+            opens: None,
+            label,
+            lengths,
+        };
+        if self.at_limit(index) {
+            self.parked.push_back(Parked {
+                id,
+                kind: index,
+                frames: vec![opening],
+            });
+            return Ok(());
+        }
+        self.admit(id, index, vec![opening]);
+        Ok(())
+    }
+
+    /// Starts a conversation of the peer's and gives it the frames that came for it.
+    fn admit(&mut self, id: ConversationId, kind: usize, frames: Vec<Frame>) {
+        let mut conversation = self.fresh(kind);
+        conversation.written = true;
+        self.conversations.insert(id, conversation);
+        for frame in frames {
+            // The opening has been checked; what follows it answers for its own conversation.
+            let _ = self.take(id, frame);
+        }
+    }
+
+    /// Takes openings that waited, as their kinds' counts allow.
+    fn admit_parked(&mut self) {
+        while let Some(at) = self.parked.iter().position(|p| !self.at_limit(p.kind)) {
+            let parked = self.parked.remove(at).expect("found");
+            self.admit(parked.id, parked.kind, parked.frames);
+        }
+    }
+
+    /// A message of the peer's begins.
+    fn begin(&mut self, id: ConversationId, label: String, lengths: Vec<u64>) {
         let conversation = &self.conversations[&id];
         let machine = self.machine(conversation);
         let state = &machine.states()[conversation.state];
         let theirs = state.sender().map(|side| self.who(side)) == Some(Who::Peer);
         let to = if theirs {
-            self.allowed(machine, conversation.state, label, values)
+            self.allowed(machine, conversation.state, &label, &lengths)
         } else {
             None
         };
+        let total = lengths.iter().try_fold(0u64, |sum, &n| sum.checked_add(n));
+        let (Some(to), Some(total)) = (to, total) else {
+            self.violate(id);
+            return;
+        };
         let conversation = self.conversations.get_mut(&id).expect("open");
-        if let (Some(_), Some(pacing)) = (to, &mut conversation.pacing) {
+        if let Some(pacing) = &mut conversation.pacing {
             if pacing.received == pacing.granted {
-                self.violate(id, Who::Me);
+                self.violate(id);
                 return;
             }
             pacing.received += 1;
         }
-        match to {
-            Some(to) => self.advance(
-                id,
-                to,
-                Sent {
-                    by: Who::Peer,
-                    label: label.to_owned(),
-                    values: values.to_vec(),
-                },
-            ),
-            None => self.violate(id, Who::Me),
+        conversation.partial = Some(Partial {
+            to,
+            label,
+            lengths,
+            bytes: Vec::new(),
+            total,
+        });
+        if total == 0 {
+            self.complete(id);
         }
+    }
+
+    fn take_part(&mut self, id: ConversationId, bytes: &[u8]) {
+        let conversation = self.conversations.get_mut(&id).expect("open");
+        let Some(partial) = &mut conversation.partial else {
+            self.violate(id);
+            return;
+        };
+        if bytes.is_empty()
+            || bytes.len() > FRAGMENT
+            || partial.bytes.len() as u64 + bytes.len() as u64 > partial.total
+        {
+            self.violate(id);
+            return;
+        }
+        partial.bytes.extend_from_slice(bytes);
+        if partial.bytes.len() as u64 == partial.total {
+            self.complete(id);
+        }
+    }
+
+    /// The peer's message in progress has all its values.
+    fn complete(&mut self, id: ConversationId) {
+        let conversation = self.conversations.get_mut(&id).expect("open");
+        let partial = conversation.partial.take().expect("in progress");
+        let mut values = Vec::with_capacity(partial.lengths.len());
+        let mut at = 0usize;
+        for length in partial.lengths {
+            let end = at + length as usize;
+            values.push(partial.bytes[at..end].to_vec());
+            at = end;
+        }
+        self.advance(
+            id,
+            partial.to,
+            Sent {
+                by: Who::Peer,
+                label: partial.label,
+                values,
+            },
+        );
     }
 
     /// Credit the peer grants must grow, and stay within what it could have granted: its window
@@ -863,7 +1206,7 @@ impl Engine {
             Some(paced) if limit > paced.limit && limit <= paced.sent + paced.window => {
                 paced.limit = limit;
             }
-            _ => self.violate(id, Who::Me),
+            _ => self.violate(id),
         }
     }
 
@@ -888,17 +1231,32 @@ impl Engine {
         conversation.journal.push_back(Entry { to, message: None });
     }
 
-    fn violate(&mut self, id: ConversationId, found_by: Who) {
-        self.end(id, Position::Violation { found_by });
-        if found_by == Who::Me {
-            self.outgoing
-                .push_back(Frame::Violation { id: id.to_wire() });
-        }
+    /// Ends a conversation as a violation this side found. Its frames not yet written are
+    /// dropped, and its stream is reset once its journal has been taken.
+    fn violate(&mut self, id: ConversationId) {
+        self.end(id, Position::Violation { found_by: Who::Me });
+        let conversation = self.conversations.get_mut(&id).expect("conversation");
+        conversation.outgoing.clear();
+        conversation.partial = None;
+        conversation.reset = true;
     }
 
-    /// The next frame to send the peer. Grants of credit come first, one for each conversation
-    /// with the total granted so far; then the other frames, in order.
-    pub fn transmit(&mut self) -> Option<Frame> {
+    /// The next thing to do on the session's streams. After a violation of the session, what
+    /// ends it comes first; otherwise this side's control frames, then grants of credit, one for
+    /// each conversation with the total granted so far, then the end of each conversation's
+    /// stream whose conversation has ended and whose journal has been taken, then the
+    /// conversations' frames, a frame from each in turn, then the close of the session once both
+    /// sides have closed and the engine holds no conversation.
+    pub fn transmit(&mut self) -> Option<Out> {
+        if let Some(out) = self.last.pop_front() {
+            return Some(out);
+        }
+        if self.over {
+            return None;
+        }
+        if let Some(frame) = self.control.pop_front() {
+            return Some(Out::Frame(Stream::Control, frame));
+        }
         while let Some(id) = self.credit_due.pop_first() {
             let Some(pacing) = self
                 .conversations
@@ -910,19 +1268,100 @@ impl Engine {
             };
             if pacing.granted > pacing.announced {
                 pacing.announced = pacing.granted;
-                return Some(Frame::Credit {
-                    id: id.to_wire(),
-                    limit: pacing.granted,
-                });
+                return Some(Out::Frame(
+                    Stream::Conversation(id),
+                    Frame::Credit {
+                        limit: pacing.granted,
+                    },
+                ));
             }
         }
-        self.outgoing.pop_front()
+        if let Some(out) = self.release() {
+            return Some(out);
+        }
+        if let Some(out) = self.next_frame() {
+            return Some(out);
+        }
+        if !self.session_closed && self.quiet() {
+            self.session_closed = true;
+            return Some(Out::CloseSession);
+        }
+        None
+    }
+
+    /// Ends the stream of a conversation that has ended, whose journal has been taken and whose
+    /// frames have all been written.
+    fn release(&mut self) -> Option<Out> {
+        let id = self
+            .conversations
+            .iter()
+            .find(|(_, c)| !c.released && c.ended && c.journal.is_empty() && c.outgoing.is_empty())
+            .map(|(id, _)| *id)?;
+        let conversation = self.conversations.get_mut(&id).expect("found");
+        conversation.released = true;
+        let out = if conversation.reset {
+            Out::Reset(id)
+        } else {
+            Out::Finish(id)
+        };
+        let written = conversation.written;
+        let forget = match id.opener {
+            Who::Peer => true,
+            Who::Me => conversation.done || !written,
+        };
+        if forget {
+            self.conversations.remove(&id);
+            self.admit_parked();
+        }
+        if written {
+            Some(out)
+        } else {
+            // No frame of it was written, so the peer has no stream to end.
+            self.release()
+        }
+    }
+
+    /// Whether a conversation's next frame may be written now: it is not a part, or what this
+    /// side holds unacknowledged, with the part, leaves the room its kind keeps.
+    fn may_write(&self, conversation: &Conversation) -> bool {
+        match conversation.outgoing.front() {
+            Some(Frame::Part(part)) => {
+                let reserve = self.reserves.get(conversation.kind).copied().unwrap_or(0);
+                reserve == 0
+                    || self
+                        .unacked
+                        .saturating_add(PART_COST + part.len() as u64)
+                        .saturating_add(reserve)
+                        <= self.window
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The next frame of a conversation's, from the conversation after the one written last.
+    fn next_frame(&mut self) -> Option<Out> {
+        let after = self.cursor;
+        let id = self
+            .conversations
+            .iter()
+            .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
+            .chain(self.conversations.iter())
+            .find(|(_, c)| self.may_write(c))
+            .map(|(id, _)| *id)?;
+        self.cursor = Some(id);
+        let conversation = self.conversations.get_mut(&id).expect("found");
+        let frame = conversation.outgoing.pop_front().expect("not empty");
+        conversation.written = true;
+        if let Frame::Part(part) = &frame {
+            self.unacked = self.unacked.saturating_add(PART_COST + part.len() as u64);
+        }
+        Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
     /// The next entry in a conversation's journal, in order. Taking an entry for a peer's
     /// message in a conversation this side paces lets the peer be granted one more, which the
-    /// engine grants unless the application grants for the kind. Once a conversation has ended
-    /// and its last entry is taken, the engine holds nothing more for it.
+    /// engine grants unless the application grants for the kind.
     pub fn journal(&mut self, id: ConversationId) -> Option<Entry> {
         let by_application = self
             .granted_by_application
@@ -943,9 +1382,6 @@ impl Engine {
                 pacing.granted = pacing.consumed + pacing.window;
                 self.credit_due.insert(id);
             }
-        }
-        if conversation.ended && conversation.journal.is_empty() {
-            self.conversations.remove(&id);
         }
         entry
     }
@@ -977,7 +1413,8 @@ impl Engine {
     }
 
     /// The bytes of the peer's values, and of its reasons for cancelling, in the journals'
-    /// entries not yet taken: what the contract's *Capped* bound, where it has one, is about.
+    /// entries not yet taken, with those of its messages in progress: what the contract's
+    /// *Capped* bound, where it has one, counts of the engine's.
     #[must_use]
     pub fn held(&self) -> u64 {
         let bytes = |entry: &Entry| -> usize {
@@ -997,11 +1434,19 @@ impl Engine {
                 _ => 0,
             }
         };
-        self.conversations
+        let journals: u64 = self
+            .conversations
             .values()
             .flat_map(|c| &c.journal)
             .map(|entry| bytes(entry) as u64)
-            .sum()
+            .sum();
+        let partial: u64 = self
+            .conversations
+            .values()
+            .filter_map(|c| c.partial.as_ref())
+            .map(|p| p.bytes.len() as u64)
+            .sum();
+        journals + partial
     }
 
     /// Whether a conversation is open: opened, and not yet ended on this side.
@@ -1015,4 +1460,28 @@ impl Engine {
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
         self.conversations.get(&id).map(|c| self.machine(c).name())
     }
+}
+
+fn lengths(values: &[Vec<u8>]) -> Vec<u64> {
+    values.iter().map(|value| value.len() as u64).collect()
+}
+
+/// Puts a message's frames on a conversation's queue: its start, then its values in parts.
+fn push_message(
+    outgoing: &mut VecDeque<Frame>,
+    opens: Option<String>,
+    label: &str,
+    values: &[Vec<u8>],
+) {
+    outgoing.push_back(Frame::Message {
+        opens,
+        label: label.to_owned(),
+        lengths: lengths(values),
+    });
+    let bytes: Vec<u8> = values.concat();
+    outgoing.extend(
+        bytes
+            .chunks(FRAGMENT)
+            .map(|part| Frame::Part(part.to_vec())),
+    );
 }
