@@ -411,6 +411,15 @@ impl<S: Session> Contracted<S> {
     }
 }
 
+impl<S: Session> Drop for Contracted<S> {
+    /// Closes the session, as dropping a portal does: the adapter's tasks hold it, so it would
+    /// otherwise stay open. Conversations already open carry on until their streams are done or
+    /// the session ends.
+    fn drop(&mut self) {
+        self.session.close();
+    }
+}
+
 /// Carries out what the engine has to do on the streams, until the session ends.
 async fn drive<S: Session>(
     shared: Arc<Shared>,
@@ -459,7 +468,6 @@ fn dispatch<S: Session>(
             let mut bytes = Vec::new();
             encode(&frame, &mut bytes);
             let mut state = shared.lock();
-            state.queued += bytes.len() as u64;
             let writer = match stream {
                 Named::Control => control.clone(),
                 Named::Conversation(id) => match state.writers.get(&id) {
@@ -473,7 +481,13 @@ fn dispatch<S: Session>(
                     None => return,
                 },
             };
-            let _ = writer.send(Command::Write(bytes));
+            // Counted until the writer has written them, or let them go.
+            state.queued += bytes.len() as u64;
+            if let Err(unsent) = writer.send(Command::Write(bytes))
+                && let Command::Write(bytes) = unsent.0
+            {
+                state.queued -= bytes.len() as u64;
+            }
         }
         Out::Finish(id) | Out::Reset(id) => {
             let command = if matches!(out, Out::Finish(_)) {
@@ -534,9 +548,13 @@ async fn accept<S: Session>(shared: Arc<Shared>, session: Arc<S>) {
             tokio::spawn(read(shared.clone(), Named::Control, stream, false));
             continue;
         }
+        // The peer's conversations take its streams after its control stream.
+        let Some(number) = number.checked_sub(2) else {
+            continue;
+        };
         let id = ConversationId {
             opener: Who::Peer,
-            number: number - 2,
+            number,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         shared.lock().writers.insert(id, tx);
@@ -656,12 +674,17 @@ async fn read<T: Stream>(
                     }
                 }
                 Err(_) => {
-                    let reset = stream.lock().as_ref().and_then(Stream::reset_by_peer);
+                    let (reset, let_go) = {
+                        let held = stream.lock();
+                        (held.as_ref().and_then(Stream::reset_by_peer), held.is_none())
+                    };
                     let mut state = shared.lock();
                     if let (Named::Conversation(id), Some(_)) = (named, reset) {
                         state.engine.peer_reset(id);
                     }
-                    if reset.is_some() {
+                    // A stream reset, or let go here, has nothing more to give. Otherwise the
+                    // session has ended, and its frames already read are taken as it ends.
+                    if reset.is_some() || let_go {
                         state.decoders.remove(&named);
                     }
                     drop(state);
