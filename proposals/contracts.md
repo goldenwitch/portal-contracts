@@ -15,8 +15,10 @@ agreed on when they were minted, carried as
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md).
 Contracts are an
 [extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
-built on what a `PortalKey` and a session expose. A portal uses contracts when
-its key carries a group contract.
+built on what a `PortalKey` and a session expose. Which contract a member
+runs over a portal, and which of its sides the member holds, is the
+application's choice, as is where it keeps them, such as in its group's
+extensions.
 
 The library has two layers. The protocol layer is a way to write protocols
 down, a checker that judges a protocol before it is used, and a runtime that

@@ -36,7 +36,8 @@ built against them. Start with
   contract; its engine holds one side, with no I/O, and its wire module puts
   frames on a conversation's stream.
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
-  one crate that knows Portal.
+  one crate that knows Portal: it runs a side of a contract the application
+  chooses over a portal's session, a stream for each conversation.
 
 ## Development
 
