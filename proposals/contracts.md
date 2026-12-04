@@ -252,9 +252,10 @@ in the second, the same backlog makes every conversation wait for room.
 ### Sizes and limits
 
 A protocol can say how large each value it carries may be, and how many
-conversations of each kind may be open at once. A conversation counts against
-its kind's limit, on each side, until each side has taken what the other sent
-in it, so a peer that keeps opening and ending conversations cannot make a
+conversations of each kind may be open at once. The side that receives a
+conversation counts it against its kind's limit until it has taken what was
+sent in it, and an opening past that count waits on its stream until one has
+been taken, so a peer that keeps opening and ending conversations cannot make a
 member hold more than the limit of them unread.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
@@ -403,18 +404,18 @@ it from holding.
 Within the protocol layer, conversations delay one another, and none waits on
 another's state. Each conversation has a stream of its own, so a message that
 may be sent waits for room in the session's window, which *Precedence* shares,
-and not behind another conversation's bytes; an opening is refused while its
-kind is at its limit, by *Sizes and limits*, before the conversation exists. The
-results under *One sender per state* are stated for asynchronous machines, in
-which a send can be taken late and a message can stay in flight, so such a delay
-is a schedule they already cover; they then hold for each conversation, provided
-it sees an ordered channel of messages in each direction and each message that
-may be sent is sent once there is room. That these two are enough is an
-inference. The first rests on Portal's streams and on contracts' framing of
-messages on them, which is an argument contracts owe (*Beyond prior art*); the
-second holds while the receiving side's application takes what it is sent. A
-sender waiting on credit the application withholds is the exception that section
-names, and so is a backlog the receiving application does not read.
+and not behind another conversation's bytes; an opening is refused, or waits,
+while its kind is at its limit, by *Sizes and limits*, before the conversation
+exists. The results under *One sender per state* are stated for asynchronous
+machines, in which a send can be taken late and a message can stay in flight, so
+such a delay is a schedule they already cover; they then hold for each
+conversation, provided it sees an ordered channel of messages in each direction
+and each message that may be sent is sent once there is room. That these two are
+enough is an inference. The first rests on Portal's streams and on contracts'
+framing of messages on them, which is an argument contracts owe (*Beyond prior
+art*); the second holds while the receiving side's application takes what it is
+sent. A sender waiting on credit the application withholds is the exception that
+section names, and so is a backlog the receiving application does not read.
 
 Beyond these, conversations wait on one another through the application, in
 what its sources wait for in the world, which the protocol layer does not see,
@@ -537,12 +538,13 @@ rejoin, so contracts frame one conversation's messages on each stream.
 - **Limits.** A conversation counts against its kind's limit on its opener's
   side until Portal reports its stream done, and on the other side until it
   has ended there and its journal has been taken. A side reads a
-  conversation's stream only as its journal is taken, and ends its half,
-  acknowledges the other's end, or answers a reset only once the conversation
-  has ended there and its journal has been taken. Portal's stream is done for
-  the opener only after each of those, so the other side stops counting a
-  conversation no later than the opener does, and accepts each opening the
-  opener's count allows.
+  conversation's stream only as its journal is taken, and ends or resets its
+  half only once the conversation has ended there and its journal has been
+  taken. An opening that arrives while the receiving side counts its kind at
+  the limit waits, read no further than its first frame, until that count
+  falls. Portal answers a reset on its own, so a reset can make a stream done
+  for the opener while the other side still counts it; the wait keeps the
+  other side within the limit then too.
 - **Precedence.** A side writes a fragment of a kind below others only while
   the bytes it holds unacknowledged across the session, with the fragment,
   leave room for each conversation of the kinds above to hold
@@ -550,10 +552,14 @@ rejoin, so contracts frame one conversation's messages on each stream.
 - **The control stream.** Each side opens a control stream before any
   conversation, so it is that side's stream 1. It carries the session's own
   frames: the side's close, and a violation of the session.
-- **Closing.** A side that closes sends its close on its control stream and
-  opens no more conversations. It closes Portal's session once it has sent its
-  close, holds the peer's, and has no conversation open, so a conversation the
-  peer opened before it learned of the close still runs to its end.
+- **Closing.** A side that closes sends its close on its control stream,
+  saying how many conversations it opened, and opens no more. Streams are not
+  ordered with one another, so an opening can arrive after the close that
+  counts it, and one past that count is a violation of the session. A side
+  closes Portal's session once it has sent its close, holds the peer's, every
+  conversation the peer's close counts has arrived, and it holds no
+  conversation, so a conversation the peer opened before it learned of the
+  close still runs to its end.
 - **A violation of the session.** A side that finds one says so on its control
   stream, resets every conversation's stream with the violation code, and
   closes the session.

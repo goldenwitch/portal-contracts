@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Two engines held to one contract, and engines against a peer that breaks it.
 
+mod support;
+
 use contracts::{
-    ConversationId, Engine, Entry, Frame, Position, Refusal, Sent, SessionViolation, Who, WireId,
-    check,
+    ConversationId, Engine, Entry, FRAGMENT, Frame, Out, Position, Refusal, Sent, SessionViolation,
+    Stream, Who, check,
 };
+use support::{Link, Side, flip as peer, journal};
 
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv) running
@@ -16,23 +19,13 @@ cancel run_command desk 64
 cancel run_command rescue 64
 ";
 
-fn engines() -> (Engine, Engine) {
-    let contract = check::check(CONTRACT).expect("contract");
-    (
-        Engine::new(contract.clone(), "desk").expect("desk"),
-        Engine::new(contract, "rescue").expect("rescue"),
-    )
+/// The desk is side A, and the rescue side B.
+fn link() -> Link {
+    Link::new(CONTRACT, "desk", "rescue")
 }
 
-/// Delivers each frame `from` has to send to `to`.
-fn deliver(from: &mut Engine, to: &mut Engine) {
-    while let Some(frame) = from.transmit() {
-        to.receive(frame).expect("no session violation");
-    }
-}
-
-fn journal(engine: &mut Engine, id: ConversationId) -> Vec<Entry> {
-    std::iter::from_fn(|| engine.journal(id)).collect()
+fn engine(side: &str) -> Engine {
+    Engine::new(check::check(CONTRACT).expect("contract"), side).expect("side")
 }
 
 fn entered(state: &str, by: Who, label: &str, values: &[&[u8]]) -> Entry {
@@ -46,40 +39,61 @@ fn entered(state: &str, by: Who, label: &str, values: &[&[u8]]) -> Entry {
     }
 }
 
-fn peer(id: ConversationId) -> ConversationId {
-    let opener = match id.opener {
-        Who::Me => Who::Peer,
-        Who::Peer => Who::Me,
-    };
-    ConversationId {
-        opener,
-        number: id.number,
+fn ended(to: Position) -> Entry {
+    Entry { to, message: None }
+}
+
+fn message(opens: Option<&str>, label: &str, values: &[&[u8]]) -> Vec<Frame> {
+    let mut frames = vec![Frame::Message {
+        opens: opens.map(Into::into),
+        label: label.into(),
+        lengths: values.iter().map(|v| v.len() as u64).collect(),
+    }];
+    let bytes: Vec<u8> = values.concat();
+    frames.extend(
+        bytes
+            .chunks(FRAGMENT)
+            .map(|part| Frame::Part(part.to_vec())),
+    );
+    frames
+}
+
+/// Gives an engine a message's frames on a conversation's stream.
+fn receive(engine: &mut Engine, id: ConversationId, frames: Vec<Frame>) {
+    for frame in frames {
+        engine
+            .receive(Stream::Conversation(id), frame)
+            .expect("no violation of the session");
     }
+}
+
+fn outs(engine: &mut Engine) -> Vec<Out> {
+    std::iter::from_fn(|| engine.transmit()).collect()
 }
 
 #[test]
 fn a_conversation_runs_to_its_end_on_both_sides() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
+    link.flow(Side::A);
 
     let theirs = peer(id);
-    assert_eq!(rescue.kind_of(theirs), Some("run_command"));
-    assert_eq!(rescue.awaiting_me(), [(theirs, "running")]);
-    assert!(desk.awaiting_me().is_empty());
+    assert_eq!(link.b.kind_of(theirs), Some("run_command"));
+    assert_eq!(link.b.awaiting_me(), [(theirs, "running")]);
+    assert!(link.a.awaiting_me().is_empty());
 
-    rescue
-        .send(theirs, "Stdout", vec![b"a.txt\n".to_vec()])
-        .expect("Stdout");
-    rescue
-        .send(theirs, "Stdout", vec![b"b.txt\n".to_vec()])
-        .expect("Stdout");
-    rescue
+    for (label, value) in [("Stdout", b"a.txt\n"), ("Stdout", b"b.txt\n")] {
+        link.b
+            .send(theirs, label, vec![value.to_vec()])
+            .expect(label);
+    }
+    link.b
         .send(theirs, "Exited", vec![b"0".to_vec()])
         .expect("Exited");
-    deliver(&mut rescue, &mut desk);
+    link.flow(Side::B);
 
     let expected = |me: Who, them: Who| {
         vec![
@@ -89,31 +103,93 @@ fn a_conversation_runs_to_its_end_on_both_sides() {
             entered("end", them, "Exited", &[b"0"]),
         ]
     };
-    assert_eq!(journal(&mut desk, id), expected(Who::Me, Who::Peer));
-    assert_eq!(journal(&mut rescue, theirs), expected(Who::Peer, Who::Me));
-    assert!(!desk.is_open(id));
-    assert!(!rescue.is_open(theirs));
-    assert!(desk.transmit().is_none() && rescue.transmit().is_none());
+    assert_eq!(link.drain(Side::A, id), expected(Who::Me, Who::Peer));
+    assert_eq!(link.drain(Side::B, theirs), expected(Who::Peer, Who::Me));
+    assert!(!link.a.is_open(id));
+    assert!(!link.b.is_open(theirs));
+
+    // Each side ends its half once its journal is taken, and the stream is done.
+    link.run();
+    assert!(link.done(Side::A, id));
+    assert_eq!(link.a.kind_of(id), None, "let go once done");
+    assert_eq!(link.b.kind_of(theirs), None, "let go once taken");
+}
+
+#[test]
+fn a_side_reads_a_conversation_as_its_journal_is_taken() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    let theirs = peer(id);
+    for line in [b"1", b"2", b"3"] {
+        link.b
+            .send(theirs, "Stdout", vec![line.to_vec()])
+            .expect("Stdout");
+    }
+    link.flow(Side::B);
+    assert_eq!(
+        link.a.held(),
+        1,
+        "one message read, the rest left on the stream"
+    );
+    assert!(!link.a.wants(id));
+    assert_eq!(journal(&mut link.a, id).len(), 2);
+    assert!(link.a.wants(id));
+    link.flow(Side::B);
+    assert_eq!(link.a.held(), 1);
+}
+
+#[test]
+fn a_large_message_travels_in_parts() {
+    let mut link = link();
+    let big = vec![7u8; 2 * FRAGMENT + 5];
+    let id = link
+        .a
+        .open("run_command", "Run", vec![big.clone()])
+        .expect("open");
+    let frames = outs(&mut link.a);
+    assert_eq!(frames.len(), 4, "a start and three parts");
+    assert!(frames.iter().all(|out| matches!(
+        out,
+        Out::Frame(Stream::Conversation(c), Frame::Message { .. } | Frame::Part(_)) if *c == id
+    )));
+    for out in frames {
+        let Out::Frame(_, frame) = out else {
+            unreachable!()
+        };
+        link.b
+            .receive(Stream::Conversation(peer(id)), frame)
+            .expect("frame");
+    }
+    assert_eq!(
+        journal(&mut link.b, peer(id)),
+        [entered("running", Who::Peer, "Run", &[&big])]
+    );
 }
 
 #[test]
 fn a_one_way_conversation_ends_once_sent_and_once_received() {
-    let (mut desk, mut rescue) = engines();
-    let id = rescue
+    let mut link = link();
+    let id = link
+        .b
         .open("note", "Note", vec![b"booted".to_vec()])
         .expect("open");
-    assert!(!rescue.is_open(id));
-    deliver(&mut rescue, &mut desk);
+    assert!(!link.b.is_open(id));
+    link.flow(Side::B);
     assert_eq!(
-        journal(&mut desk, peer(id)),
+        journal(&mut link.a, peer(id)),
         [entered("end", Who::Peer, "Note", &[b"booted"])]
     );
-    assert!(!desk.is_open(peer(id)));
+    assert!(!link.a.is_open(peer(id)));
 }
 
 #[test]
 fn opening_is_refused_where_this_side_does_not_send_first() {
-    let (mut desk, mut rescue) = engines();
+    let mut desk = engine("desk");
+    let mut rescue = engine("rescue");
     assert_eq!(
         rescue.open("run_command", "Run", vec![b"ls".to_vec()]),
         Err(Refusal::NotOpener("run_command".into()))
@@ -141,321 +217,405 @@ fn opening_is_refused_where_this_side_does_not_send_first() {
 
 #[test]
 fn a_move_this_side_may_not_make_ends_the_conversation_and_the_peer_learns_of_it() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    journal(&mut desk, id);
-    journal(&mut rescue, peer(id));
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    journal(&mut link.b, peer(id));
 
     assert_eq!(
-        desk.send(id, "Stdout", vec![b"x".to_vec()]),
+        link.a.send(id, "Stdout", vec![b"x".to_vec()]),
         Err(Refusal::Violated(id))
     );
     assert_eq!(
-        journal(&mut desk, id),
-        [Entry {
-            to: Position::Violation { found_by: Who::Me },
-            message: None
-        }]
+        journal(&mut link.a, id),
+        [ended(Position::Violation { found_by: Who::Me })]
     );
-    deliver(&mut desk, &mut rescue);
+    assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
+    link.b.peer_reset(peer(id));
     assert_eq!(
-        journal(&mut rescue, peer(id)),
-        [Entry {
-            to: Position::Violation {
-                found_by: Who::Peer
-            },
-            message: None
-        }]
+        journal(&mut link.b, peer(id)),
+        [ended(Position::Violation {
+            found_by: Who::Peer
+        })]
     );
     assert_eq!(
-        rescue.send(peer(id), "Exited", vec![b"0".to_vec()]),
+        link.b.send(peer(id), "Exited", vec![b"0".to_vec()]),
         Err(Refusal::Ended(peer(id)))
     );
 }
 
 #[test]
+fn a_stream_is_reset_once_the_journal_of_its_violation_is_taken() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    link.a
+        .send(id, "Stdout", vec![])
+        .expect_err("not the desk's");
+    assert_eq!(link.a.transmit(), None, "the journal is not yet taken");
+    journal(&mut link.a, id);
+    assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
+}
+
+#[test]
 fn a_message_from_the_peer_its_position_does_not_allow_ends_the_conversation() {
-    let (mut desk, _) = engines();
+    let mut desk = engine("desk");
     let id = desk
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    desk.transmit();
+    outs(&mut desk);
     journal(&mut desk, id);
-    let wire = WireId {
-        opened_by_sender: false,
-        number: id.number,
-    };
 
     // The peer sends the desk's own message, as if it were the desk.
-    desk.receive(Frame::Message {
-        id: wire,
-        opens: None,
-        label: "Run".into(),
-        values: vec![b"rm".to_vec()],
-    })
-    .expect("a conversation's violation, not the session's");
+    receive(&mut desk, id, message(None, "Run", &[b"rm"]));
     assert_eq!(
         journal(&mut desk, id),
-        [Entry {
-            to: Position::Violation { found_by: Who::Me },
-            message: None
-        }]
+        [ended(Position::Violation { found_by: Who::Me })]
     );
-    assert_eq!(
-        desk.transmit(),
-        Some(Frame::Violation {
-            id: WireId {
-                opened_by_sender: true,
-                number: id.number
-            }
-        })
-    );
+    assert_eq!(outs(&mut desk), [Out::Reset(id)]);
 }
 
 #[test]
 fn a_message_with_the_wrong_number_of_values_ends_the_conversation() {
-    let (mut desk, _) = engines();
+    let mut desk = engine("desk");
     let id = desk
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    desk.transmit();
-    journal(&mut desk, id);
-    let wire = WireId {
-        opened_by_sender: false,
-        number: id.number,
-    };
-    desk.receive(Frame::Message {
-        id: wire,
-        opens: None,
-        label: "Stdout".into(),
-        values: vec![],
-    })
-    .expect("a conversation's violation");
+    outs(&mut desk);
+    receive(&mut desk, id, message(None, "Stdout", &[]));
     assert!(!desk.is_open(id));
 }
 
 #[test]
-fn a_message_that_crosses_a_cancellation_is_dropped() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+fn parts_must_match_the_lengths_their_message_gave() {
+    let lengths = |n| Frame::Message {
+        opens: None,
+        label: "Stdout".into(),
+        lengths: vec![n],
+    };
+    for frames in [
+        vec![lengths(2), Frame::Part(b"abc".to_vec())],
+        vec![Frame::Part(b"a".to_vec())],
+        vec![lengths(4), Frame::Part(b"ab".to_vec()), lengths(1)],
+        vec![Frame::Close { opened: 0 }],
+        vec![Frame::Message {
+            opens: Some("run_command".into()),
+            label: "Stdout".into(),
+            lengths: vec![1],
+        }],
+    ] {
+        let mut desk = engine("desk");
+        let id = desk
+            .open("run_command", "Run", vec![b"ls".to_vec()])
+            .expect("open");
+        outs(&mut desk);
+        receive(&mut desk, id, frames.clone());
+        assert_eq!(
+            journal(&mut desk, id).last(),
+            Some(&ended(Position::Violation { found_by: Who::Me })),
+            "{frames:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cancellation_after_part_of_a_message_discards_that_part() {
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"yes".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    journal(&mut desk, id);
-    journal(&mut rescue, peer(id));
-
-    // Each acts before hearing from the other.
-    desk.cancel(id, b"interrupted".to_vec()).expect("cancel");
-    rescue
-        .send(peer(id), "Stdout", vec![b"y\n".to_vec()])
+    link.flow(Side::A);
+    journal(&mut link.b, peer(id));
+    link.b
+        .send(peer(id), "Stdout", vec![vec![b'y'; 3 * FRAGMENT]])
         .expect("Stdout");
-    deliver(&mut desk, &mut rescue);
-    deliver(&mut rescue, &mut desk);
-
+    // The start and one part are written; then the rescue cancels.
+    let start = link.b.transmit().expect("start");
+    let part = link.b.transmit().expect("part");
+    link.b.cancel(peer(id), b"stop".to_vec()).expect("cancel");
+    let rest = outs(&mut link.b);
     assert_eq!(
-        journal(&mut desk, id),
-        [Entry {
-            to: Position::Cancelled {
-                by: Who::Me,
-                reason: b"interrupted".to_vec()
-            },
-            message: None
-        }]
+        rest,
+        [Out::Frame(
+            Stream::Conversation(peer(id)),
+            Frame::Cancel {
+                reason: b"stop".to_vec()
+            }
+        )],
+        "the parts not yet written are dropped"
     );
+    for out in [start, part].into_iter().chain(rest) {
+        let Out::Frame(_, frame) = out else {
+            unreachable!()
+        };
+        link.a
+            .receive(Stream::Conversation(id), frame)
+            .expect("frame");
+    }
+    assert_eq!(
+        journal(&mut link.a, id),
+        [
+            entered("running", Who::Me, "Run", &[b"yes"]),
+            ended(Position::Cancelled {
+                by: Who::Peer,
+                reason: b"stop".to_vec()
+            }),
+        ]
+    );
+    assert_eq!(link.a.held(), 0);
+}
+
+#[test]
+fn cancelling_before_the_opening_is_written_still_sends_the_opening() {
+    let mut desk = engine("desk");
+    let id = desk
+        .open("run_command", "Run", vec![vec![1; FRAGMENT + 1]])
+        .expect("open");
+    desk.cancel(id, b"never mind".to_vec()).expect("cancel");
+    let frames: Vec<Frame> = outs(&mut desk)
+        .into_iter()
+        .filter_map(|out| match out {
+            Out::Frame(_, frame) => Some(frame),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        frames.as_slice(),
+        [Frame::Message { opens: Some(_), .. }, Frame::Cancel { .. }]
+    ));
+    let mut rescue = engine("rescue");
+    receive(&mut rescue, peer(id), frames);
     assert_eq!(
         journal(&mut rescue, peer(id)),
+        [ended(Position::Cancelled {
+            by: Who::Peer,
+            reason: b"never mind".to_vec()
+        })]
+    );
+}
+
+#[test]
+fn a_message_that_crosses_a_cancellation_is_dropped() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"yes".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    journal(&mut link.b, peer(id));
+
+    // Each acts before hearing from the other.
+    link.a.cancel(id, b"interrupted".to_vec()).expect("cancel");
+    link.b
+        .send(peer(id), "Stdout", vec![b"y\n".to_vec()])
+        .expect("Stdout");
+    link.run();
+
+    assert_eq!(
+        journal(&mut link.a, id),
+        [ended(Position::Cancelled {
+            by: Who::Me,
+            reason: b"interrupted".to_vec()
+        })]
+    );
+    assert_eq!(
+        link.drain(Side::B, peer(id)),
         [
             entered("running", Who::Me, "Stdout", &[b"y\n"]),
-            Entry {
-                to: Position::Cancelled {
-                    by: Who::Peer,
-                    reason: b"interrupted".to_vec()
-                },
-                message: None
-            },
+            ended(Position::Cancelled {
+                by: Who::Peer,
+                reason: b"interrupted".to_vec()
+            }),
         ]
     );
 }
 
 #[test]
 fn a_cancellation_that_crosses_the_last_message_leaves_the_sides_with_different_ends() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"true".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    journal(&mut desk, id);
-    journal(&mut rescue, peer(id));
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    journal(&mut link.b, peer(id));
 
-    desk.cancel(id, b"impatient".to_vec()).expect("cancel");
-    rescue
+    link.a.cancel(id, b"impatient".to_vec()).expect("cancel");
+    link.b
         .send(peer(id), "Exited", vec![b"0".to_vec()])
         .expect("Exited");
-    deliver(&mut desk, &mut rescue);
-    deliver(&mut rescue, &mut desk);
+    link.run();
 
     assert_eq!(
-        journal(&mut desk, id),
-        [Entry {
-            to: Position::Cancelled {
-                by: Who::Me,
-                reason: b"impatient".to_vec()
-            },
-            message: None
-        }]
+        journal(&mut link.a, id),
+        [ended(Position::Cancelled {
+            by: Who::Me,
+            reason: b"impatient".to_vec()
+        })]
     );
     assert_eq!(
-        journal(&mut rescue, peer(id)),
+        journal(&mut link.b, peer(id)),
         [entered("end", Who::Me, "Exited", &[b"0"])]
     );
+    link.run();
+    assert!(link.done(Side::A, id));
 }
 
 #[test]
 fn both_sides_number_their_own_conversations() {
-    let contract =
-        check::check("kind ping = a:Ping b:Pong\nkind poke = b:Poke a:Ack\n").expect("contract");
-    let (mut a, mut b) = (
-        Engine::new(contract.clone(), "a").expect("a"),
-        Engine::new(contract, "b").expect("b"),
+    let mut link = Link::new(
+        "kind ping = a:Ping b:Pong\nkind poke = b:Poke a:Ack\n",
+        "a",
+        "b",
     );
-    let ping = a.open("ping", "Ping", vec![]).expect("ping");
-    let poke = b.open("poke", "Poke", vec![]).expect("poke");
+    let ping = link.a.open("ping", "Ping", vec![]).expect("ping");
+    let poke = link.b.open("poke", "Poke", vec![]).expect("poke");
     assert_eq!(ping.number, poke.number);
-    deliver(&mut a, &mut b);
-    deliver(&mut b, &mut a);
-    b.send(peer(ping), "Pong", vec![]).expect("Pong");
-    a.send(peer(poke), "Ack", vec![]).expect("Ack");
-    deliver(&mut a, &mut b);
-    deliver(&mut b, &mut a);
-    assert!(!a.is_open(ping) && !a.is_open(peer(poke)));
-    assert!(!b.is_open(poke) && !b.is_open(peer(ping)));
+    link.run();
+    link.b.send(peer(ping), "Pong", vec![]).expect("Pong");
+    link.a.send(peer(poke), "Ack", vec![]).expect("Ack");
+    link.run();
+    assert!(!link.a.is_open(ping) && !link.a.is_open(peer(poke)));
+    assert!(!link.b.is_open(poke) && !link.b.is_open(peer(ping)));
 }
 
 #[test]
 fn a_frame_no_conversation_answers_for_ends_the_session() {
-    let (mut desk, mut rescue) = engines();
-    let open = desk
+    let mut link = link();
+    let open = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    journal(&mut desk, open);
+    link.flow(Side::A);
+    journal(&mut link.a, open);
 
-    let unopened = WireId {
-        opened_by_sender: true,
-        number: 7,
-    };
+    // The rescue's control stream carries a conversation's frame.
     assert_eq!(
-        desk.receive(Frame::Cancel {
-            id: unopened,
-            reason: vec![]
-        }),
-        Err(SessionViolation::UnopenedConversation(unopened))
+        link.a.receive(Stream::Control, Frame::Credit { limit: 1 }),
+        Err(SessionViolation::ConversationFrameOnControl)
     );
     assert_eq!(
-        journal(&mut desk, open),
-        [Entry {
-            to: Position::Violation { found_by: Who::Me },
-            message: None
-        }]
+        journal(&mut link.a, open),
+        [ended(Position::Violation { found_by: Who::Me })]
     );
     assert_eq!(
-        desk.open("run_command", "Run", vec![b"ls".to_vec()]),
+        link.a.open("run_command", "Run", vec![b"ls".to_vec()]),
         Err(Refusal::SessionOver)
     );
     assert_eq!(
-        desk.receive(Frame::Cancel {
-            id: unopened,
-            reason: vec![]
-        }),
+        link.a.receive(Stream::Control, Frame::Credit { limit: 1 }),
         Ok(())
     );
-    assert!(desk.is_finished());
+    assert!(link.a.is_finished());
 
-    // The peer is told once, and its open conversations end as a violation it did not find.
-    assert_eq!(desk.transmit(), Some(Frame::Fatal));
-    assert_eq!(desk.transmit(), None);
-    rescue.receive(Frame::Fatal).expect("fatal");
+    // The peer is told once, each stream is reset, and the session is closed.
     assert_eq!(
-        journal(&mut rescue, peer(open)).last(),
-        Some(&Entry {
-            to: Position::Violation {
-                found_by: Who::Peer
-            },
-            message: None
-        })
+        outs(&mut link.a),
+        [
+            Out::Frame(Stream::Control, Frame::Fatal),
+            Out::Reset(open),
+            Out::CloseSession
+        ]
     );
-    assert!(rescue.is_finished());
+    link.b
+        .receive(Stream::Control, Frame::Fatal)
+        .expect("fatal");
     assert_eq!(
-        rescue.send(peer(open), "Exited", vec![b"0".to_vec()]),
+        journal(&mut link.b, peer(open)).last(),
+        Some(&ended(Position::Violation {
+            found_by: Who::Peer
+        }))
+    );
+    assert!(link.b.is_finished());
+    assert_eq!(
+        link.b.send(peer(open), "Exited", vec![b"0".to_vec()]),
         Err(Refusal::SessionOver)
     );
 }
 
 #[test]
-fn a_conversation_opened_out_of_turn_ends_the_session() {
-    let opening = |number| Frame::Message {
-        id: WireId {
-            opened_by_sender: true,
-            number,
-        },
-        opens: Some("run_command".into()),
-        label: "Run".into(),
-        values: vec![b"x".to_vec()],
-    };
-    let (_, mut rescue) = engines();
-    let skipped = WireId {
-        opened_by_sender: true,
-        number: 1,
-    };
+fn an_unreadable_stream_ends_its_conversation_or_the_session() {
+    let mut desk = engine("desk");
+    let id = desk
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    outs(&mut desk);
+    desk.unreadable(Stream::Conversation(id))
+        .expect("a conversation's");
+    assert!(!desk.is_open(id));
     assert_eq!(
-        rescue.receive(opening(1)),
-        Err(SessionViolation::BadNumber(skipped))
+        desk.unreadable(Stream::Control),
+        Err(SessionViolation::UnreadableControl)
     );
+    assert!(desk.is_finished());
+}
 
-    let (_, mut rescue) = engines();
-    rescue.receive(opening(0)).expect("open");
-    let unopened = WireId {
-        opened_by_sender: true,
-        number: 1,
+#[test]
+fn a_stream_of_the_peer_that_does_not_open_a_conversation_ends_the_session() {
+    let mut rescue = engine("rescue");
+    let id = ConversationId {
+        opener: Who::Peer,
+        number: 0,
     };
     assert_eq!(
-        rescue.receive(Frame::Cancel {
-            id: unopened,
-            reason: vec![]
-        }),
-        Err(SessionViolation::UnopenedConversation(unopened))
+        rescue.receive(Stream::Conversation(id), Frame::Cancel { reason: vec![] }),
+        Err(SessionViolation::NotOpened(id))
     );
 }
 
 #[test]
 fn an_ended_conversation_is_let_go_once_its_journal_is_taken() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    rescue
+    link.flow(Side::A);
+    link.b
         .send(peer(id), "Exited", vec![b"0".to_vec()])
         .expect("Exited");
-    deliver(&mut rescue, &mut desk);
-    assert_eq!(desk.kind_of(id), Some("run_command"), "held until taken");
-    assert_eq!(journal(&mut desk, id).len(), 2);
-    assert_eq!(desk.kind_of(id), None, "let go once taken");
-    assert_eq!(desk.cancel(id, vec![]), Err(Refusal::Ended(id)));
+    link.flow(Side::B);
+    assert_eq!(
+        link.b.kind_of(peer(id)),
+        Some("run_command"),
+        "held until taken"
+    );
+    assert_eq!(link.drain(Side::A, id).len(), 2);
+    assert_eq!(link.drain(Side::B, peer(id)).len(), 2);
+    link.run();
+    assert_eq!(link.a.kind_of(id), None);
+    assert_eq!(link.b.kind_of(peer(id)), None);
+    assert_eq!(link.a.cancel(id, vec![]), Err(Refusal::Ended(id)));
+    assert_eq!(
+        link.b.cancel(peer(id), vec![]),
+        Err(Refusal::Ended(peer(id)))
+    );
+    assert!(link.a.journaled().is_empty());
+}
 
-    // A frame that crossed the end is still recognized as late, and dropped.
-    desk.receive(Frame::Cancel {
-        id: WireId {
-            opened_by_sender: false,
-            number: id.number,
-        },
-        reason: vec![],
-    })
-    .expect("a late frame is dropped");
-    assert!(desk.journaled().is_empty());
+#[test]
+fn a_peer_that_ends_its_half_early_ends_the_conversation() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    link.a.peer_ended(id);
+    assert_eq!(
+        journal(&mut link.a, id).last(),
+        Some(&ended(Position::Violation { found_by: Who::Me }))
+    );
 }
 
 #[test]
@@ -468,157 +628,177 @@ fn an_engine_holds_a_side_its_contract_names() {
 
 #[test]
 fn opening_frames_are_checked() {
-    let opening = |number, kind: &str, label: &str| Frame::Message {
-        id: WireId {
-            opened_by_sender: true,
-            number,
-        },
+    let id = |number| ConversationId {
+        opener: Who::Peer,
+        number,
+    };
+    let opening = |kind: &str, label: &str| Frame::Message {
         opens: Some(kind.into()),
         label: label.into(),
-        values: vec![b"x".to_vec()],
+        lengths: vec![1],
     };
 
-    let (_, mut rescue) = engines();
-    rescue
-        .receive(opening(0, "run_command", "Run"))
-        .expect("open");
+    let mut rescue = engine("rescue");
     assert_eq!(
-        rescue.receive(opening(0, "run_command", "Run")),
-        Err(SessionViolation::BadNumber(WireId {
-            opened_by_sender: true,
-            number: 0
-        }))
-    );
-
-    let (_, mut rescue) = engines();
-    assert_eq!(
-        rescue.receive(opening(0, "nothing", "Run")),
+        rescue.receive(Stream::Conversation(id(0)), opening("nothing", "Run")),
         Err(SessionViolation::UnknownKind("nothing".into()))
     );
 
-    let (mut desk, _) = engines();
+    let mut desk = engine("desk");
     assert_eq!(
-        desk.receive(opening(0, "run_command", "Run")),
+        desk.receive(Stream::Conversation(id(0)), opening("run_command", "Run")),
         Err(SessionViolation::NotOpener("run_command".into()))
     );
 
     // An opening whose first message is wrong opens the conversation and ends it.
-    let (_, mut rescue) = engines();
+    let mut rescue = engine("rescue");
     rescue
-        .receive(opening(0, "run_command", "Stdout"))
+        .receive(
+            Stream::Conversation(id(0)),
+            opening("run_command", "Stdout"),
+        )
         .expect("a conversation's violation");
-    let id = ConversationId {
-        opener: Who::Peer,
-        number: 0,
-    };
     assert_eq!(
-        journal(&mut rescue, id),
-        [Entry {
-            to: Position::Violation { found_by: Who::Me },
-            message: None
-        }]
+        journal(&mut rescue, id(0)),
+        [ended(Position::Violation { found_by: Who::Me })]
     );
+
+    // Streams of the peer's can arrive out of order.
+    let mut rescue = engine("rescue");
+    for number in [1, 0] {
+        receive(
+            &mut rescue,
+            id(number),
+            message(Some("run_command"), "Run", &[b"x"]),
+        );
+        assert!(rescue.is_open(id(number)));
+    }
 }
 
 #[test]
 fn losing_the_session_ends_each_open_conversation_as_lost() {
-    let (mut desk, mut rescue) = engines();
-    let running = desk
+    let mut link = link();
+    let running = link
+        .a
         .open("run_command", "Run", vec![b"sleep".to_vec()])
         .expect("open");
-    let note = rescue
+    let note = link
+        .b
         .open("note", "Note", vec![b"hi".to_vec()])
         .expect("note");
-    deliver(&mut desk, &mut rescue);
-    deliver(&mut rescue, &mut desk);
-    journal(&mut desk, running);
-    journal(&mut desk, peer(note));
+    link.run();
+    journal(&mut link.a, running);
+    journal(&mut link.a, peer(note));
+    link.b
+        .send(peer(running), "Stdout", vec![b"z".to_vec()])
+        .expect("Stdout");
+    link.b
+        .send(peer(running), "Stdout", vec![b"z".to_vec()])
+        .expect("Stdout");
+    link.flow(Side::B);
 
-    desk.lose();
+    // Before it loses the session, a side takes the whole messages that reached it.
+    link.lose();
     assert_eq!(
-        journal(&mut desk, running),
-        [Entry {
-            to: Position::Lost,
-            message: None
-        }]
+        journal(&mut link.a, running),
+        [
+            entered("running", Who::Peer, "Stdout", &[b"z"]),
+            entered("running", Who::Peer, "Stdout", &[b"z"]),
+            ended(Position::Lost),
+        ]
     );
     assert!(
-        journal(&mut desk, peer(note)).is_empty(),
+        journal(&mut link.a, peer(note)).is_empty(),
         "an ended conversation is not lost"
     );
-    assert_eq!(desk.send(running, "Run", vec![]), Err(Refusal::SessionOver));
+    assert_eq!(
+        link.a.send(running, "Run", vec![]),
+        Err(Refusal::SessionOver)
+    );
+    assert_eq!(link.a.transmit(), None);
 }
 
 #[test]
 fn a_closed_side_opens_nothing_and_lets_open_conversations_end() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    deliver(&mut desk, &mut rescue);
-    desk.close();
+    link.flow(Side::A);
+    link.a.close();
     assert_eq!(
-        desk.open("run_command", "Run", vec![b"ls".to_vec()]),
+        link.a.open("run_command", "Run", vec![b"ls".to_vec()]),
         Err(Refusal::Closed)
     );
-    rescue
+    link.b
         .send(peer(id), "Exited", vec![b"0".to_vec()])
         .expect("Exited");
-    deliver(&mut rescue, &mut desk);
-    assert!(!desk.is_open(id));
+    link.flow(Side::B);
+    link.drain(Side::A, id);
+    assert!(!link.a.is_open(id));
 }
 
 #[test]
-fn closing_tells_the_peer_and_the_session_finishes_once_both_have_closed() {
-    let (mut desk, mut rescue) = engines();
-    let id = desk
+fn closing_tells_the_peer_and_the_session_closes_once_both_have_closed() {
+    let mut link = link();
+    let id = link
+        .a
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    desk.close();
-    desk.close();
-    assert!(matches!(desk.transmit(), Some(Frame::Message { .. })));
-    assert_eq!(desk.transmit(), Some(Frame::Close), "told once");
-    assert_eq!(desk.transmit(), None);
-    rescue
-        .receive(Frame::Message {
-            id: WireId {
-                opened_by_sender: true,
-                number: id.number,
-            },
-            opens: Some("run_command".into()),
-            label: "Run".into(),
-            values: vec![b"ls".to_vec()],
-        })
-        .expect("open");
-    rescue.receive(Frame::Close).expect("close");
+    link.a.close();
+    link.a.close();
+    link.flow(Side::A);
 
     // The closed side's peer may still open conversations, and the closed side answers them.
-    let note = rescue
+    let note = link
+        .b
         .open("note", "Note", vec![b"bye".to_vec()])
         .expect("note");
-    rescue.close();
-    assert!(!rescue.is_finished(), "desk's conversation is open there");
-    rescue
+    link.b.close();
+    assert!(!link.b.is_finished(), "desk's conversation is open there");
+    link.b
         .send(peer(id), "Exited", vec![b"0".to_vec()])
         .expect("Exited");
-    deliver(&mut rescue, &mut desk);
-    assert!(rescue.is_finished() && desk.is_finished());
-    assert!(!desk.is_open(peer(note)));
+    link.run();
+    assert!(link.closed.is_empty(), "the journals are not yet taken");
+    link.drain(Side::A, id);
+    link.drain(Side::A, peer(note));
+    link.drain(Side::B, peer(id));
+    link.drain(Side::B, note);
+    link.run();
+    assert!(link.b.is_finished() && link.a.is_finished());
+    assert_eq!(link.closed.len(), 2, "each side closes the session once");
+    assert!(link.violations.is_empty());
+}
 
-    // The closed side opening anyway is a violation of the session.
-    let (_, mut rescue) = engines();
-    rescue.receive(Frame::Close).expect("close");
-    let late = WireId {
-        opened_by_sender: true,
-        number: 0,
+#[test]
+fn opening_after_closing_is_a_violation_of_the_session() {
+    let mut rescue = engine("rescue");
+    rescue
+        .receive(Stream::Control, Frame::Close { opened: 1 })
+        .expect("close");
+    receive(
+        &mut rescue,
+        ConversationId {
+            opener: Who::Peer,
+            number: 0,
+        },
+        message(Some("run_command"), "Run", &[b"ls"]),
+    );
+    let late = ConversationId {
+        opener: Who::Peer,
+        number: 1,
     };
     assert_eq!(
-        rescue.receive(Frame::Message {
-            id: late,
-            opens: Some("run_command".into()),
-            label: "Run".into(),
-            values: vec![b"ls".to_vec()],
-        }),
+        rescue.receive(
+            Stream::Conversation(late),
+            Frame::Message {
+                opens: Some("run_command".into()),
+                label: "Run".into(),
+                lengths: vec![2],
+            }
+        ),
         Err(SessionViolation::OpenedAfterClose(late))
     );
 }
