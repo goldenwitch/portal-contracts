@@ -31,13 +31,17 @@ built against them. Start with
   [full-text survey](research/reports/multiparty-session-types-survey-2.md) is
   the one the protocol layer's proposal cites.
 - [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
-  its own with no I/O, which judges a contract and builds its state machines.
+  its own with no I/O, which reads a contract in its one
+  [encoding](spec/encoding.md) and refuses anything else, and produces that
+  encoding from machines in any form, including a notation for tests and
+  tools.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
   contract; its engine holds one side, with no I/O, and its wire module puts
   frames on a conversation's stream.
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
-  one crate that knows Portal: it runs a side of a contract the application
-  chooses over a portal's session, a stream for each conversation.
+  one crate that knows Portal: it runs the side the application chooses of
+  its group's contract over a portal's session, a stream for each
+  conversation.
 
 ## Development
 

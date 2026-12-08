@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Precedence between kinds of conversation, and what it asks of a community's session.
 
-use contracts_check::{Problem, Session, Unfit, check};
+use contracts_check::{Contract, Error, Problem, Session, Unfit, notation};
+
+fn check(text: &str) -> Result<Contract, Vec<Error>> {
+    notation::compile(text).map(notation::Compiled::into_contract)
+}
 
 const CONTRACT: &str = "\
 kind ping = a:Ping b:Pong
@@ -60,15 +64,21 @@ fn a_kind_keeps_room_for_each_conversation_above_it() {
 }
 
 #[test]
-fn precedence_is_part_of_the_canonical_form() {
+fn precedence_is_held_as_its_transitive_reduction() {
     let contract = check(CONTRACT).expect("contract");
-    assert!(
-        contract
-            .canonical()
-            .ends_with("precede ping upload\nprecede status ping\n")
+    let redundant = check(&format!("{CONTRACT}precede status upload\n")).expect("contract");
+    assert_eq!(
+        redundant, contract,
+        "status reaches upload through ping already"
     );
-    let again = check(contract.canonical()).expect("reads back");
-    assert_eq!(again.canonical(), contract.canonical());
+    assert_eq!(
+        redundant
+            .kind("status")
+            .expect("status")
+            .precedes()
+            .collect::<Vec<_>>(),
+        ["ping"]
+    );
 }
 
 #[test]

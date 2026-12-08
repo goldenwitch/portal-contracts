@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 
-use contracts::check::{self, Session as Settings};
+use contracts::check::Session as Settings;
 use contracts::{ConversationId, Entry, Position, Who};
 use contracts_portal::Contracted;
 use support::{Memory, lose, pair};
@@ -21,14 +21,19 @@ limit run_command 1
 ";
 
 async fn sides() -> (Contracted<Memory>, Contracted<Memory>, Memory) {
-    let contract = check::check(CONTRACT).expect("contract");
+    let compiled = contracts::check::notation::compile(CONTRACT).expect("contract");
+    let (desk_side, rescue_side) = (
+        compiled.side("desk").expect("desk"),
+        compiled.side("rescue").expect("rescue"),
+    );
+    let contract = compiled.into_contract();
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let desk = Contracted::start(a, contract.clone(), "desk", &settings)
+    let desk = Contracted::start(a, contract.clone(), desk_side, &settings)
         .await
         .expect("desk");
-    let rescue = Contracted::start(b, contract, "rescue", &settings)
+    let rescue = Contracted::start(b, contract, rescue_side, &settings)
         .await
         .expect("rescue");
     (desk, rescue, observer)
@@ -179,4 +184,28 @@ async fn losing_the_session_ends_open_conversations_as_lost() {
         rescue.until(|engine| !engine.is_open(peer(id))).await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
+    let contract = contracts::check::notation::compile(
+        "kind ping = a:Ping\nkind bulk = a:Blob(b)\nlimit ping 20\nprecede ping bulk\n",
+    )
+    .expect("contract")
+    .into_contract();
+    let (a, _b) = pair();
+    // Twenty pings' room is more than the whole window: bulk could never write.
+    let settings = Settings {
+        stream_window_bytes: 1 << 20,
+        session_window_bytes: 16 << 20,
+        ..Settings::default()
+    };
+    match Contracted::start(a, contract, contracts::Side::Zero, &settings).await {
+        Err(contracts_portal::StartError::Unfit(unfit)) => {
+            assert_eq!(unfit.len(), 1);
+            assert_eq!(unfit[0].kind, "bulk");
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("started"),
+    }
 }

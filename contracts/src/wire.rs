@@ -142,7 +142,7 @@ pub fn longest_frame(contract: &Contract) -> u64 {
         longest = longest.max(message);
     }
     for machine in contract.kinds() {
-        for side in contract.sides() {
+        for side in contracts_check::Side::BOTH {
             if let Some(reason) = machine.cancel(side) {
                 longest = longest.max(1 + string(reason.into()));
             }

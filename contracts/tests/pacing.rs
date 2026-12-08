@@ -4,7 +4,7 @@
 mod support;
 
 use contracts::{
-    ConversationId, Engine, Entry, Frame, Granting, Out, Position, Refusal, Stream, Who, check,
+    ConversationId, Engine, Entry, Frame, Granting, Out, Position, Refusal, Stream, Who,
 };
 use support::{Link, Side, flip, journal};
 
@@ -28,7 +28,7 @@ fn link(window: u32) -> Link {
 }
 
 fn engine(window: u32, side: &str) -> Engine {
-    Engine::new(check::check(&contract(window)).expect("contract"), side).expect("side")
+    support::engine(&contract(window), side)
 }
 
 /// Opens a conversation at the desk, delivers it, and returns its id on each side. The rescue
@@ -86,7 +86,13 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
     for window in [1, 4] {
         let mut link = link(window);
         let (id, theirs) = run(&mut link);
-        assert_eq!(link.b.awaiting_me(), [(theirs, "running")]);
+        assert_eq!(
+            link.b.awaiting_me(),
+            [(
+                theirs,
+                support::state(&contract(1), "run_command", "running")
+            )]
+        );
         assert_eq!(output(&mut link.b, theirs), window as usize);
         assert!(link.b.awaiting_me().is_empty(), "not asked without credit");
         assert!(link.b.is_open(theirs), "running out of credit ends nothing");

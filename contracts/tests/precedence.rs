@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Precedence: a backlog in the kinds below does not take the room the kinds above need.
 
+mod support;
+
 use contracts::check::Session;
-use contracts::{Engine, FRAGMENT, Frame, Out, Stream, check};
+use contracts::{Engine, FRAGMENT, Frame, Out, Stream};
 
 const CONTRACT: &str = "\
 kind ping = a:Ping(n 8) b:Pong
@@ -27,9 +29,9 @@ fn parts(outs: &[Out]) -> usize {
 
 #[test]
 fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
-    let contract = check::check(CONTRACT).expect("contract");
+    let contract = support::compile(CONTRACT).into_contract();
     assert_eq!(contract.fits(&session()), Ok(()));
-    let mut a = Engine::new(contract, "a").expect("a");
+    let mut a = Engine::new(contract, support::side(&support::compile(CONTRACT), "a"));
     a.set_session(&session());
     let upload = a.open("upload", "Begin", vec![]).expect("upload");
     for _ in 0..8 {
@@ -58,8 +60,14 @@ fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
 #[test]
 fn without_precedence_every_kind_may_fill_the_window() {
     let contract =
-        check::check("kind upload = a:Begin a:Chunk(bytes)* a:Done\n").expect("contract");
-    let mut a = Engine::new(contract, "a").expect("a");
+        support::compile("kind upload = a:Begin a:Chunk(bytes)* a:Done\n").into_contract();
+    let mut a = Engine::new(
+        contract,
+        support::side(
+            &support::compile("kind upload = a:Begin a:Chunk(bytes)* a:Done\n"),
+            "a",
+        ),
+    );
     a.set_session(&session());
     let upload = a.open("upload", "Begin", vec![]).expect("upload");
     for _ in 0..12 {

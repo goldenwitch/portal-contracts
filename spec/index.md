@@ -15,19 +15,13 @@ when, and only when, they appear in all capitals, as shown here.
 
 ## Documents
 
-Notation and Machines are superseded: the proposal now writes a contract as
-its machines, in one encoding, with no names but those that cross the wire.
-An encoding document is to replace them, and Conversations and Capped are to
-follow it where they name states, fields, or sides.
-
-1. [Notation](notation.md): how a contract is written, and its canonical
-   form.
-2. [Machines](machines.md): the state machine of each kind of conversation,
-   the rules the checker holds a contract to, and the library's ends.
-3. [Conversations](conversations.md): frames on Portal's streams, and how
+1. [Encoding](encoding.md): a contract's one encoding, and the rules a reader
+   checks: names, messages and sides, minimal machines numbered by structure,
+   and declarations.
+2. [Conversations](conversations.md): frames on Portal's streams, and how
    each side opens, sends, paces, cancels, reads, journals, limits, closes,
    and ends conversations.
-4. [Capped](capped.md): the conditions for *Capped*, and the numbers it
+3. [Capped](capped.md): the conditions for *Capped*, and the numbers it
    gives.
 
 ## Terms
@@ -68,8 +62,9 @@ follow it where they name states, fields, or sides.
 
 ## Code
 
-- [`contracts-check`](../contracts-check/src/lib.rs): the notation, the
-  machines, and *Capped*.
+- [`contracts-check`](../contracts-check/src/lib.rs): the reader of the
+  [encoding](encoding.md), the canonicalizer that produces it, *Capped*, and
+  a notation for writing contracts by hand, which is not part of a contract.
 - [`contracts`](../contracts/src/lib.rs): the engine, which holds a side to
   the rules of [conversations](conversations.md), and its frames.
 - [`contracts-portal`](../contracts-portal/src/lib.rs): streams on Portal's

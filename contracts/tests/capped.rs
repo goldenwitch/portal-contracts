@@ -2,7 +2,9 @@
 //! A peer sending as fast as it can does not take a member past what the contract's *Capped*
 //! numbers say it can hold.
 
-use contracts::{ConversationId, Engine, Frame, Stream, Who, check};
+mod support;
+
+use contracts::{ConversationId, Engine, Frame, Stream, Who};
 
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv 16) running
@@ -33,12 +35,14 @@ fn message(engine: &mut Engine, id: ConversationId, opens: Option<&str>, label: 
 
 #[test]
 fn a_flooding_peer_stays_within_the_bound() {
-    let contract = check::check(CONTRACT).expect("contract");
-    let bound = contract.capped("desk").expect("capped");
+    let contract = support::compile(CONTRACT).into_contract();
+    let bound = contract
+        .capped(support::side(&support::compile(CONTRACT), "desk"))
+        .expect("capped");
     assert_eq!(bound.largest_message, 100);
     assert_eq!(bound.most_held, 2 * (3 * 100 + 8) + 100);
 
-    let mut desk = Engine::new(contract, "desk").expect("desk");
+    let mut desk = Engine::new(contract, support::side(&support::compile(CONTRACT), "desk"));
     let ids: Vec<ConversationId> = (0..2)
         .map(|_| {
             desk.open("run_command", "Run", vec![vec![b'x'; 16]])

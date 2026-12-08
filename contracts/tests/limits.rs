@@ -4,7 +4,7 @@
 
 mod support;
 
-use contracts::{ConversationId, Engine, Entry, Frame, Position, Refusal, Stream, Who, check};
+use contracts::{ConversationId, Engine, Entry, Frame, Position, Refusal, Stream, Who};
 use support::{Link, Side, flip as theirs, journal};
 
 const CONTRACT: &str = "\
@@ -19,7 +19,7 @@ fn link() -> Link {
 }
 
 fn engine(side: &str) -> Engine {
-    Engine::new(check::check(CONTRACT).expect("contract"), side).expect("side")
+    support::engine(CONTRACT, side)
 }
 
 fn violated_by_me(entries: &[Entry]) -> bool {
@@ -223,7 +223,7 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
     assert_eq!(
         journal(&mut b, peers(2)),
         [Entry {
-            to: Position::State("b:Done".into()),
+            to: Position::State(support::state(CONTRACT, "job", "b:Done")),
             message: Some(contracts::Sent {
                 by: Who::Peer,
                 label: "Start".into(),

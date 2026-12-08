@@ -123,7 +123,11 @@ impl Contract {
     ///
     /// Returns what keeps the contract from being capped for this side, as
     /// [`Contract::capped`] does.
-    pub fn capped_in(&self, side: &str, session: &Session) -> Result<SessionCapped, Vec<Uncapped>> {
+    pub fn capped_in(
+        &self,
+        side: crate::Side,
+        session: &Session,
+    ) -> Result<SessionCapped, Vec<Uncapped>> {
         let contract = self.capped(side)?;
         Ok(SessionCapped {
             contract,

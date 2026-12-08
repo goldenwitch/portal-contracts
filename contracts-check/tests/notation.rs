@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The checker against contracts it accepts and contracts it refuses.
+//! The notation, a grammar for writing contracts by hand, against writings it accepts and
+//! writings it refuses, and the one contract each accepted writing means.
 
-use contracts_check::{Contract, Problem, check};
+use contracts_check::{Contract, Problem, Side, notation::Compiled};
 
-fn accept(text: &str) -> Contract {
+fn check(text: &str) -> Result<Compiled, Vec<contracts_check::Error>> {
+    contracts_check::notation::compile(text)
+}
+
+fn accept(text: &str) -> Compiled {
     match check(text) {
-        Ok(contract) => contract,
+        Ok(compiled) => compiled,
         Err(errors) => {
             let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
             panic!("refused:\n{}", lines.join("\n"))
@@ -13,31 +18,34 @@ fn accept(text: &str) -> Contract {
     }
 }
 
+fn contract(text: &str) -> Contract {
+    accept(text).into_contract()
+}
+
 fn refuse(text: &str) -> Vec<Problem> {
     match check(text) {
-        Ok(contract) => panic!("accepted:\n{}", contract.canonical()),
+        Ok(compiled) => panic!("accepted:\n{:?}", compiled.contract()),
         Err(errors) => errors.into_iter().map(|error| error.problem).collect(),
     }
 }
 
-/// Each state's name, sender, and moves as `label -> state name`.
+/// Each state's number, sender, and moves as `label -> state`.
 fn describe(contract: &Contract, kind: &str) -> Vec<String> {
     let machine = contract.kind(kind).expect("kind");
     machine
         .states()
         .iter()
-        .map(|state| {
+        .enumerate()
+        .map(|(number, state)| {
             let moves: Vec<String> = state
                 .moves()
                 .iter()
-                .map(|m| format!("{} -> {}", m.label, machine.states()[m.to].name()))
+                .map(|m| format!("{} -> {}", m.label, m.to))
                 .collect();
-            format!(
-                "{} [{}] {}",
-                state.name(),
-                state.sender().unwrap_or("end"),
-                moves.join(", ")
-            )
+            let sender = state
+                .sender()
+                .map_or_else(|| "end".to_owned(), |side| side.index().to_string());
+            format!("{number} [{sender}] {}", moves.join(", "))
         })
         .collect()
 }
@@ -51,24 +59,31 @@ outcome = rescue:Exited(code) / rescue:Failed(reason)
 
 #[test]
 fn a_loop_returns_to_the_state_its_rule_names() {
-    let contract = accept(RUN_COMMAND);
-    assert_eq!(contract.sides(), ["desk", "rescue"]);
+    let compiled = accept(RUN_COMMAND);
+    // `Exited` is the first label, so its sender, rescue, is side 0.
+    assert_eq!(compiled.side("rescue"), Some(Side::Zero));
+    assert_eq!(compiled.side("desk"), Some(Side::One));
     assert_eq!(
-        describe(&contract, "run_command"),
+        describe(compiled.contract(), "run_command"),
         [
-            "run_command [desk] Run -> running",
-            "running [rescue] Exited -> end, Failed -> end, Stderr -> running, Stdout -> running",
-            "end [end] ",
+            "0 [1] Run -> 1",
+            "1 [0] Exited -> 2, Failed -> 2, Stderr -> 1, Stdout -> 1",
+            "2 [end] ",
         ]
+    );
+    assert_eq!(compiled.state("run_command", "running"), Some(1));
+    assert_eq!(compiled.state("run_command", "end"), Some(2));
+    assert_eq!(
+        compiled.contract().kind("run_command").expect("kind").end(),
+        2
     );
 }
 
 #[test]
 fn step_follows_the_machine_and_refuses_what_a_state_does_not_allow() {
-    let contract = accept(RUN_COMMAND);
+    let contract = contract(RUN_COMMAND);
     let machine = contract.kind("run_command").expect("kind");
     let running = machine.step(0, "Run").expect("Run");
-    assert_eq!(machine.state("running"), Some(running));
     assert_eq!(machine.step(running, "Stdout"), Some(running));
     assert_eq!(machine.step(0, "Stdout"), None);
     let end = machine.step(running, "Exited").expect("Exited");
@@ -78,45 +93,39 @@ fn step_follows_the_machine_and_refuses_what_a_state_does_not_allow() {
 
 #[test]
 fn messages_are_known_by_label() {
-    let contract = accept(RUN_COMMAND);
+    let contract = contract(RUN_COMMAND);
     let run = contract.message("Run").expect("Run");
-    assert_eq!(run.side, "desk");
-    assert_eq!(
-        run.fields
-            .iter()
-            .map(|f| f.name.as_str())
-            .collect::<Vec<_>>(),
-        ["argv"]
-    );
+    assert_eq!(run.side, Side::One);
+    assert_eq!(run.fields, [None]);
     assert!(contract.message("Nothing").is_none());
 }
 
 #[test]
 fn a_one_way_conversation_ends_once_its_message_is_sent() {
-    let contract = accept("kind note = a:Note(text)\n");
     assert_eq!(
-        describe(&contract, "note"),
-        ["note [a] Note -> end", "end [end] "]
+        describe(&contract("kind note = a:Note(text)\n"), "note"),
+        ["0 [0] Note -> 1", "1 [end] "]
     );
 }
 
 #[test]
-fn a_state_no_rule_begins_is_named_by_what_remains() {
-    let contract = accept("kind ask = a:Ask b:Answer a:Ack\n");
+fn states_are_numbered_by_a_walk_in_label_order() {
+    let compiled = accept("kind ask = a:Ask b:Answer a:Ack\n");
     assert_eq!(
-        describe(&contract, "ask"),
+        describe(compiled.contract(), "ask"),
         [
-            "ask [a] Ask -> b:Answer a:Ack",
-            "b:Answer a:Ack [b] Answer -> a:Ack",
-            "a:Ack [a] Ack -> end",
-            "end [end] ",
+            "0 [0] Ask -> 1",
+            "1 [1] Answer -> 2",
+            "2 [0] Ack -> 3",
+            "3 [end] ",
         ]
     );
+    assert_eq!(compiled.state("ask", "b:Answer a:Ack"), Some(1));
 }
 
 #[test]
 fn a_contract_has_several_kinds_and_continuation_lines() {
-    let contract = accept(
+    let contract = contract(
         "\
 kind shell = desk:Open(name, rows, cols) attached
 attached = rescue:Output(bytes) attached / rescue:Exited(code)
@@ -128,42 +137,43 @@ kind typing = desk:Keys(name, bytes) typing / desk:Resize(name, rows, cols) typi
     assert_eq!(names, ["shell", "typing"]);
     assert_eq!(
         describe(&contract, "typing"),
-        [
-            "typing [desk] Done -> end, Keys -> typing, Resize -> typing",
-            "end [end] "
-        ]
+        ["0 [0] Done -> 1, Keys -> 0, Resize -> 0", "1 [end] "]
     );
 }
 
 #[test]
-fn repetition_and_options_build_machines_with_named_remainders() {
-    let contract = accept(
+fn states_with_one_future_are_one_state() {
+    let compiled = accept(
         "\
 kind upload = desk:Offer(name, size) (rescue:Refuse(reason) / rescue:Accept receiving)
 receiving = desk:Chunk(offset, bytes)* desk:Finish(name, hash) (rescue:Ok / rescue:Corrupt)
 ",
     );
+    // After a chunk, what remains is what `receiving` is: the two are merged.
     assert_eq!(
-        describe(&contract, "upload"),
+        describe(compiled.contract(), "upload"),
         [
-            "upload [desk] Offer -> rescue:Accept receiving / rescue:Refuse(reason)",
-            "rescue:Accept receiving / rescue:Refuse(reason) [rescue] Accept -> receiving, \
-             Refuse -> end",
-            "receiving [desk] Chunk -> desk:Chunk(offset, bytes)* desk:Finish(name, hash) \
-             (rescue:Corrupt / rescue:Ok), Finish -> rescue:Corrupt / rescue:Ok",
-            "end [end] ",
-            "desk:Chunk(offset, bytes)* desk:Finish(name, hash) (rescue:Corrupt / rescue:Ok) \
-             [desk] Chunk -> desk:Chunk(offset, bytes)* desk:Finish(name, hash) \
-             (rescue:Corrupt / rescue:Ok), Finish -> rescue:Corrupt / rescue:Ok",
-            "rescue:Corrupt / rescue:Ok [rescue] Corrupt -> end, Ok -> end",
+            "0 [1] Offer -> 1",
+            "1 [0] Accept -> 2, Refuse -> 3",
+            "2 [1] Chunk -> 2, Finish -> 4",
+            "3 [end] ",
+            "4 [0] Corrupt -> 3, Ok -> 3",
         ]
+    );
+    assert_eq!(
+        compiled.state(
+            "upload",
+            "desk:Chunk(offset, bytes)* desk:Finish(name, hash) (rescue:Corrupt / rescue:Ok)"
+        ),
+        compiled.state("upload", "receiving")
     );
 }
 
 #[test]
-fn two_writings_of_one_contract_have_one_canonical_form() {
-    let first = accept(RUN_COMMAND);
-    let second = accept(
+fn writings_that_differ_only_in_what_never_crosses_the_wire_are_one_contract() {
+    let first = contract(RUN_COMMAND);
+    let same = [
+        // Order, white space, comments, and parentheses.
         "\
 # The same contract, written differently.
 outcome = rescue:Failed(reason)
@@ -172,31 +182,136 @@ output = (rescue:Stderr(bytes) / rescue:Stdout(bytes))
 running = outcome / output running
 kind run_command = desk:Run( argv ) running
 ",
-    );
-    assert_eq!(first.canonical(), second.canonical());
-    assert_eq!(
-        first.canonical(),
+        // Rule names, side names, and field names.
         "\
-outcome = rescue:Exited(code) / rescue:Failed(reason)
-output = rescue:Stderr(bytes) / rescue:Stdout(bytes)
-kind run_command = desk:Run(argv) running
-running = outcome / output running
-"
+kind run_command = a:Run(command) busy
+busy = b:Stdout(data) busy / b:Stderr(data) busy / b:Exited(c) / b:Failed(why)
+",
+        // Repetition written two ways.
+        "kind run_command = desk:Run(argv) (rescue:Stdout(b) / rescue:Stderr(b))* \
+         (rescue:Exited(c) / rescue:Failed(r))\n",
+    ];
+    for text in same {
+        assert_eq!(contract(text), first, "{text}");
+    }
+    assert_eq!(
+        contract("kind x = a:A+ a:B\n"),
+        contract("kind x = a:A a:A* a:B\n")
+    );
+    assert_eq!(
+        contract("kind x = a:A y / a:B z\ny = b:D\nz = b:D\n"),
+        contract("kind x = a:A b:D / a:B b:D\n")
     );
 }
 
 #[test]
-fn the_canonical_form_reads_back_as_the_same_contract() {
-    let first = accept(RUN_COMMAND);
-    let again = accept(first.canonical());
-    assert_eq!(first, again);
+fn writings_that_differ_in_what_crosses_the_wire_are_different_contracts() {
+    let first = contract(RUN_COMMAND);
+    for text in [
+        RUN_COMMAND.replace("Stdout", "Output"),
+        RUN_COMMAND.replace("run_command", "run"),
+        RUN_COMMAND.replace("Stdout(bytes)", "Stdout(bytes 10)"),
+        RUN_COMMAND.replace("Run(argv)", "Run(argv, env)"),
+        RUN_COMMAND.replace(
+            "running = output running / outcome",
+            "running = output running / outcome / rescue:Lost",
+        ),
+    ] {
+        assert_ne!(contract(&text), first, "{text}");
+    }
 }
 
 #[test]
-fn a_contract_that_differs_in_a_name_is_another_contract() {
-    let first = accept(RUN_COMMAND);
-    let renamed = accept(&RUN_COMMAND.replace("running", "busy"));
-    assert_ne!(first.canonical(), renamed.canonical());
+fn nested_repetition_builds_a_finite_machine() {
+    let contract = contract("kind batches = (a:Batch b:Item* b:End)+ a:Done\n");
+    let machine = contract.kind("batches").expect("kind");
+    assert_eq!(machine.states().len(), 4);
+    let batch = machine.step(0, "Batch").expect("Batch");
+    assert_eq!(machine.step(batch, "Item"), Some(batch));
+    let between = machine.step(batch, "End").expect("End");
+    assert_eq!(machine.step(between, "Batch"), Some(batch));
+    let end = machine.step(between, "Done").expect("Done");
+    assert!(machine.states()[end].is_end());
+}
+
+#[test]
+fn declarations_are_held_by_side_number() {
+    let compiled = accept(&format!(
+        "{RUN_COMMAND}pace run_command rescue 16\ncancel run_command desk 64\n\
+         cancel run_command rescue 0\nlimit run_command 8\n"
+    ));
+    let machine = compiled.contract().kind("run_command").expect("kind");
+    let (desk, rescue) = (
+        compiled.side("desk").expect("desk"),
+        compiled.side("rescue").expect("rescue"),
+    );
+    assert_eq!(machine.pace(rescue), Some(16));
+    assert_eq!(machine.pace(desk), None);
+    assert_eq!(machine.cancel(desk), Some(64));
+    assert_eq!(machine.cancel(rescue), Some(0));
+    assert_eq!(machine.limit(), Some(8));
+    assert_eq!(
+        contract(RUN_COMMAND)
+            .kind("run_command")
+            .expect("kind")
+            .cancel(desk),
+        None
+    );
+}
+
+#[test]
+fn declarations_are_part_of_the_contract_and_their_order_is_not() {
+    let text = format!(
+        "pace run_command rescue 4\nlimit run_command 2\n{RUN_COMMAND}cancel run_command desk 8\n"
+    );
+    let first = contract(&text);
+    let reordered = contract(&format!(
+        "{RUN_COMMAND}cancel run_command desk 8\nlimit run_command 2\npace run_command rescue 4\n"
+    ));
+    assert_eq!(first, reordered);
+    for changed in [
+        text.replace("limit run_command 2", "limit run_command 3"),
+        text.replace("pace run_command rescue 4", "pace run_command rescue 5"),
+        text.replace("cancel run_command desk 8", "cancel run_command rescue 8"),
+    ] {
+        assert_ne!(contract(&changed), first, "{changed}");
+    }
+}
+
+#[test]
+fn a_side_that_only_cancels_is_side_one() {
+    let compiled = accept("kind note = a:Note(text)\ncancel note b 16\n");
+    assert_eq!(compiled.side("a"), Some(Side::Zero));
+    assert_eq!(compiled.side("b"), Some(Side::One));
+    let machine = compiled.contract().kind("note").expect("note");
+    assert_eq!(machine.cancel(Side::One), Some(16));
+    assert!(matches!(
+        refuse(&format!("{RUN_COMMAND}cancel run_command viewer 1\n")).as_slice(),
+        [Problem::TooManySides(_)]
+    ));
+    assert_eq!(
+        refuse(&format!(
+            "{RUN_COMMAND}cancel run_command desk 1\ncancel run_command desk 2\n"
+        )),
+        [Problem::DuplicateDeclaration {
+            declaration: "cancel".into(),
+            kind: "run_command".into(),
+            side: Some("desk".into())
+        }]
+    );
+}
+
+#[test]
+fn values_can_have_sizes() {
+    let contract = contract("kind put = a:Put(name 255, data 65536, note) b:Done\n");
+    assert_eq!(
+        contract.message("Put").expect("Put").fields,
+        [Some(255), Some(65536), None]
+    );
+    assert_eq!(
+        refuse("kind put = a:Put(data 1) b:Done a:Put(data 2)\n"),
+        [Problem::InconsistentMessage("Put".into())]
+    );
 }
 
 #[test]
@@ -377,19 +492,6 @@ fn errors_read_as_sentences() {
 }
 
 #[test]
-fn nested_repetition_builds_a_finite_machine() {
-    let contract = accept("kind batches = (a:Batch b:Item* b:End)+ a:Done\n");
-    let machine = contract.kind("batches").expect("kind");
-    assert_eq!(machine.states().len(), 4);
-    let batch = machine.step(0, "Batch").expect("Batch");
-    assert_eq!(machine.step(batch, "Item"), Some(batch));
-    let between = machine.step(batch, "End").expect("End");
-    assert_eq!(machine.step(between, "Batch"), Some(batch));
-    let end = machine.step(between, "Done").expect("Done");
-    assert!(machine.states()[end].is_end());
-}
-
-#[test]
 fn a_repetition_whose_sender_differs_from_what_follows_is_refused() {
     assert!(matches!(
         refuse("kind batches = (a:Batch b:Item*)+ a:Done\n").as_slice(),
@@ -403,33 +505,6 @@ running = output running / outcome
 output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
 outcome = rescue:Exited(code) / rescue:Failed(reason)
 ";
-
-#[test]
-fn a_side_can_be_paced_in_a_kind() {
-    let contract = accept(&format!("{RUN}pace run_command rescue 16\n"));
-    let machine = contract.kind("run_command").expect("kind");
-    assert_eq!(machine.pace("rescue"), Some(16));
-    assert_eq!(machine.pace("desk"), None);
-    assert!(
-        contract
-            .canonical()
-            .ends_with("pace run_command rescue 16\n")
-    );
-}
-
-#[test]
-fn pacing_is_part_of_the_canonical_form() {
-    let paced = accept(&format!(
-        "pace run_command rescue 1\n{RUN}pace run_command desk 2\n"
-    ));
-    let reordered = accept(&format!(
-        "pace run_command desk 2\npace run_command rescue 1\n{RUN}"
-    ));
-    assert_eq!(paced, reordered);
-    assert_ne!(paced, accept(RUN));
-    assert_ne!(paced, accept(&format!("{RUN}pace run_command desk 2\n")));
-    assert_eq!(accept(paced.canonical()), paced);
-}
 
 #[test]
 fn pacing_is_checked() {
@@ -471,43 +546,8 @@ fn pacing_is_checked() {
 }
 
 #[test]
-fn sides_may_be_given_the_right_to_cancel() {
-    let contract = accept(&format!(
-        "{RUN}cancel run_command desk 64\ncancel run_command rescue 0\n"
-    ));
-    let machine = contract.kind("run_command").expect("kind");
-    assert_eq!(machine.cancel("desk"), Some(64));
-    assert_eq!(machine.cancel("rescue"), Some(0));
-    assert_eq!(
-        accept(RUN)
-            .kind("run_command")
-            .expect("kind")
-            .cancel("desk"),
-        None
-    );
-
-    // A side that only cancels is a side of the contract.
-    let one_way = accept("kind note = a:Note(text)\ncancel note b 16\n");
-    assert_eq!(one_way.sides(), ["a", "b"]);
-    assert!(matches!(
-        refuse(&format!("{RUN}cancel run_command viewer 1\n")).as_slice(),
-        [Problem::TooManySides(_)]
-    ));
-    assert_eq!(
-        refuse(&format!(
-            "{RUN}cancel run_command desk 1\ncancel run_command desk 2\n"
-        )),
-        [Problem::DuplicateDeclaration {
-            declaration: "cancel".into(),
-            kind: "run_command".into(),
-            side: Some("desk".into())
-        }]
-    );
-}
-
-#[test]
 fn a_kind_can_limit_its_open_conversations() {
-    let contract = accept(&format!("{RUN}limit run_command 8\n"));
+    let contract = contract(&format!("{RUN}limit run_command 8\n"));
     assert_eq!(contract.kind("run_command").expect("kind").limit(), Some(8));
     assert_eq!(
         refuse(&format!("{RUN}limit run_command 8\nlimit run_command 9\n")),
@@ -530,41 +570,4 @@ fn a_kind_can_limit_its_open_conversations() {
             [Problem::Syntax(_)]
         ));
     }
-}
-
-#[test]
-fn values_can_have_sizes() {
-    let contract = accept("kind put = a:Put(name 255, data 65536, note) b:Done\n");
-    let fields = &contract.message("Put").expect("Put").fields;
-    let sizes: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.size)).collect();
-    assert_eq!(
-        sizes,
-        [("name", Some(255)), ("data", Some(65536)), ("note", None)]
-    );
-    assert!(
-        contract
-            .canonical()
-            .contains("a:Put(name 255, data 65536, note)")
-    );
-    assert_eq!(
-        refuse("kind put = a:Put(data 1) b:Done a:Put(data 2)\n"),
-        [Problem::InconsistentMessage("Put".into())]
-    );
-}
-
-#[test]
-fn declarations_are_part_of_the_canonical_form() {
-    let text =
-        format!("pace run_command rescue 4\nlimit run_command 2\n{RUN}cancel run_command desk 8\n");
-    let contract = accept(&text);
-    assert!(
-        contract.canonical().ends_with(
-            "cancel run_command desk 8\nlimit run_command 2\npace run_command rescue 4\n"
-        )
-    );
-    assert_eq!(accept(contract.canonical()), contract);
-    assert_ne!(
-        contract,
-        accept(&text.replace("limit run_command 2", "limit run_command 3"))
-    );
 }

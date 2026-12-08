@@ -4,7 +4,7 @@
 mod support;
 
 use contracts::wire::{Decoder, WireError, encode, longest_frame};
-use contracts::{FRAGMENT, Frame, Position, Who, check};
+use contracts::{FRAGMENT, Frame, Position, Who};
 use support::{Link, Side, flip};
 
 fn frames() -> Vec<Frame> {
@@ -143,7 +143,7 @@ pace run_command rescue 2
 
 #[test]
 fn the_longest_frame_a_contract_allows_bounds_what_its_sides_send() {
-    let contract = check::check(CONTRACT).expect("contract");
+    let contract = support::compile(CONTRACT).into_contract();
     let longest = longest_frame(&contract);
     for frame in [
         Frame::Message {

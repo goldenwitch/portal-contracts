@@ -1,114 +1,82 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The checker: judges a contract before a member uses it. It is a library of its own, with no
-//! I/O and no async, so a minter, a build, or a member loading its key can use it without a
-//! runtime.
+//! The checker: reads a contract in its one encoding, which `spec/encoding.md` defines, and
+//! refuses any input that is not that encoding. It is a library of its own, with no I/O and no
+//! async, so a minter, a build, or a member loading its key can use it without a runtime.
 //!
-//! [`check`] reads a contract written in the [notation](crate#notation) below, and either returns
-//! the [`Contract`], with the state machine of each kind of conversation it defines, or each
-//! [`Error`] it found. A contract it returns meets the conditions the protocol layer's foundation
-//! puts on its machines:
-//!
-//! - each state that is not an end has one side that may send, and the messages leaving it have
-//!   distinct labels;
-//! - an end has no messages leaving it, so a conversation that reaches one has ended;
-//! - an end can be reached from each state;
-//! - the machines are finite: a rule refers to itself, or to a rule that leads back to it, only
-//!   as the last thing it does, and only after a message.
-//!
-//! # Notation
-//!
-//! ```text
-//! # A comment runs to the end of its line.
-//! kind run_command = desk:Run(argv) running
-//! running = output running / outcome
-//! output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
-//! outcome = rescue:Exited(code) / rescue:Failed(reason)
-//! ```
-//!
-//! A rule starts at the beginning of a line, and a line that starts with white space continues
-//! the rule above it. `kind` marks a rule as a kind of conversation. A message is a side, a
-//! colon, a label, and optionally its fields in parentheses. Sequence is juxtaposition,
-//! alternatives are separated by `/`, `*`, `+` and `?` repeat or make optional what they follow,
-//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, and `precede` are reserved.
-//!
-//! A state that a rule begins is named by the rule; the state a conversation finishes in is
-//! `end`; any other state is named by what remains of the conversation from it, in canonical
-//! form.
-//!
-//! A field can say the most bytes its value may take, after its name: `Stdout(bytes 65536)`.
-//!
-//! Four kinds of line declare more about a kind of conversation:
-//!
-//! - `cancel kind side reason`: `side` may cancel conversations of `kind`, with a reason of at
-//!   most `reason` bytes. A side without one may not; a side that only cancels is a side of the
-//!   contract too.
-//! - `limit kind most`: at most `most` conversations of `kind` are open at once.
-//! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
-//!   takes precedence over. A side keeps room in the session's window for each conversation of
-//!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). A kind
-//!   that takes precedence needs a limit, and no kind takes precedence over itself through any
-//!   chain of these lines.
-//! - `pace kind side window`, below.
-//!
-//! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:
-//! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
-//! The peer may grant at most `window` messages beyond those it has consumed, and starts with
-//! `window` granted, so the side's first message does not wait for a grant.
-//!
-//! ```text
-//! cancel run_command desk 64
-//! limit run_command 8
-//! pace run_command rescue 16
-//! precede run_command upload
-//! ```
+//! - [`read`] takes a contract's bytes and returns the [`Contract`], with the state machine of
+//!   each kind of conversation it defines, or the first rule the bytes break.
+//! - [`Draft`] describes machines in any form, and [`Draft::canonical`] turns it into the one
+//!   contract it means: it drops unreachable states, merges equivalent ones, numbers them, and
+//!   orders everything as the encoding asks.
+//! - [`notation`] is a grammar for writing drafts by hand, for tests and tools. It is not part
+//!   of the contract: two writings of one contract read as the same bytes.
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+mod canonical;
 mod capped;
-mod machine;
+mod encoding;
+mod graph;
+pub mod notation;
 mod session;
-mod syntax;
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-    vec::Vec,
-};
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 
+pub use canonical::{Canonical, Draft, DraftKind, DraftMessage, DraftState};
 pub use capped::{Capped, Uncapped};
+pub use encoding::read;
 pub use session::{Session, SessionCapped, Unfit};
-pub use syntax::{Field, Message};
 
-/// Reads and judges a contract.
-///
-/// # Errors
-///
-/// Returns each problem found, with the line it was found on where it has one. A contract with a
-/// problem in its notation is not judged further.
-pub fn check(text: &str) -> Result<Contract, Vec<Error>> {
-    let grammar = syntax::parse(text)?;
-    machine::judge(&grammar)
+/// One of a contract's two sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Side {
+    /// Side 0: the side that sends the message whose label comes first.
+    Zero,
+    /// Side 1, which may send nothing.
+    One,
 }
 
-/// A contract the checker accepted.
+impl Side {
+    /// Both sides, in order.
+    pub const BOTH: [Side; 2] = [Side::Zero, Side::One];
+
+    /// The other side.
+    #[must_use]
+    pub fn other(self) -> Self {
+        match self {
+            Self::Zero => Self::One,
+            Self::One => Self::Zero,
+        }
+    }
+
+    /// The side's number, 0 or 1.
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Zero => 0,
+            Self::One => 1,
+        }
+    }
+}
+
+impl fmt::Display for Side {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "side {}", self.index())
+    }
+}
+
+/// A contract the checker accepted, with its encoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
-    sides: Vec<String>,
-    messages: BTreeMap<String, Message>,
+    messages: Vec<Message>,
     kinds: Vec<Machine>,
-    canonical: String,
+    bytes: Vec<u8>,
 }
 
 impl Contract {
-    /// The sides the contract names, in order of name.
-    #[must_use]
-    pub fn sides(&self) -> &[String] {
-        &self.sides
-    }
-
     /// The machine of each kind of conversation, in order of name.
     #[must_use]
     pub fn kinds(&self) -> &[Machine] {
@@ -121,10 +89,19 @@ impl Contract {
         self.kinds.iter().find(|kind| kind.name == name)
     }
 
-    /// The message of this label: which side sends it, and its fields.
+    /// The contract's messages, in order of label.
+    #[must_use]
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// The message of this label.
     #[must_use]
     pub fn message(&self, label: &str) -> Option<&Message> {
-        self.messages.get(label)
+        self.messages
+            .binary_search_by(|m| m.label.as_bytes().cmp(label.as_bytes()))
+            .ok()
+            .map(|at| &self.messages[at])
     }
 
     /// What the peer can make `side` hold, if the contract is capped for it, or each reason it
@@ -136,29 +113,41 @@ impl Contract {
     ///
     /// Returns each kind of conversation, or value, that keeps the contract from being capped
     /// for this side.
-    pub fn capped(&self, side: &str) -> Result<Capped, Vec<Uncapped>> {
+    pub fn capped(&self, side: Side) -> Result<Capped, Vec<Uncapped>> {
         capped::capped(self, side)
     }
 
-    /// The contract in canonical form: two writings of one contract have the same canonical
-    /// form, and two contracts that differ in a name do not.
+    /// The contract's encoding: two contracts are the same exactly when their encodings are.
     #[must_use]
-    pub fn canonical(&self) -> &str {
-        &self.canonical
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
-/// The state machine of a kind of conversation. Its first state is the one a conversation of
-/// the kind starts in.
+/// A message: its label, the side that sends it, and the size of each of its fields, in order:
+/// the most bytes its value may take, or none where its value may take any length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Its label.
+    pub label: String,
+    /// The side that sends it.
+    pub side: Side,
+    /// Each field's size, in order.
+    pub fields: Vec<Option<u32>>,
+}
+
+/// The state machine of a kind of conversation. Its state 0 is the one a conversation of the
+/// kind starts in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
     name: String,
     states: Vec<State>,
-    pacing: BTreeMap<String, u32>,
-    cancelling: BTreeMap<String, u32>,
+    end: usize,
+    cancelling: [Option<u32>; 2],
+    pacing: [Option<u32>; 2],
     limit: Option<u32>,
-    /// The kinds this one takes precedence over, as its `precede` lines name them.
-    below: BTreeSet<String>,
+    /// The kinds this one takes precedence over directly.
+    below: Vec<String>,
 }
 
 impl Machine {
@@ -168,25 +157,31 @@ impl Machine {
         &self.name
     }
 
-    /// The machine's states; the first is its initial state.
+    /// The machine's states, by number; state 0 is its initial state.
     #[must_use]
     pub fn states(&self) -> &[State] {
         &self.states
+    }
+
+    /// The number of the kind's end: its one state no message leaves.
+    #[must_use]
+    pub fn end(&self) -> usize {
+        self.end
     }
 
     /// The window that paces this side's messages in conversations of the kind, if they are
     /// paced: the most messages its peer may grant beyond those it has consumed, and the credit
     /// the side starts with.
     #[must_use]
-    pub fn pace(&self, side: &str) -> Option<u32> {
-        self.pacing.get(side).copied()
+    pub fn pace(&self, side: Side) -> Option<u32> {
+        self.pacing[side.index()]
     }
 
     /// Whether this side may cancel conversations of the kind, and if so the most bytes its
     /// reason may take.
     #[must_use]
-    pub fn cancel(&self, side: &str) -> Option<u32> {
-        self.cancelling.get(side).copied()
+    pub fn cancel(&self, side: Side) -> Option<u32> {
+        self.cancelling[side.index()]
     }
 
     /// The most conversations of the kind that may be open at once, if the contract says.
@@ -195,15 +190,9 @@ impl Machine {
         self.limit
     }
 
-    /// The kinds this one takes precedence over directly, as its `precede` lines name them.
+    /// The kinds this one takes precedence over directly.
     pub fn precedes(&self) -> impl Iterator<Item = &str> {
         self.below.iter().map(String::as_str)
-    }
-
-    /// The index of the state of this name.
-    #[must_use]
-    pub fn state(&self, name: &str) -> Option<usize> {
-        self.states.iter().position(|state| state.name == name)
     }
 
     /// The state a message of this label leads to from `from`, if `from` allows it.
@@ -221,22 +210,15 @@ impl Machine {
 /// A state of a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
-    name: String,
-    sender: Option<String>,
+    sender: Option<Side>,
     moves: Vec<Move>,
 }
 
 impl State {
-    /// The state's name.
+    /// The side that may send in this state, or none for the end.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The side that may send in this state, or none for an end.
-    #[must_use]
-    pub fn sender(&self) -> Option<&str> {
-        self.sender.as_deref()
+    pub fn sender(&self) -> Option<Side> {
+        self.sender
     }
 
     /// The messages the state allows, in order of label, each with the state it leads to.
@@ -245,7 +227,7 @@ impl State {
         &self.moves
     }
 
-    /// Whether the state is an end: no message leaves it.
+    /// Whether the state is the end: no message leaves it.
     #[must_use]
     pub fn is_end(&self) -> bool {
         self.moves.is_empty()
@@ -257,14 +239,15 @@ impl State {
 pub struct Move {
     /// The message's label.
     pub label: String,
-    /// The index of the state it leads to.
+    /// The number of the state it leads to.
     pub to: usize,
 }
 
-/// A problem the checker found, with the line it was found on where it has one.
+/// A problem found with a contract or a description of one, with the line it was found on where
+/// it has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    /// The line the problem was found on.
+    /// The line the problem was found on, for a contract written in the [`notation`].
     pub line: Option<usize>,
     /// The problem.
     pub problem: Problem,
@@ -286,9 +269,11 @@ impl Error {
     }
 }
 
-/// What the checker found wrong with a contract.
+/// What was found wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
+    /// The bytes break a rule of the encoding: which.
+    Encoding(&'static str),
     /// The notation could not be read.
     Syntax(String),
     /// Two rules have this name.
@@ -302,12 +287,18 @@ pub enum Problem {
     },
     /// No kind of conversation uses this rule.
     UnusedRule(String),
-    /// The contract marks no rule as a kind of conversation.
+    /// No kind of conversation is described.
     NoKinds,
-    /// The contract names more than two sides.
+    /// The description names more than two sides.
     TooManySides(Vec<String>),
     /// Two messages with this label differ in their side or their fields.
     InconsistentMessage(String),
+    /// A move names a message the description does not have.
+    UndefinedMessage(String),
+    /// A name is not one or more ASCII letters, digits, or `_`.
+    BadName(String),
+    /// Two kinds have this name.
+    DuplicateKind(String),
     /// `rule` refers to `through`, which leads back to `rule`, somewhere other than as the last
     /// thing it does, so the grammar does not describe a finite machine.
     NotRegular {
@@ -349,16 +340,18 @@ pub enum Problem {
         /// The state.
         state: String,
     },
-    /// This kind's machine has more states than the checker will build.
+    /// A conversation of this kind would end before it is opened: its first state is an end.
+    OpensAtEnd(String),
+    /// This kind's machine has more states than the notation will build.
     TooManyStates(String),
-    /// A declaration names a kind of conversation the contract does not have.
+    /// A declaration names a kind of conversation the description does not have.
     UnknownKind {
         /// The declaration: `pace`, `cancel`, `limit`, or `precede`.
         declaration: String,
         /// The name it gives.
         kind: String,
     },
-    /// A `pace` line paces a side that sends nothing in this kind of conversation.
+    /// A declaration paces a side that sends nothing in this kind of conversation.
     PaceSilentSide {
         /// The kind of conversation.
         kind: String,
@@ -373,6 +366,13 @@ pub enum Problem {
         kind: String,
         /// The side, for a declaration about one, or the kind below, for `precede`.
         side: Option<String>,
+    },
+    /// A window or a limit of 0.
+    Zero {
+        /// The declaration: `pace` or `limit`.
+        declaration: String,
+        /// The kind of conversation.
+        kind: String,
     },
     /// These kinds take precedence over one another in a cycle.
     PrecedenceCycle(Vec<String>),
@@ -393,13 +393,14 @@ impl fmt::Display for Error {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Encoding(rule) => write!(f, "not a contract's encoding: {rule}"),
             Self::Syntax(message) => f.write_str(message),
             Self::DuplicateRule(name) => write!(f, "two rules are named `{name}`"),
             Self::UndefinedRule { rule, name } => {
                 write!(f, "`{rule}` refers to `{name}`, which no rule defines")
             }
             Self::UnusedRule(name) => write!(f, "no kind of conversation uses `{name}`"),
-            Self::NoKinds => f.write_str("no rule is marked as a kind of conversation"),
+            Self::NoKinds => f.write_str("no kind of conversation is described"),
             Self::TooManySides(sides) => {
                 write!(
                     f,
@@ -413,6 +414,12 @@ impl fmt::Display for Problem {
                     "messages labelled `{label}` differ in their side or their fields"
                 )
             }
+            Self::UndefinedMessage(label) => write!(f, "no message is labelled `{label}`"),
+            Self::BadName(name) => write!(
+                f,
+                "`{name}` is not a name: a name is one or more ASCII letters, digits, or `_`"
+            ),
+            Self::DuplicateKind(name) => write!(f, "two kinds are named `{name}`"),
             Self::NotRegular { rule, through } => write!(
                 f,
                 "`{rule}` refers to `{through}`, which leads back to `{rule}`, before the end of \
@@ -438,8 +445,11 @@ impl fmt::Display for Problem {
             Self::NoEnd { kind, state } => {
                 write!(f, "in `{kind}`, no end can be reached from state `{state}`")
             }
+            Self::OpensAtEnd(kind) => {
+                write!(f, "`{kind}` ends before a message opens it")
+            }
             Self::TooManyStates(kind) => {
-                write!(f, "`{kind}` has more states than the checker will build")
+                write!(f, "`{kind}` has more states than the notation will build")
             }
             Self::UnknownKind { declaration, kind } => write!(
                 f,
@@ -459,6 +469,9 @@ impl fmt::Display for Problem {
             Self::DuplicateDeclaration {
                 declaration, kind, ..
             } => write!(f, "`{declaration}` is declared twice for `{kind}`"),
+            Self::Zero { declaration, kind } => {
+                write!(f, "`{declaration}` for `{kind}` is at least 1")
+            }
             Self::PrecedenceCycle(kinds) => write!(
                 f,
                 "{} take precedence over one another in a cycle",
@@ -470,4 +483,9 @@ impl fmt::Display for Problem {
             ),
         }
     }
+}
+
+/// Whether a name is one or more ASCII letters, digits, or `_`.
+pub(crate) fn is_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }

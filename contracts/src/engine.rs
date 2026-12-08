@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use contracts_check::{Contract, Machine, Session};
+use contracts_check::{Contract, Machine, Session, Side};
 
 /// The most bytes of a message's values one part carries.
 pub const FRAGMENT: usize = 16384;
@@ -126,9 +126,9 @@ pub struct Sent {
 /// Where a journal entry says a conversation went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Position {
-    /// A state of the conversation's machine, by name. A state with no messages leaving it is an
-    /// end the protocol defines.
-    State(String),
+    /// A state of the conversation's machine, by number. The state no message leaves is the
+    /// kind's end.
+    State(usize),
     /// The conversation was cancelled.
     Cancelled {
         /// Who cancelled it.
@@ -231,18 +231,6 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The side an engine was asked to hold is not one the contract names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnknownSide(pub String);
-
-impl fmt::Display for UnknownSide {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the contract names no side `{}`", self.0)
-    }
-}
-
-impl std::error::Error for UnknownSide {}
-
 /// What the peer did that no single conversation can answer for, which ends the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionViolation {
@@ -256,6 +244,8 @@ pub enum SessionViolation {
     OpenedAfterClose(ConversationId),
     /// The peer's control stream carried a frame of a conversation's.
     ConversationFrameOnControl,
+    /// The peer sent a second close.
+    SecondClose,
     /// The peer's control stream carried bytes that do not read as frames.
     UnreadableControl,
 }
@@ -281,6 +271,7 @@ impl fmt::Display for SessionViolation {
             Self::OpenedAfterClose(id) => {
                 write!(f, "a conversation was opened after the peer closed, {id:?}")
             }
+            Self::SecondClose => f.write_str("the peer closed twice"),
             Self::ConversationFrameOnControl => {
                 f.write_str("the peer's control stream carried a conversation's frame")
             }
@@ -361,7 +352,7 @@ struct Parked {
 /// One member's side of a session.
 pub struct Engine {
     contract: Contract,
-    me: String,
+    me: Side,
     conversations: BTreeMap<ConversationId, Conversation>,
     /// The next number this side gives a conversation it opens.
     next_mine: u64,
@@ -397,19 +388,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// An engine for the side of `contract` named `me`. In a contract that names one side, the
-    /// side it does not name is any other.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a side the contract does not name, unless the contract names one side.
-    pub fn new(contract: Contract, me: &str) -> Result<Self, UnknownSide> {
-        if contract.sides().len() > 1 && !contract.sides().iter().any(|side| side == me) {
-            return Err(UnknownSide(me.to_owned()));
-        }
-        Ok(Self {
+    /// An engine for side `me` of `contract`.
+    #[must_use]
+    pub fn new(contract: Contract, me: Side) -> Self {
+        Self {
             contract,
-            me: me.to_owned(),
+            me,
             conversations: BTreeMap::new(),
             next_mine: 0,
             peer_below: 0,
@@ -427,7 +411,7 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
-        })
+        }
     }
 
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
@@ -456,7 +440,7 @@ impl Engine {
         &self.contract
     }
 
-    fn who(&self, side: &str) -> Who {
+    fn who(&self, side: Side) -> Who {
         if side == self.me { Who::Me } else { Who::Peer }
     }
 
@@ -490,33 +474,26 @@ impl Engine {
         &self.contract.kinds()[conversation.kind]
     }
 
-    /// The side the contract names that is not this one, if it names one.
-    fn peer_side(&self) -> Option<&str> {
-        self.contract
-            .sides()
-            .iter()
-            .map(String::as_str)
-            .find(|side| *side != self.me)
+    /// The other side.
+    fn peer_side(&self) -> Side {
+        self.me.other()
     }
 
     /// A conversation of a kind, in its initial state, with the credit each side starts with.
     fn fresh(&self, kind: usize) -> Conversation {
         let machine = &self.contract.kinds()[kind];
-        let paced = machine.pace(&self.me).map(|window| Paced {
+        let paced = machine.pace(self.me).map(|window| Paced {
             window: window.into(),
             sent: 0,
             limit: window.into(),
         });
-        let pacing = self
-            .peer_side()
-            .and_then(|side| machine.pace(side))
-            .map(|window| Pacing {
-                window: window.into(),
-                received: 0,
-                consumed: 0,
-                granted: window.into(),
-                announced: window.into(),
-            });
+        let pacing = machine.pace(self.peer_side()).map(|window| Pacing {
+            window: window.into(),
+            received: 0,
+            consumed: 0,
+            granted: window.into(),
+            announced: window.into(),
+        });
         Conversation {
             kind,
             state: 0,
@@ -680,7 +657,7 @@ impl Engine {
             && fields
                 .iter()
                 .zip(lengths)
-                .all(|(field, &length)| field.size.is_none_or(|most| length <= u64::from(most)));
+                .all(|(size, &length)| size.is_none_or(|most| length <= u64::from(most)));
         fit.then_some(to)
     }
 
@@ -753,7 +730,7 @@ impl Engine {
         let conversation = self.live(id)?;
         let most = self
             .machine(conversation)
-            .cancel(&self.me)
+            .cancel(self.me)
             .ok_or(Refusal::MayNotCancel(id))?;
         if reason.len() > most as usize {
             return Err(Refusal::ReasonTooLong(id));
@@ -996,19 +973,20 @@ impl Engine {
     fn take_control(&mut self, frame: Frame) -> Result<(), SessionViolation> {
         match frame {
             Frame::Close { opened } => {
-                if self.peer_closed.is_none() {
-                    if self
-                        .peer_below
-                        .max(self.peer_seen.last().map_or(0, |n| n + 1))
-                        > opened
-                    {
-                        return Err(SessionViolation::OpenedAfterClose(ConversationId {
-                            opener: Who::Peer,
-                            number: opened,
-                        }));
-                    }
-                    self.peer_closed = Some(opened);
+                if self.peer_closed.is_some() {
+                    return Err(SessionViolation::SecondClose);
                 }
+                if self
+                    .peer_below
+                    .max(self.peer_seen.last().map_or(0, |n| n + 1))
+                    > opened
+                {
+                    return Err(SessionViolation::OpenedAfterClose(ConversationId {
+                        opener: Who::Peer,
+                        number: opened,
+                    }));
+                }
+                self.peer_closed = Some(opened);
                 Ok(())
             }
             Frame::Fatal => {
@@ -1042,9 +1020,7 @@ impl Engine {
             } if conversation.partial.is_none() => self.begin(id, label, lengths),
             Frame::Part(bytes) => self.take_part(id, &bytes),
             Frame::Cancel { reason } => {
-                let most = self
-                    .peer_side()
-                    .and_then(|side| self.machine(conversation).cancel(side));
+                let most = self.machine(conversation).cancel(self.peer_side());
                 if most.is_some_and(|most| reason.len() <= most as usize) {
                     self.conversations.get_mut(&id).expect("open").partial = None;
                     self.end(
@@ -1212,13 +1188,12 @@ impl Engine {
 
     fn advance(&mut self, id: ConversationId, to: usize, sent: Sent) {
         let kind = self.conversations[&id].kind;
-        let target = &self.contract.kinds()[kind].states()[to];
-        let (name, end) = (target.name().to_owned(), target.is_end());
+        let end = self.contract.kinds()[kind].states()[to].is_end();
         let conversation = self.conversations.get_mut(&id).expect("conversation");
         conversation.state = to;
         conversation.ended = end;
         conversation.journal.push_back(Entry {
-            to: Position::State(name),
+            to: Position::State(to),
             message: Some(sent),
         });
     }
@@ -1232,11 +1207,18 @@ impl Engine {
     }
 
     /// Ends a conversation as a violation this side found. Its frames not yet written are
-    /// dropped, and its stream is reset once its journal has been taken.
+    /// dropped, and its stream is reset once its journal has been taken. A conversation of this
+    /// side's whose opening has not been written keeps the opening, without its values, so that
+    /// the conversation has its stream and the peer learns of its end.
     fn violate(&mut self, id: ConversationId) {
         self.end(id, Position::Violation { found_by: Who::Me });
         let conversation = self.conversations.get_mut(&id).expect("conversation");
+        let opening = match conversation.outgoing.front() {
+            Some(Frame::Message { opens: Some(_), .. }) => conversation.outgoing.pop_front(),
+            _ => None,
+        };
         conversation.outgoing.clear();
+        conversation.outgoing.extend(opening);
         conversation.partial = None;
         conversation.reset = true;
     }
@@ -1399,7 +1381,7 @@ impl Engine {
     /// The open conversations where it is this side's move and the peer's credit allows a
     /// message, each with the state it is in.
     #[must_use]
-    pub fn awaiting_me(&self) -> Vec<(ConversationId, &str)> {
+    pub fn awaiting_me(&self) -> Vec<(ConversationId, usize)> {
         self.conversations
             .iter()
             .filter(|(_, c)| !c.ended)
@@ -1407,7 +1389,7 @@ impl Engine {
             .filter_map(|(id, c)| {
                 let state = &self.machine(c).states()[c.state];
                 (state.sender().map(|side| self.who(side)) == Some(Who::Me))
-                    .then_some((*id, state.name()))
+                    .then_some((*id, c.state))
             })
             .collect()
     }

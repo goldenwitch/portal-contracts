@@ -14,7 +14,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use crate::{Contract, Machine};
+use crate::{Contract, Machine, Side};
 
 /// The numbers a capped contract gives a side, over each schedule the contract allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,49 +30,44 @@ pub struct Capped {
 /// Why a contract is not capped for a side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Uncapped {
-    /// The peer sends in this kind of conversation, which has no limit.
+    /// The peer sends in, or may cancel, this kind of conversation, which has no limit.
     NoLimit(String),
-    /// A value the peer sends has no largest size.
+    /// A field of the message of this label, which the peer sends, has no size: its index.
     Unsized {
         /// The message's label.
         label: String,
-        /// The field.
-        field: String,
+        /// The field's index.
+        field: usize,
     },
     /// In this kind of conversation, the side does not pace the peer, and a loop carries the
     /// peer's messages.
     Unpaced(String),
-    /// The contract names two sides, and this is neither.
-    UnknownSide(String),
 }
 
-pub(crate) fn capped(contract: &Contract, side: &str) -> Result<Capped, Vec<Uncapped>> {
-    if contract.sides.len() > 1 && !contract.sides.iter().any(|s| s == side) {
-        return Err(vec![Uncapped::UnknownSide(String::from(side))]);
-    }
-    let peer = contract.sides.iter().find(|s| *s != side);
+pub(crate) fn capped(contract: &Contract, side: Side) -> Result<Capped, Vec<Uncapped>> {
+    let peer = side.other();
     let mut problems = Vec::new();
     let mut largest_message = 0u64;
     let (mut most_conversations, mut most_held) = (0u64, 0u64);
 
     // Each value the peer sends, wherever it sends it, needs a largest size.
     let size = |label: &str| -> Option<u64> {
-        let message = contract.messages.get(label)?;
+        let message = contract.message(label)?;
         message
             .fields
             .iter()
-            .map(|field| field.size.map(u64::from))
+            .map(|field| field.map(u64::from))
             .sum()
     };
-    for message in contract.messages.values() {
-        if Some(&message.side) != peer {
+    for message in &contract.messages {
+        if message.side != peer {
             continue;
         }
-        for field in &message.fields {
-            if field.size.is_none() {
+        for (field, size) in message.fields.iter().enumerate() {
+            if size.is_none() {
                 problems.push(Uncapped::Unsized {
                     label: message.label.clone(),
-                    field: field.name.clone(),
+                    field,
                 });
             }
         }
@@ -80,22 +75,15 @@ pub(crate) fn capped(contract: &Contract, side: &str) -> Result<Capped, Vec<Unca
             largest_message = largest_message.max(bytes);
         }
     }
-    let Some(peer) = peer else {
-        return Ok(Capped {
-            largest_message: 0,
-            most_conversations: 0,
-            most_held: 0,
-        });
-    };
 
     for machine in &contract.kinds {
         let weight = |label: &str| -> Option<u64> {
-            (contract.messages.get(label)?.side == *peer).then(|| size(label).unwrap_or(0))
+            (contract.message(label)?.side == peer).then(|| size(label).unwrap_or(0))
         };
         let sends = machine
             .states
             .iter()
-            .any(|state| state.sender.as_deref() == Some(peer.as_str()));
+            .any(|state| state.sender == Some(peer));
         let reason = machine.cancel(peer).map(u64::from);
         if let Some(reason) = reason {
             largest_message = largest_message.max(reason);

@@ -13,9 +13,9 @@ conversation's journal records.
 
 - The contract a member runs is the one its group's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
-  carry, in its canonical encoding ([*Decisions*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)). `group_key` covers
-  them, so both members of a session hold the same contract, and nothing on
-  the wire carries it.
+  carry, in its [encoding](encoding.md). `group_key` covers them, so both
+  members of a session hold the same contract, and nothing on the wire
+  carries it.
 - A contract has two sides, 0 and 1. Each member holds one, as its
   application chooses, and the two members MUST hold different sides. Two
   members that hold the same side are found out when one of them opens a
