@@ -7,11 +7,9 @@ memory its peer can make it hold
 conditions and the numbers. The library reports, for each contract and side,
 either the numbers or every reason the contract is not capped.
 
-Throughout, `x` is the side that computes, and `p` is its peer: the other
-side the contract names, or, in a contract that names one side other than
-`x`, that side. A contract that names only `x` lets its peer send nothing,
-and its numbers are all 0. A side the contract does not name, in a contract
-that names two, is reported as such.
+Throughout, `x` is the side that computes, 0 or 1, and `p` is the other. A
+contract whose side `p` sends nothing and cancels nothing gives `x` numbers
+that are all 0.
 
 ## Conditions
 
@@ -21,7 +19,7 @@ reported, naming what it names:
 - **Unsized.** A field of a message `p` sends has no size. Every message of
   `p`'s in the contract counts, whichever kinds it appears in.
 - **No limit.** `p` sends in, or may cancel, conversations of a kind that
-  has no `limit`.
+  has no limit.
 - **Unpaced.** In a kind with a limit, a message of `p`'s lies on a cycle of
   the kind's machine, and `x` does not pace `p` there.
 
@@ -35,16 +33,18 @@ which `p` sends or may cancel:
 - $\mathrm{path}(k)$, where no message of `p`'s lies on a cycle of `k`, is
   the greatest sum of the weights of `p`'s messages along any path of moves
   from `k`'s initial state.
-- $\mathrm{paced}(k) = w \cdot \mathrm{largest}(k)$, where `pace k p w`.
+- $\mathrm{paced}(k) = w \cdot \mathrm{largest}(k)$, where `x` paces `p` in
+  `k` with window $w$.
 - $\mathrm{conversation}(k)$ is the lesser of $\mathrm{paced}(k)$ and
-  $\mathrm{path}(k)$, whichever of them exist, plus $r$ where `cancel k p r`.
+  $\mathrm{path}(k)$, whichever of them exist, plus $r_k$ where `p` may cancel
+  `k` with a reason of at most $r_k$ bytes.
 
 Then:
 
 ```math
 \begin{aligned}
 \mathrm{largest\_message} &= \max\big(\{\text{weight of each of } p\text{'s messages}\} \cup
-  \{r : \texttt{cancel}\ k\ p\ r\}\big) \\
+  \{r_k : p \text{ may cancel } k\}\big) \\
 \mathrm{most\_conversations} &= \textstyle\sum_k \mathrm{limit}(k) \\
 \mathrm{most\_held} &= \textstyle\sum_k \mathrm{limit}(k) \cdot \mathrm{conversation}(k)
 \end{aligned}

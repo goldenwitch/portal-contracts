@@ -11,15 +11,15 @@ conversation's journal records.
 
 ## Sides and contracts
 
-- Both members MUST hold contracts with one
-  [canonical form](notation.md#canonical-form), accepted by the
-  [checker](machines.md), and MUST hold different sides of it. Which contract
-  and which side are the application's choice. Nothing on the wire carries the
-  contract. A contract carried in the group's
+- The contract a member runs is the one its group's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
-  is the same for both members, since `group_key` covers them.
-- In a contract that names one side, the member that does not hold it holds
-  the other.
+  carry, in its canonical encoding ([*Decisions*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)). `group_key` covers
+  them, so both members of a session hold the same contract, and nothing on
+  the wire carries it.
+- A contract has two sides, 0 and 1. Each member holds one, as its
+  application chooses, and the two members MUST hold different sides. Two
+  members that hold the same side are found out when one of them opens a
+  conversation ([*Violations of the session*](#violations-of-the-session)).
 - "This side" is the member following these rules, and "the peer" is the
   other. A side's *move* is a state whose sender is that side.
 
@@ -141,7 +141,8 @@ A side opens a conversation of a kind by sending its first message in an
 
 ## Credit
 
-A line `pace k s w` paces side `s` in conversations of kind `k`
+Where a contract paces side `s` in conversations of kind `k`, with window
+`w`, credit paces `s`'s messages
 ([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
 
 - `s`'s messages are numbered from 1 in the order it sends them, the
@@ -167,8 +168,8 @@ receiver has not read, is beside it.
 
 ## Cancellation
 
-A line `cancel k s r` lets side `s` cancel conversations of kind `k` with a
-reason of at most `r` bytes
+A contract can let side `s` cancel conversations of kind `k`, with a reason
+of at most `r` bytes
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MAY cancel an open conversation only where the contract lets it,
@@ -196,8 +197,10 @@ own application, broke the contract in it
 - A side that finds a violation in a conversation ends it as a violation
   this side found, drops the conversation's frames it has not yet written and
   the part of a message in progress, and resets the conversation's stream with
-  code 1 once the conversation's journal has been taken. A conversation of
-  this side's of which no frame was written has no stream to reset.
+  code 1 once the conversation's journal has been taken. In a conversation
+  this side opened whose `Opening` has not yet been written, it first writes
+  the `Opening`, without its `Part`s, so that the conversation has its stream
+  and the peer learns of its end.
 - A conversation whose stream the peer resets, with any code, ends on this
   side, if it is open there, as a violation the peer found. Code 1 is the
   only code this specification gives.
@@ -222,14 +225,14 @@ enters, in order, once for each
 ([*The journal is minimal*](../proposals/contracts.md#the-journal-is-minimal)).
 An entry is:
 
-- a state of the machine, by name, and the message that led there: who sent
-  it, its label, and its values; or
+- a state of the machine, by its number, and the message that led there: who
+  sent it, its label, and its values; or
 - one of the library's ends, with no message: **cancelled**, with who
   cancelled and the reason; **violation**, with who found it; or **lost**.
 
-On each side, a conversation enters one end and enters nothing after it: the
-state `end`, or one of the library's three. The application takes the
-entries in order.
+On each side that took it, a conversation enters one end and enters nothing
+after it: its kind's end, or one of the library's three. The application takes
+the entries in order.
 
 ## Ending a stream
 
@@ -241,7 +244,8 @@ where this side found a violation, resets the stream as
 
 ## Limits
 
-A line `limit k n` lets at most `n` conversations of kind `k` be open at once
+Where a contract limits kind `k` to `n`, at most `n` conversations of `k` are
+open at once
 ([*Sizes and limits*](../proposals/contracts.md#sizes-and-limits)).
 
 - The side that opened a conversation counts it until Portal reports its
@@ -253,8 +257,9 @@ A line `limit k n` lets at most `n` conversations of kind `k` be open at once
 - An `Opening` that arrives while this side counts `n` conversations of its
   kind waits, its stream read no further than that first frame, until the
   count falls. Openings that wait are taken in the order they arrived, each
-  once its kind has room. An opening the peer resets while it waits is
-  dropped, and never becomes a conversation on this side.
+  once its kind has room. An opening that ends while it waits, because the
+  peer resets its stream or the session ends, was never taken: it is dropped,
+  and leaves no entry on this side.
 
 Portal answers a reset on its own, so a stream can be done for its opener
 while the other side still counts the conversation. The wait keeps the other
@@ -262,7 +267,7 @@ side within the limit then too.
 
 ## Precedence
 
-`precede` lines keep room in the session's window, `session_window_bytes`,
+Precedence keeps room in the session's window, `session_window_bytes`,
 for the kinds that take precedence
 ([*Precedence*](../proposals/contracts.md#precedence)). With the community's
 `stream_window_bytes` and `session_window_bytes`:
@@ -273,7 +278,7 @@ for the kinds that take precedence
 ```
 
 where `a` ranges over the kinds that take precedence over `k` through any
-chain of `precede` lines. A kind with nothing above it has a reserve of 0.
+chain. A kind with nothing above it has a reserve of 0.
 
 - The precedence of a contract *fits* a community when, for each kind `k`,
   $`\mathrm{reserve}(k) + \mathtt{stream\_window\_bytes} \le \mathtt{session\_window\_bytes}`$. A side MUST NOT run a contract whose
@@ -295,12 +300,11 @@ A side closes when its application closes it. It then opens no more
 conversations, and lets those open on its side end.
 
 - A side that closes sends `Close(opened)` on its control stream, once, where
-  `opened` is the number of streams it opened for conversations. It MUST NOT
-  open a stream after it.
+  `opened` is the number of conversations it opened, each on a stream of its
+  own. It MUST NOT open a stream after it.
 - A `Close` from the peer allows its streams numbered up to `opened` plus 1.
   A stream of the peer's numbered past that, arriving before or after the
-  `Close`, is a violation of the session. A `Close` after the first is
-  ignored.
+  `Close`, is a violation of the session, and so is a second `Close`.
 - A side closes Portal's session once it has sent its `Close`, holds the
   peer's, every stream that the peer's `Close` allows has arrived, no opening
   waits, and it holds no conversation: each has ended on this side, its
@@ -318,7 +322,8 @@ take each of these as a violation of the session:
   an `Opening`, or the stream is unreadable before it;
 - an `Opening` names a kind the contract does not have, or a kind whose
   initial state the peer is not the sender of;
-- a stream of the peer's is numbered past what its `Close` allows;
+- a stream of the peer's is numbered past what its `Close` allows, or the
+  peer sends a second `Close`;
 - the peer's control stream carries a frame other than `Close` or `Fatal`,
   or is unreadable.
 

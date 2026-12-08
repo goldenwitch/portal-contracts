@@ -15,10 +15,10 @@ agreed on when they were minted, carried as
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md).
 Contracts are an
 [extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
-built on what a `PortalKey` and a session expose. Which contract a member
-runs over a portal, and which of its sides the member holds, is the
-application's choice, as is where it keeps them, such as in its group's
-extensions.
+built on what a `PortalKey` and a session expose. The contract a member runs
+over a portal is the one its group's extensions carry, which `group_key`
+covers, so members that hold different contracts cannot find each other.
+Which of its sides the member holds is the application's choice.
 
 The library has two layers. The protocol layer is a way to write protocols
 down, a checker that judges a protocol before it is used, and a runtime that
@@ -194,12 +194,12 @@ same runtime, unchanged between them.
 
 A protocol writes each kind of conversation it has as a state machine: its
 states, which side may send in each state, which messages it may send there
-and the state each leads to, and which states are ends. Each state that is not
-an end has one side that may send, and the messages leaving a state have
-distinct labels. A conversation is opened by sending its first message, so the
-side that moves in its initial state is the side that opens it. A protocol
-that fails a conversation says so with a message of its own, after which the
-conversation ends.
+and the state each leads to, and its end, the state no message leaves. Each
+state that is not the end has one side that may send, and the messages leaving
+a state have distinct labels. A conversation is opened by sending its first
+message, so the side that moves in its initial state is the side that opens
+it. A protocol that fails a conversation says so with a message of its own,
+after which the conversation ends.
 
 *Shown by:* a one-way conversation, which ends for its sender once the
 message is sent and for its receiver once it arrives; and a request whose
@@ -252,9 +252,10 @@ of the kinds above a stream's window, `stream_window_bytes`. So a backlog in
 kinds below does not make the kinds above wait for room. This needs a limit on
 each kind that takes precedence, and room for them that fits within the
 window; a contract whose precedence does not fit its community is reported,
-naming the kinds. Precedence has no cycles, and kinds at one level share what
-is left. Precedence orders what may be sent: a message waiting for credit
-waits for credit first.
+naming the kinds, and is not run in it, since the kinds below would wait for
+room that cannot be left. Precedence has no cycles, and kinds at one level
+share what is left. Precedence orders what may be sent: a message waiting for
+credit waits for credit first.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
@@ -356,7 +357,8 @@ sent.
 - a machine with a state from which no end can be reached, checked without
   lost, is not accepted, and neither is one with a transition to a state it
   does not have;
-- across the demonstrations, each conversation reaches one end on each side,
+- across the demonstrations, each conversation reaches one end on each side
+  that took it,
   including when a behavior or a source fails, when the peer cancels, and
   when the session ends; after both sides close and the conversations open
   then reach their ends, no conversation is open on either side. When the
@@ -391,9 +393,10 @@ application keeps it within bounds by how it grants credit.
 *Shown by:* for each capped protocol of part A, the numbers are computed
 before the session; the peer written to break the contract, sending as fast as
 it can, does not take the member past them; a member whose behaviors are all
-still running goes on reading messages. A protocol with a conversation that
-has no pacing, or a value with no largest size, is reported as not capped,
-naming it.
+still running goes on reading messages. A protocol is reported as not capped,
+naming the reason, where the peer's messages lie on a loop the member does not
+pace, where the peer sends in a kind with no limit, or where a value has no
+largest size.
 
 #### Fit
 
@@ -440,10 +443,10 @@ so the protocol layer promises no progress across conversations; parts that
 each make progress can still deadlock together when the application waits
 across them (Coppo et al.).
 
-*Shown by:* a contract composed of a capped part and a part without pacing is
-reported as not capped, naming the second part; a contract whose parts are
-each within a ceiling's bound on memory, but together are past it, is
-reported as past it.
+*Shown by:* a contract composed of a capped part and a part whose loop has no
+pacing is reported as not capped, naming the second part; a contract whose
+parts are each within a ceiling's bound on memory, but together are past it,
+is reported as past it.
 
 ## What the protocol layer offers the behavior layer
 
@@ -513,9 +516,11 @@ tool's, outside the contract.
   The journal reports states by these numbers, and sources bind to them.
 - **Only names that cross the wire.** A conversation's stream carries its
   kind's name and its messages' labels, and those are the contract's names.
-  Values travel by position, so a message's fields are their sizes, in order.
-  The two sides are side 0, which sends the message whose label comes first,
-  and side 1; a member holds a side by its number.
+  A label names one message in the whole contract, with the side that sends
+  it and its fields, wherever it appears. Values travel by position, so a
+  message's fields are their sizes, in order. A contract has two sides: side
+  0, which sends the message whose label comes first, and side 1, which may
+  send nothing. A member holds a side by its number.
 - **Declarations as their effect.** Cancellation, pacing, and limits are as
   declared. Precedence is held as its transitive reduction, since a kind takes
   precedence over every kind it reaches through a chain.
@@ -563,8 +568,11 @@ rejoin, so contracts frame one conversation's messages on each stream.
 - **Violations.** A side that finds a violation in a conversation resets its
   stream with the code the specification gives violations, and a reset with
   that code ends the conversation on the other side as a violation the peer
-  found. A frame a conversation's stream cannot read is a violation of that
-  conversation.
+  found. A side that finds one in a conversation it opened, before the
+  conversation's opening is written, first writes the opening without its
+  values, as for a cancellation, so that the conversation has its stream and
+  the peer learns of its end. A frame a conversation's stream cannot read is a
+  violation of that conversation.
 - **Limits.** A conversation counts against its kind's limit on its opener's
   side until Portal reports its stream done, and on the other side until it
   has ended there and its journal has been taken. A side reads a
@@ -572,7 +580,9 @@ rejoin, so contracts frame one conversation's messages on each stream.
   half only once the conversation has ended there and its journal has been
   taken. An opening that arrives while the receiving side counts its kind at
   the limit waits, read no further than its first frame, until that count
-  falls. Portal answers a reset on its own, so a reset can make a stream done
+  falls. An opening that ends while it waits, by a reset or by the session
+  ending, was never taken, and leaves nothing on that side, which never acted
+  on it. Portal answers a reset on its own, so a reset can make a stream done
   for the opener while the other side still counts it; the wait keeps the
   other side within the limit then too.
 - **Precedence.** A side writes a fragment of a kind below others only while
@@ -583,7 +593,8 @@ rejoin, so contracts frame one conversation's messages on each stream.
   conversation, so it is that side's stream 1. It carries the session's own
   frames: the side's close, and a violation of the session.
 - **Closing.** A side that closes sends its close on its control stream,
-  saying how many conversations it opened, and opens no more. Streams are not
+  once, saying how many conversations it opened, and opens no more; a second
+  close is a violation of the session. Streams are not
   ordered with one another, so an opening can arrive after the close that
   counts it, and one past that count is a violation of the session. A side
   closes Portal's session once it has sent its close, holds the peer's, every

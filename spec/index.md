@@ -1,7 +1,7 @@
 # Portal Contracts specifications
 
-The normative documents of contracts: the contract notation and its canonical
-form, the checker's rules, how conversations run on Portal streams, and the
+The normative documents of contracts: a contract's canonical encoding and the
+rules it is checked against, how conversations run on Portal streams, and the
 *Capped* guarantee. They follow from the proposals, for
 [the protocol layer](../proposals/contracts.md) and
 [the behavior layer](../proposals/behaviors.md), and make their outcomes
@@ -32,18 +32,19 @@ follow it where they name states, fields, or sides.
 
 ## Terms
 
-- **Contract**: text in the [notation](notation.md) that the
-  [checker](machines.md) accepts. It names one or two sides.
-- **Side**: one of a contract's two parties. Each member of a session holds
-  one.
-- **Kind of conversation**: a rule marked `kind`, with the state machine it
-  describes and what the contract declares about it.
+- **Contract**: the machines of its kinds of conversation and what it
+  declares about them, in one canonical encoding, with nothing that has no
+  effect ([*Decisions*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
+- **Side**: one of a contract's two parties, 0 or 1. Each member of a session
+  holds one.
+- **Kind of conversation**: a named machine of the contract, with what the
+  contract declares about it.
 - **Conversation**: one run of a kind's machine between two members, on a
   stream of its own.
-- **State**: a position of a machine, named as [machines](machines.md#states)
-  says. Each state that is not an end has one side that may send in it.
-- **End**: a state no message leaves, or one of the library's ends,
-  cancelled, violation, and lost.
+- **State**: a position of a machine, numbered by its place in it. Each state
+  that is not its kind's end has one side that may send in it.
+- **End**: a kind's end, the one state no message leaves, or one of the
+  library's ends, cancelled, violation, and lost.
 - **Journal**: a conversation's record, on one side, of each position it
   enters.
 - **Session**: the Portal session
