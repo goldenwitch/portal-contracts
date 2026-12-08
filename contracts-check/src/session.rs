@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! What a contract asks of the session that carries it: the room its precedence keeps, whether
-//! that room fits the community's `[session]` settings, and what Portal holds for the session's
-//! streams, which *Capped* counts.
+//! What a contract asks of the session that carries it: the room its precedence keeps, and
+//! whether that room fits the community's `[session]` settings.
 
 use alloc::{string::String, vec::Vec};
 
-use crate::{Capped, Contract, Uncapped};
+use crate::Contract;
 
 /// A community's `[session]` settings, as Portal's manifest gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,21 +40,6 @@ pub struct Unfit {
     pub reserve: u64,
 }
 
-/// What a capped contract and its community's settings let a side compute: the contract's own
-/// numbers, and what Portal holds for the session's streams.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionCapped {
-    /// The contract's numbers: what the peer can make the protocol layer hold.
-    pub contract: Capped,
-    /// The most bytes of the peer's that Portal holds received and not yet read: the most the
-    /// peer may hold unacknowledged across its streams.
-    pub portal_held: u64,
-    /// The most streams the session opens over its life, of both sides. Portal keeps a record
-    /// of each finished stream for the session's life, so a side's memory also grows with this
-    /// count.
-    pub most_streams: u64,
-}
-
 impl Contract {
     /// The bytes a side keeps free in the session's window when it writes a part of a message
     /// in a conversation of `kind`: room for each conversation of each kind above it, through
@@ -66,9 +50,7 @@ impl Contract {
         self.kinds
             .iter()
             .filter(|above| self.takes_precedence(above.name(), kind))
-            .map(|above| {
-                u64::from(above.limit().unwrap_or(0)).saturating_mul(session.stream_window_bytes)
-            })
+            .map(|above| u64::from(above.limit()).saturating_mul(session.stream_window_bytes))
             .fold(0, u64::saturating_add)
     }
 
@@ -114,25 +96,5 @@ impl Contract {
             })
             .collect();
         if unfit.is_empty() { Ok(()) } else { Err(unfit) }
-    }
-
-    /// The contract's *Capped* numbers for `side`, with what Portal holds under a community's
-    /// settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns what keeps the contract from being capped for this side, as
-    /// [`Contract::capped`] does.
-    pub fn capped_in(
-        &self,
-        side: crate::Side,
-        session: &Session,
-    ) -> Result<SessionCapped, Vec<Uncapped>> {
-        let contract = self.capped(side)?;
-        Ok(SessionCapped {
-            contract,
-            portal_held: session.session_window_bytes,
-            most_streams: session.stream_total.saturating_mul(2),
-        })
     }
 }

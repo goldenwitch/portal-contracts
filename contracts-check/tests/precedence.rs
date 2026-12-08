@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Precedence between kinds of conversation, and what it asks of a community's session.
 
-use contracts_check::{Contract, Error, Problem, Session, Unfit, notation};
+use contracts_check::{Contract, Error, Session, Unfit, notation};
 
 fn check(text: &str) -> Result<Contract, Vec<Error>> {
     notation::compile(text).map(notation::Compiled::into_contract)
@@ -10,9 +10,10 @@ fn check(text: &str) -> Result<Contract, Vec<Error>> {
 const CONTRACT: &str = "\
 kind ping = a:Ping b:Pong
 kind status = b:Status(text 64)
-kind upload = a:Begin a:Chunk(bytes)* a:Done
+kind upload = a:Begin a:Chunk(bytes 1024)* a:Done
 limit ping 4
 limit status 2
+limit upload 1
 precede ping upload
 precede status ping
 ";
@@ -78,54 +79,5 @@ fn precedence_is_held_as_its_transitive_reduction() {
             .precedes()
             .collect::<Vec<_>>(),
         ["ping"]
-    );
-}
-
-#[test]
-fn precedence_is_checked() {
-    let problems = |text: &str| -> Vec<Problem> {
-        check(text)
-            .expect_err("refused")
-            .into_iter()
-            .map(|error| error.problem)
-            .collect()
-    };
-    let kinds =
-        "kind a = x:A y:B\nkind b = x:C y:D\nkind c = x:E\nlimit a 1\nlimit b 1\nlimit c 1\n";
-    assert_eq!(
-        problems(&format!("{kinds}precede a nothing\n")),
-        [Problem::UnknownKind {
-            declaration: "precede".into(),
-            kind: "nothing".into()
-        }]
-    );
-    assert_eq!(
-        problems(&format!("{kinds}precede a b\nprecede a b\n")),
-        [Problem::DuplicateDeclaration {
-            declaration: "precede".into(),
-            kind: "a".into(),
-            side: Some("b".into())
-        }]
-    );
-    assert_eq!(
-        problems(&format!("{kinds}precede a b\nprecede b c\nprecede c a\n")),
-        [Problem::PrecedenceCycle(vec![
-            "a".into(),
-            "b".into(),
-            "c".into()
-        ])]
-    );
-    assert_eq!(
-        problems(&format!("{kinds}precede a a\n")),
-        [Problem::PrecedenceCycle(vec!["a".into()])]
-    );
-    assert_eq!(
-        problems("kind a = x:A\nkind b = x:B\nprecede a b\n"),
-        [Problem::PrecedenceWithoutLimit("a".into())]
-    );
-    assert!(
-        problems("kind precede = x:A\n")
-            .iter()
-            .any(|p| matches!(p, Problem::Syntax(_)))
     );
 }

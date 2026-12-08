@@ -135,8 +135,9 @@ fn arbitrary_bytes_never_panic_the_decoder() {
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv 64) running
 running = output running / outcome
-output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
 outcome = rescue:Exited(code 4) / rescue:Failed(reason 64)
+limit run_command 1
 cancel run_command desk 32
 pace run_command rescue 2
 ";

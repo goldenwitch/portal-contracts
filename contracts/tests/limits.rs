@@ -10,6 +10,7 @@ use support::{Link, Side, flip as theirs, journal};
 const CONTRACT: &str = "\
 kind job = a:Start(spec 8) b:Done
 kind note = a:Note(text 4)
+limit note 8
 cancel job a 4
 limit job 2
 ";
@@ -231,4 +232,37 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
             }),
         }]
     );
+}
+
+#[test]
+fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken() {
+    let mut a = engine("a");
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = a.open("job", "Start", vec![b"go".to_vec()]).expect("open");
+        while a.transmit().is_some() {}
+        journal(&mut a, id);
+        // The peer answers, then resets; Portal answers the reset at once, so the stream is
+        // done while the answer still waits in the journal.
+        a.receive(
+            Stream::Conversation(id),
+            Frame::Message {
+                opens: None,
+                label: "Done".into(),
+                lengths: vec![],
+            },
+        )
+        .expect("no violation of the session");
+        a.peer_reset(id);
+        a.done(id);
+        ids.push(id);
+    }
+    assert_eq!(
+        a.open("job", "Start", vec![b"go".to_vec()]),
+        Err(Refusal::AtLimit("job".into()))
+    );
+    journal(&mut a, ids[0]);
+    while a.transmit().is_some() {}
+    a.open("job", "Start", vec![b"go".to_vec()])
+        .expect("room, once an answer is taken");
 }

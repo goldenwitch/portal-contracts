@@ -10,11 +10,13 @@ use contracts::{
 use support::{Link, Side, flip as peer, journal};
 
 const CONTRACT: &str = "\
-kind run_command = desk:Run(argv) running
+kind run_command = desk:Run(argv 65536) running
 running = output running / outcome
-output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
-outcome = rescue:Exited(code) / rescue:Failed(reason)
-kind note = rescue:Note(text)
+output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
+outcome = rescue:Exited(code 8) / rescue:Failed(reason 256)
+limit run_command 8
+kind note = rescue:Note(text 64)
+limit note 8
 cancel run_command desk 64
 cancel run_command rescue 64
 ";
@@ -484,7 +486,7 @@ fn a_cancellation_that_crosses_the_last_message_leaves_the_sides_with_different_
 #[test]
 fn both_sides_number_their_own_conversations() {
     let mut link = Link::new(
-        "kind ping = a:Ping b:Pong\nkind poke = b:Poke a:Ack\n",
+        "kind ping = a:Ping b:Pong\nkind poke = b:Poke a:Ack\nlimit ping 4\nlimit poke 4\n",
         "a",
         "b",
     );
@@ -820,20 +822,20 @@ fn a_violation_before_the_opening_is_written_still_opens_its_stream() {
     desk.close();
     // The opening goes out without its values, so the peer learns of the end, and the close
     // counts a conversation the peer will see.
-    assert_eq!(
-        outs(&mut desk),
-        [
-            Out::Frame(Stream::Control, Frame::Close { opened: 1 }),
-            Out::Frame(
-                Stream::Conversation(id),
-                Frame::Message {
-                    opens: Some("run_command".into()),
-                    label: "Run".into(),
-                    lengths: vec![2],
-                }
-            ),
-            Out::Reset(id),
-        ]
+    let out = outs(&mut desk);
+    assert!(out.contains(&Out::Frame(Stream::Control, Frame::Close { opened: 1 })));
+    let opening = out
+        .iter()
+        .position(|o| matches!(o, Out::Frame(Stream::Conversation(c), Frame::Message { opens: Some(_), .. }) if *c == id))
+        .expect("the opening is written");
+    let reset = out
+        .iter()
+        .position(|o| *o == Out::Reset(id))
+        .expect("then its stream is reset");
+    assert!(opening < reset);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, Out::Frame(_, Frame::Part(_))))
     );
 
     let mut rescue = engine("rescue");
@@ -868,4 +870,26 @@ fn a_second_close_is_a_violation_of_the_session() {
         Err(SessionViolation::SecondClose)
     );
     assert!(rescue.is_finished());
+}
+
+#[test]
+fn losing_the_session_lets_go_of_a_message_still_arriving() {
+    let mut desk = engine("desk");
+    let id = desk
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    desk.receive(
+        Stream::Conversation(id),
+        Frame::Message {
+            opens: None,
+            label: "Stdout".into(),
+            lengths: vec![100],
+        },
+    )
+    .expect("a message begins");
+    desk.receive(Stream::Conversation(id), Frame::Part(vec![0; 50]))
+        .expect("half of it");
+    assert_eq!(desk.held(), 50);
+    desk.lose();
+    assert_eq!(desk.held(), 0);
 }

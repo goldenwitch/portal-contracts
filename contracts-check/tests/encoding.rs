@@ -5,7 +5,8 @@ use contracts_check::{Problem, Side, notation, read};
 
 /// The contract of `spec/encoding.md`'s test vector.
 const VECTOR: &str = "\
-kind ask = asker:Request(q 64) (answerer:Answer(a 1024) / answerer:Refuse)
+kind ask = asker:Request(q 64) answer
+answer = answerer:Part(chunk 1024) answer / answerer:Done / answerer:Refuse
 cancel ask asker 32
 cancel ask answerer 32
 limit ask 4
@@ -40,7 +41,7 @@ fn the_test_vector() {
     assert_eq!(ask.end(), 2);
     assert_eq!(ask.pace(Side::Zero), Some(2));
     assert_eq!(ask.cancel(Side::One), Some(32));
-    assert_eq!(ask.limit(), Some(4));
+    assert_eq!(ask.limit(), 4);
 }
 
 /// Writes contracts by hand, so that each rule can be broken alone.
@@ -72,9 +73,9 @@ impl Bytes {
         }
         b
     }
-    /// No cancellation, pacing, or limit, and nothing below.
+    /// No cancellation or pacing, a limit of 1, and nothing below.
     fn plain(self) -> Self {
-        self.u8(0).u8(0).u8(0).u8(0).u8(0).u32(0)
+        self.u8(0).u8(0).u8(0).u8(0).u32(1).u32(0)
     }
 }
 
@@ -130,7 +131,7 @@ fn the_input_is_read_whole_and_no_further() {
 #[test]
 fn flags_sides_and_indices_are_in_range() {
     assert_eq!(
-        refused(&ask_answer(|b| b.u8(2).u8(0).u8(0).u8(0).u8(0).u32(0))),
+        refused(&ask_answer(|b| b.u8(2).u8(0).u8(0).u8(0).u32(1).u32(0))),
         "a flag is neither 0 nor 1"
     );
     let side = Bytes::default().u32(1).message("A", 2).0;
@@ -289,36 +290,64 @@ fn equivalent_states_are_one_state() {
 
 #[test]
 fn declarations_have_an_effect() {
-    let window = |w: u32| ask_answer(move |b| b.u8(0).u8(0).u8(1).u32(w).u8(0).u8(0).u32(0));
-    read(&window(1)).expect("reads");
-    assert_eq!(refused(&window(0)), "a window is 0");
-    let silent = Bytes::default()
+    let paced = |side: u8, w: u32| {
+        ask_answer(move |b| {
+            let b = b.u8(0).u8(0);
+            let b = if side == 0 {
+                b.u8(1).u32(w).u8(0)
+            } else {
+                b.u8(0).u8(1).u32(w)
+            };
+            b.u32(1).u32(0)
+        })
+    };
+    // Side 0's `A` leaves the conversation open; side 1's only message ends it.
+    read(&paced(0, 1)).expect("reads");
+    assert_eq!(refused(&paced(0, 0)), "a window is 0");
+    assert_eq!(
+        refused(&paced(1, 1)),
+        "a paced side has no move that leaves the conversation open"
+    );
+    assert_eq!(
+        refused(&ask_answer(|b| b.u8(0).u8(0).u8(0).u8(0).u32(0).u32(0))),
+        "a limit is 0"
+    );
+}
+
+#[test]
+fn a_kind_has_a_state() {
+    let bytes = Bytes::default()
         .u32(1)
         .message("A", 0)
         .u32(1)
         .text("k")
-        .u32(2)
-        .state(&[(0, 1)])
-        .state(&[])
-        .u8(0)
-        .u8(0)
-        .u8(0)
-        .u8(1)
-        .u32(1)
-        .u8(0)
         .u32(0)
+        .plain()
         .0;
-    assert_eq!(refused(&silent), "a paced side sends nothing in its kind");
+    assert_eq!(refused(&bytes), "a kind has no state");
+}
+
+#[test]
+fn a_label_comes_before_the_longer_labels_it_begins() {
+    let two = |first: &str, second: &str| {
+        Bytes::default()
+            .u32(2)
+            .message(first, 0)
+            .message(second, 1)
+            .u32(1)
+            .text("k")
+            .u32(3)
+            .state(&[(0, 1)])
+            .state(&[(1, 2)])
+            .state(&[])
+            .plain()
+            .0
+    };
+    read(&two("A", "AB")).expect("reads");
+    read(&two("AB", "B")).expect("reads");
     assert_eq!(
-        refused(&ask_answer(|b| b
-            .u8(0)
-            .u8(0)
-            .u8(0)
-            .u8(0)
-            .u8(1)
-            .u32(0)
-            .u32(0))),
-        "a limit is 0"
+        refused(&two("B", "AB")),
+        "messages are not in strictly ascending order of label"
     );
 }
 
@@ -335,7 +364,6 @@ fn kinds(below: [&[u32]; 3]) -> Vec<u8> {
             .u8(0)
             .u8(0)
             .u8(0)
-            .u8(1)
             .u32(1)
             .u32(below.len() as u32);
         for &k in below {
@@ -361,31 +389,6 @@ fn precedence_is_ordered_acyclic_and_reduced() {
     assert_eq!(
         refused(&kinds([&[1, 2], &[2], &[]])),
         "precedence is not its transitive reduction"
-    );
-    let unlimited = Bytes::default()
-        .u32(1)
-        .message("A", 0)
-        .u32(2)
-        .text("a")
-        .u32(2)
-        .state(&[(0, 1)])
-        .state(&[])
-        .u8(0)
-        .u8(0)
-        .u8(0)
-        .u8(0)
-        .u8(0)
-        .u32(1)
-        .u32(1)
-        .text("b")
-        .u32(2)
-        .state(&[(0, 1)])
-        .state(&[])
-        .plain()
-        .0;
-    assert_eq!(
-        refused(&unlimited),
-        "a kind that takes precedence has no limit"
     );
 }
 
@@ -474,7 +477,7 @@ fn a_draft_is_made_canonical() {
                 states: vec![state("s", &[("Go", 1)]), state("e", &[])],
                 cancel: vec![],
                 pace: vec![],
-                limit: None,
+                limit: Some(1),
                 precede: vec![],
             },
         ],

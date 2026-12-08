@@ -19,8 +19,7 @@ use std::fmt;
 
 use contracts_check::{Contract, Machine, Session, Side};
 
-/// The most bytes of a message's values one part carries.
-pub const FRAGMENT: usize = 16384;
+pub use contracts_check::FRAGMENT;
 
 /// The most bytes a part takes on the wire beyond its values: its length and its tag.
 const PART_COST: u64 = 4;
@@ -510,24 +509,19 @@ impl Engine {
         }
     }
 
-    /// Whether this side counts as many conversations of a kind as its limit allows. The side
-    /// that opened a conversation counts it until its stream is done; the other side counts it
-    /// until it has ended there and its journal has been taken.
+    /// Whether this side counts as many conversations of a kind as its limit allows. A
+    /// conversation counts for as long as the engine holds it: until it has ended here, its
+    /// journal has been taken, and its half of the stream has been ended or reset, and, for one
+    /// this side opened, also until its stream is done. A reset makes a stream done at once, so
+    /// counting only to done would let a peer that answers and resets keep its answers held
+    /// past the limit.
     fn at_limit(&self, kind: usize) -> bool {
-        self.contract.kinds()[kind].limit().is_some_and(|most| {
-            let counted = self
-                .conversations
-                .iter()
-                .filter(|(id, c)| {
-                    c.kind == kind
-                        && match id.opener {
-                            Who::Me => !c.done,
-                            Who::Peer => !c.released,
-                        }
-                })
-                .count();
-            counted >= most as usize
-        })
+        let counted = self
+            .conversations
+            .values()
+            .filter(|c| c.kind == kind)
+            .count();
+        counted >= self.contract.kinds()[kind].limit() as usize
     }
 
     fn kind_index(&self, kind: &str) -> Option<usize> {
@@ -657,7 +651,7 @@ impl Engine {
             && fields
                 .iter()
                 .zip(lengths)
-                .all(|(size, &length)| size.is_none_or(|most| length <= u64::from(most)));
+                .all(|(&size, &length)| length <= u64::from(size));
         fit.then_some(to)
     }
 
@@ -804,6 +798,7 @@ impl Engine {
         }
         for conversation in self.conversations.values_mut() {
             conversation.outgoing.clear();
+            conversation.partial = None;
         }
         self.parked.clear();
         self.control.clear();
@@ -938,6 +933,15 @@ impl Engine {
             }
             None => false,
         }
+    }
+
+    /// Whether the engine still holds anything for a conversation's stream: the conversation,
+    /// until it has been let go here, or an opening that waits. Once it does not, nothing more
+    /// is read from the stream, and what was read of it ahead can be let go.
+    #[must_use]
+    pub fn holds(&self, id: ConversationId) -> bool {
+        self.conversations.get(&id).is_some_and(|c| !c.released)
+            || self.parked.iter().any(|p| p.id == id)
     }
 
     /// Ends the session as a violation found by `found_by`.

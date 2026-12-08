@@ -616,7 +616,9 @@ async fn write<T: Stream>(
 }
 
 /// Reads a stream's frames into the engine, as the engine wants them. The first frame of a
-/// stream of the peer's is read whatever the engine says, since it opens the conversation.
+/// stream of the peer's is read whatever the engine says, since it opens the conversation. It
+/// holds no more of the stream's bytes than the contract's longest frame, and stops, letting
+/// what it holds go, once the engine no longer holds anything for the stream.
 async fn read<T: Stream>(
     shared: Arc<Shared>,
     named: Named,
@@ -636,7 +638,7 @@ async fn read<T: Stream>(
         changes.borrow_and_update();
         // Give the engine what it wants of the frames already read, and decide whether to
         // read more.
-        let (fed, want_more) = {
+        let (fed, want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);
             if broken {
@@ -644,26 +646,38 @@ async fn read<T: Stream>(
                 shared.bump();
                 return;
             }
+            if let Named::Conversation(id) = named
+                && !first
+                && !state.engine.holds(id)
+            {
+                state.decoders.remove(&named);
+                return;
+            }
             let wants = match named {
                 Named::Control => true,
                 Named::Conversation(id) => first || state.engine.wants(id),
             };
-            if !state.decoders.contains_key(&named) {
+            let longest = usize::try_from(state.longest).unwrap_or(usize::MAX);
+            let Some(decoder) = state.decoders.get(&named) else {
                 return;
-            }
-            (fed, wants)
+            };
+            (
+                fed,
+                wants,
+                longest.saturating_sub(decoder.buffered()).min(READ),
+            )
         };
         if fed {
             shared.bump();
         }
-        if !want_more {
+        if !want_more || room == 0 {
             if changes.changed().await.is_err() {
                 return;
             }
             continue;
         }
         tokio::select! {
-            read = stream.read(&mut buffer) => match read {
+            read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
                     if let Named::Conversation(id) = named {

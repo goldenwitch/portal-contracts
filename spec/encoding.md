@@ -20,12 +20,12 @@ A contract is:
 contract = U32(m) message{m} U32(k) kind{k}
 
 message  = Text(label) U8(side) U32(f) field{f}
-field    = Opt(U32(size))
+field    = U32(size)
 
 kind     = Text(name) U32(n) state{n}
            Opt(U32(reason)) Opt(U32(reason))   ; side 0 and side 1 may cancel
            Opt(U32(window)) Opt(U32(window))   ; side 0 and side 1 are paced
-           Opt(U32(most))                      ; the kind's limit
+           U32(most)                           ; the kind's limit
            U32(b) U32(below){b}                ; kinds directly below this one
 
 state    = U32(c) move{c}
@@ -54,7 +54,8 @@ may share a name.
 
 ## Messages and sides
 
-- Messages are in strictly ascending order of their labels' bytes. So no two
+- Messages are in strictly ascending order of their labels, compared byte by
+  byte, where a label comes before any longer label it begins. So no two
   share a label, and a label names one message in the whole contract, with one
   side and one list of fields.
 - There is at least one message.
@@ -62,16 +63,17 @@ may share a name.
   label comes first, is sent by side 0. A contract always has two sides, 0 and
   1, and side 1 may send nothing. Without this rule, exchanging the two sides
   would give a second encoding of one contract.
-- A field is its size: the most bytes its value may take, or no size, where
-  its value may take any length. Values travel by position, so fields have no
-  names. A size is at most 4294967295, so no size is not the same as any size.
+- A field is its size: the most bytes its value may take. Values travel by
+  position, so fields have no names. Every field has a size, so that every
+  message has a largest size ([bounds](bounds.md)).
 - Each message is the message of some move. A message no move uses would
   have no effect.
 
 ## Kinds
 
-- Kinds are in strictly ascending order of their names' bytes, and there is
-  at least one.
+- Kinds are in strictly ascending order of their names, compared as labels
+  are, and there is at least one.
+- A kind has at least one state.
 - A kind's states are numbered by their place in its list. A conversation of
   the kind starts in state 0.
 
@@ -111,10 +113,15 @@ machine, and that machine one numbering
   most `reason` bytes. A side without one may not cancel them.
 - `window`: the side's messages in conversations of the kind are paced, with
   this window ([conversations](conversations.md#credit)). A window is at least
-  1, and a side that is paced is the sender of some state of the kind: credit
-  paces messages, so pacing a side that sends none would have no effect.
+  1, and a side that is paced has a move of its own that leads to a state
+  other than the end. A side's first message never waits for credit, and the
+  peer can grant credit only once it has taken one of the side's messages, so
+  pacing a side each of whose messages ends the conversation would have no
+  effect.
 - `most`: at most this many conversations of the kind are open at once
-  ([conversations](conversations.md#limits)). It is at least 1.
+  ([conversations](conversations.md#limits)). It is at least 1. Every kind
+  has a limit, so that the conversations the library holds are bounded
+  ([bounds](bounds.md)).
 - `below`: the kinds this kind takes precedence over directly
   ([conversations](conversations.md#precedence)). A kind takes precedence over
   every kind it reaches through `below`, so:
@@ -123,8 +130,6 @@ machine, and that machine one numbering
   - no kind reaches itself through `below`;
   - `below` is the transitive reduction: a kind does not list a kind it also
     reaches through another kind it lists, which would have no effect;
-  - a kind that lists any kind in `below` has a limit, since the room it needs
-    is counted from it.
 
 ## What a contract gives a session
 
@@ -146,8 +151,9 @@ an end can be reached from each state, such as a grammar, by:
 1. dropping the states state 0 cannot reach;
 2. merging equivalent states, by the refinement above;
 3. numbering the states by the breadth-first walk;
-4. naming side 0 the sender of the message whose label comes first;
-5. dropping the messages no move uses;
+4. dropping the messages no move uses;
+5. naming side 0 the sender of the message, among those left, whose label
+   comes first;
 6. reducing precedence to its transitive reduction.
 
 What remains is the contract's one encoding. A description whose machines are
@@ -156,36 +162,38 @@ no end can be reached describes no contract.
 
 ## Test vector
 
-A request that the other side answers or refuses, which either side may cancel
-with a reason of at most 32 bytes, at most 4 of which are open at once, and
-whose answer is paced with a window of 2. `Answer` comes first among the
-labels, so the side that answers is side 0.
+A request that the other side answers in parts and then finishes, or refuses.
+Either side may cancel with a reason of at most 32 bytes, at most 4 such
+conversations are open at once, and the answering side is paced with a window
+of 2. `Done` comes first among the labels, so the answering side is side 0.
 
 | Message | Label | Side | Fields |
 | --- | --- | --- | --- |
-| 0 | `Answer` | 0 | one, of at most 1024 bytes |
-| 1 | `Refuse` | 0 | none |
-| 2 | `Request` | 1 | one, of at most 64 bytes |
+| 0 | `Done` | 0 | none |
+| 1 | `Part` | 0 | one, of at most 1024 bytes |
+| 2 | `Refuse` | 0 | none |
+| 3 | `Request` | 1 | one, of at most 64 bytes |
 
 | Kind `ask` | Sender | Moves |
 | --- | --- | --- |
 | state 0 | side 1 | `Request` → 1 |
-| state 1 | side 0 | `Answer` → 2, `Refuse` → 2 |
+| state 1 | side 0 | `Done` → 2, `Part` → 1, `Refuse` → 2 |
 | state 2 | end | |
 
 Its encoding, in hexadecimal, one part of the grammar to a line:
 
 ```text
-00000003
-00000006 416e73776572 00 00000001 01 00000400
+00000004
+00000004 446f6e65 00 00000000
+00000004 50617274 00 00000001 00000400
 00000006 526566757365 00 00000000
-00000007 52657175657374 01 00000001 01 00000040
+00000007 52657175657374 01 00000001 00000040
 00000001
 00000003 61736b 00000003
-00000001 00000002 00000001
-00000002 00000000 00000002 00000001 00000002
+00000001 00000003 00000001
+00000003 00000000 00000002 00000001 00000001 00000002 00000002
 00000000
-01 00000020 01 00000020 01 00000002 00 01 00000004
+01 00000020 01 00000020 01 00000002 00 00000004
 00000000
 ```
 

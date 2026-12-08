@@ -30,7 +30,7 @@ pub struct DraftMessage {
     pub label: String,
     /// The name of the side that sends it.
     pub side: String,
-    /// Each field's size, in order.
+    /// Each field's size, in order. A contract needs every one.
     pub fields: Vec<Option<u32>>,
 }
 
@@ -45,7 +45,7 @@ pub struct DraftKind {
     pub cancel: Vec<(String, u32)>,
     /// The sides it paces, by name, each with its window.
     pub pace: Vec<(String, u32)>,
-    /// The most conversations of it open at once.
+    /// The most conversations of it open at once. A contract needs one.
     pub limit: Option<u32>,
     /// The kinds it takes precedence over, by name.
     pub precede: Vec<String>,
@@ -160,17 +160,28 @@ impl Draft {
             .map(|name| (name.clone(), side_of(name)))
             .collect();
 
-        let messages: Vec<Message> = used
-            .iter()
-            .map(|&m| {
-                let message = by_label[labels[m]];
-                Message {
-                    label: message.label.clone(),
-                    side: side_of(&message.side),
-                    fields: message.fields.clone(),
+        let mut messages: Vec<Message> = Vec::with_capacity(used.len());
+        for &m in &used {
+            let message = by_label[labels[m]];
+            let mut fields = Vec::with_capacity(message.fields.len());
+            for (field, size) in message.fields.iter().enumerate() {
+                match size {
+                    Some(size) => fields.push(*size),
+                    None => problem(
+                        &mut errors,
+                        Problem::Unsized {
+                            label: message.label.clone(),
+                            field,
+                        },
+                    ),
                 }
-            })
-            .collect();
+            }
+            messages.push(Message {
+                label: message.label.clone(),
+                side: side_of(&message.side),
+                fields,
+            });
+        }
 
         // Declarations.
         let mut kinds: Vec<Machine> = Vec::new();
@@ -195,7 +206,7 @@ impl Draft {
                     .collect(),
                 cancelling: [None; 2],
                 pacing: [None; 2],
-                limit: kind.limit,
+                limit: kind.limit.unwrap_or_default(),
                 below: Vec::new(),
             };
             for (word, list) in [("cancel", &kind.cancel), ("pace", &kind.pace)] {
@@ -227,10 +238,15 @@ impl Draft {
                                 },
                             );
                         }
-                        if !machine.states.iter().any(|s| s.sender == Some(side)) {
+                        let end = machine.end;
+                        let leaves_open = machine
+                            .states
+                            .iter()
+                            .any(|s| s.sender == Some(side) && s.moves.iter().any(|m| m.to != end));
+                        if !leaves_open {
                             problem(
                                 &mut errors,
-                                Problem::PaceSilentSide {
+                                Problem::PaceWithoutEffect {
                                     kind: kind.name.clone(),
                                     side: name.to_string(),
                                 },
@@ -238,6 +254,9 @@ impl Draft {
                         }
                     }
                 }
+            }
+            if kind.limit.is_none() {
+                problem(&mut errors, Problem::NoLimit(kind.name.clone()));
             }
             if kind.limit == Some(0) {
                 problem(
@@ -428,13 +447,6 @@ fn precedence(draft: &Draft, kinds: &mut [Machine], errors: &mut Vec<Error>) {
     }
     for cycle in cycles {
         errors.push(Error::anywhere(Problem::PrecedenceCycle(cycle)));
-    }
-    for (a, below) in edges.iter().enumerate() {
-        if !below.is_empty() && kinds[a].limit.is_none() {
-            errors.push(Error::anywhere(Problem::PrecedenceWithoutLimit(
-                kinds[a].name.clone(),
-            )));
-        }
     }
     if !errors.is_empty() {
         return;

@@ -8,8 +8,9 @@ use contracts::{Engine, FRAGMENT, Frame, Out, Stream};
 
 const CONTRACT: &str = "\
 kind ping = a:Ping(n 8) b:Pong
-kind upload = a:Begin a:Chunk(bytes)* a:Done
+kind upload = a:Begin a:Chunk(bytes 65536)* a:Done
 limit ping 1
+limit upload 1
 precede ping upload
 ";
 
@@ -60,11 +61,14 @@ fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
 #[test]
 fn without_precedence_every_kind_may_fill_the_window() {
     let contract =
-        support::compile("kind upload = a:Begin a:Chunk(bytes)* a:Done\n").into_contract();
+        support::compile("kind upload = a:Begin a:Chunk(bytes 65536)* a:Done\nlimit upload 1\n")
+            .into_contract();
     let mut a = Engine::new(
         contract,
         support::side(
-            &support::compile("kind upload = a:Begin a:Chunk(bytes)* a:Done\n"),
+            &support::compile(
+                "kind upload = a:Begin a:Chunk(bytes 65536)* a:Done\nlimit upload 1\n",
+            ),
             "a",
         ),
     );

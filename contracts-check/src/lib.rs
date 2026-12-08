@@ -15,8 +15,8 @@
 
 extern crate alloc;
 
+mod bound;
 mod canonical;
-mod capped;
 mod encoding;
 mod graph;
 pub mod notation;
@@ -25,10 +25,10 @@ mod session;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
+pub use bound::{Bound, FRAGMENT, longest_frame};
 pub use canonical::{Canonical, Draft, DraftKind, DraftMessage, DraftState};
-pub use capped::{Capped, Uncapped};
 pub use encoding::read;
-pub use session::{Session, SessionCapped, Unfit};
+pub use session::{Session, Unfit};
 
 /// One of a contract's two sides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,17 +104,11 @@ impl Contract {
             .map(|at| &self.messages[at])
     }
 
-    /// What the peer can make `side` hold, if the contract is capped for it, or each reason it
-    /// is not. The bound counts the bytes of the peer's values in the journals of conversations
-    /// open at once; what the side itself sends, and what its application has taken from the
-    /// journals, are not the peer's doing and are outside it.
-    ///
-    /// # Errors
-    ///
-    /// Returns each kind of conversation, or value, that keeps the contract from being capped
-    /// for this side.
-    pub fn capped(&self, side: Side) -> Result<Capped, Vec<Uncapped>> {
-        capped::capped(self, side)
+    /// The bound on what the library holds for a member holding `side`, under a community's
+    /// settings, as `spec/bounds.md` gives it.
+    #[must_use]
+    pub fn bound(&self, side: Side, session: &Session) -> Bound {
+        bound::bound(self, side, session)
     }
 
     /// The contract's encoding: two contracts are the same exactly when their encodings are.
@@ -125,7 +119,7 @@ impl Contract {
 }
 
 /// A message: its label, the side that sends it, and the size of each of its fields, in order:
-/// the most bytes its value may take, or none where its value may take any length.
+/// the most bytes its value may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     /// Its label.
@@ -133,7 +127,7 @@ pub struct Message {
     /// The side that sends it.
     pub side: Side,
     /// Each field's size, in order.
-    pub fields: Vec<Option<u32>>,
+    pub fields: Vec<u32>,
 }
 
 /// The state machine of a kind of conversation. Its state 0 is the one a conversation of the
@@ -145,7 +139,7 @@ pub struct Machine {
     end: usize,
     cancelling: [Option<u32>; 2],
     pacing: [Option<u32>; 2],
-    limit: Option<u32>,
+    limit: u32,
     /// The kinds this one takes precedence over directly.
     below: Vec<String>,
 }
@@ -184,9 +178,9 @@ impl Machine {
         self.cancelling[side.index()]
     }
 
-    /// The most conversations of the kind that may be open at once, if the contract says.
+    /// The most conversations of the kind that may be open at once.
     #[must_use]
-    pub fn limit(&self) -> Option<u32> {
+    pub fn limit(&self) -> u32 {
         self.limit
     }
 
@@ -351,8 +345,18 @@ pub enum Problem {
         /// The name it gives.
         kind: String,
     },
-    /// A declaration paces a side that sends nothing in this kind of conversation.
-    PaceSilentSide {
+    /// A field of the message of this label has no size: the field's index.
+    Unsized {
+        /// The message's label.
+        label: String,
+        /// The field's index.
+        field: usize,
+    },
+    /// This kind of conversation has no limit.
+    NoLimit(String),
+    /// A declaration paces a side each of whose messages in this kind of conversation, if any,
+    /// ends it, so the pacing would have no effect.
+    PaceWithoutEffect {
         /// The kind of conversation.
         kind: String,
         /// The side.
@@ -376,9 +380,6 @@ pub enum Problem {
     },
     /// These kinds take precedence over one another in a cycle.
     PrecedenceCycle(Vec<String>),
-    /// This kind takes precedence over another and has no limit, so the room it needs is not
-    /// known.
-    PrecedenceWithoutLimit(String),
 }
 
 impl fmt::Display for Error {
@@ -455,9 +456,15 @@ impl fmt::Display for Problem {
                 f,
                 "`{declaration}` names `{kind}`, which is not a kind of conversation"
             ),
-            Self::PaceSilentSide { kind, side } => {
-                write!(f, "`pace` paces `{side}`, which sends nothing in `{kind}`")
+            Self::Unsized { label, field } => {
+                write!(f, "field {field} of `{label}` has no size")
             }
+            Self::NoLimit(kind) => write!(f, "`{kind}` has no limit"),
+            Self::PaceWithoutEffect { kind, side } => write!(
+                f,
+                "`pace` paces `{side}` in `{kind}`, where none of its messages leaves the \
+                 conversation open, so the pacing would have no effect"
+            ),
             Self::DuplicateDeclaration {
                 declaration,
                 kind,
@@ -476,10 +483,6 @@ impl fmt::Display for Problem {
                 f,
                 "{} take precedence over one another in a cycle",
                 kinds.join(", ")
-            ),
-            Self::PrecedenceWithoutLimit(kind) => write!(
-                f,
-                "`{kind}` takes precedence and has no limit, so the room it needs is not known"
             ),
         }
     }

@@ -88,7 +88,7 @@ struct RawKind {
     states: Vec<graph::Moves>,
     cancel: [Option<u32>; 2],
     pace: [Option<u32>; 2],
-    limit: Option<u32>,
+    limit: u32,
     below: Vec<usize>,
 }
 
@@ -100,7 +100,7 @@ struct RawKind {
 pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
     let mut r = Reader { bytes, at: 0 };
 
-    let m = r.count(10)?;
+    let m = r.count(9)?;
     let mut messages = Vec::with_capacity(m);
     for _ in 0..m {
         let label = r.name()?;
@@ -112,7 +112,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         let f = r.count(1)?;
         let mut fields = Vec::with_capacity(f);
         for _ in 0..f {
-            fields.push(r.opt()?);
+            fields.push(r.u32()?);
         }
         messages.push(Message {
             label,
@@ -121,7 +121,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         });
     }
 
-    let k = r.count(18)?;
+    let k = r.count(20)?;
     let mut raw = Vec::with_capacity(k);
     for _ in 0..k {
         let name = r.name()?;
@@ -137,7 +137,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         }
         let cancel = [r.opt()?, r.opt()?];
         let pace = [r.opt()?, r.opt()?];
-        let limit = r.opt()?;
+        let limit = r.u32()?;
         let b = r.count(4)?;
         let mut below = Vec::with_capacity(b);
         for _ in 0..b {
@@ -209,7 +209,10 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
                     .collect(),
             });
         }
-        if kind.states.first().is_none_or(Vec::is_empty) {
+        if kind.states.is_empty() {
+            return refuse("a kind has no state");
+        }
+        if kind.states[0].is_empty() {
             return refuse("state 0 is an end");
         }
         if graph::reaches_end(&kind.states).contains(&false) {
@@ -229,15 +232,19 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
             .expect("a state reaches an end");
         for side in Side::BOTH {
             if kind.pace[side.index()].is_some()
-                && !states.iter().any(|s: &State| s.sender == Some(side))
+                && !kind.states.iter().any(|moves| {
+                    moves
+                        .iter()
+                        .any(|&(msg, to)| messages[msg].side == side && to != end)
+                })
             {
-                return refuse("a paced side sends nothing in its kind");
+                return refuse("a paced side has no move that leaves the conversation open");
             }
         }
         if kind.pace.contains(&Some(0)) {
             return refuse("a window is 0");
         }
-        if kind.limit == Some(0) {
+        if kind.limit == 0 {
             return refuse("a limit is 0");
         }
         if kind.below.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -245,9 +252,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         }
         if kind.below.contains(&index) {
             return refuse("a kind is below itself");
-        }
-        if !kind.below.is_empty() && kind.limit.is_none() {
-            return refuse("a kind that takes precedence has no limit");
         }
         kinds.push(Machine {
             name: kind.name.clone(),
@@ -315,7 +319,7 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
         out.push(u8::from(message.side == Side::One));
         out.extend_from_slice(&u32_of(message.fields.len()));
         for &field in &message.fields {
-            opt(&mut out, field);
+            out.extend_from_slice(&field.to_be_bytes());
         }
     }
     let message_index = |label: &str| {
@@ -346,10 +350,10 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
             kind.cancelling[1],
             kind.pacing[0],
             kind.pacing[1],
-            kind.limit,
         ] {
             opt(&mut out, value);
         }
+        out.extend_from_slice(&kind.limit.to_be_bytes());
         out.extend_from_slice(&u32_of(kind.below.len()));
         for below in &kind.below {
             out.extend_from_slice(&u32_of(kind_index(below)));

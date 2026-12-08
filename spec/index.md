@@ -2,7 +2,7 @@
 
 The normative documents of contracts: a contract's canonical encoding and the
 rules it is checked against, how conversations run on Portal streams, and the
-*Capped* guarantee. They follow from the proposals, for
+bound on what the library holds. They follow from the proposals, for
 [the protocol layer](../proposals/contracts.md) and
 [the behavior layer](../proposals/behaviors.md), and make their outcomes
 normative. Where a document and a proposal differ, the proposal says what is
@@ -21,8 +21,8 @@ when, and only when, they appear in all capitals, as shown here.
 2. [Conversations](conversations.md): frames on Portal's streams, and how
    each side opens, sends, paces, cancels, reads, journals, limits, closes,
    and ends conversations.
-3. [Capped](capped.md): the conditions for *Capped*, and the numbers it
-   gives.
+3. [Bounds](bounds.md): the rule that bounds what the library holds for a
+   member, and the numbers it gives.
 
 ## Terms
 
@@ -63,7 +63,7 @@ when, and only when, they appear in all capitals, as shown here.
 ## Code
 
 - [`contracts-check`](../contracts-check/src/lib.rs): the reader of the
-  [encoding](encoding.md), the canonicalizer that produces it, *Capped*, and
+  [encoding](encoding.md), the canonicalizer that produces it, the bounds, and
   a notation for writing contracts by hand, which is not part of a contract.
 - [`contracts`](../contracts/src/lib.rs): the engine, which holds a side to
   the rules of [conversations](conversations.md), and its frames.

@@ -213,10 +213,12 @@ own application, broke the contract in it
 A side gives a conversation the next frame of its stream only while the
 conversation has ended on this side, a message of the peer's is in progress,
 or its journal holds no entry for a message of the peer's. It reads the
-peer's control stream whenever its frames arrive. So the peer's bytes wait in
-Portal's stream window, and not in the side's memory, while the side's
-application has yet to take what it was sent
-([*Capped*](capped.md)).
+peer's control stream whenever its frames arrive. A side MUST NOT hold more of
+a stream's bytes, read and not yet given to its conversation or session, than
+the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
+the peer's bytes wait in Portal's stream window, and not in the side's memory,
+while the side's application has yet to take what it was sent
+([bounds](bounds.md)).
 
 ## Journals
 
@@ -244,15 +246,15 @@ where this side found a violation, resets the stream as
 
 ## Limits
 
-Where a contract limits kind `k` to `n`, at most `n` conversations of `k` are
-open at once
+Every kind has a limit `n`: at most `n` conversations of `k` are open at once
 ([*Sizes and limits*](../proposals/contracts.md#sizes-and-limits)).
 
-- The side that opened a conversation counts it until Portal reports its
-  stream done for that side.
-- The other side counts it from when it takes its `Opening` until the
+- Each side counts a conversation, from when it opens or takes it, until the
   conversation has ended there, its journal has been taken, and the side has
-  ended or reset its half of the stream.
+  ended or reset its half of the stream. The side that opened it also counts
+  it until Portal reports its stream done for that side, whichever is later.
+  A reset makes a stream done at once, so counting only to done would let a
+  peer that answers and resets keep its answers held past the limit.
 - A side MUST NOT open a conversation of `k` while it counts `n` of them.
 - An `Opening` that arrives while this side counts `n` conversations of its
   kind waits, its stream read no further than that first frame, until the
@@ -337,10 +339,10 @@ and closes Portal's session. After either, it sends and takes nothing more.
 ## Lost
 
 When Portal's session ends, as Portal declares once the peer has been gone
-for `rejoin_budget_seconds`, each conversation takes the whole messages that
-had already reached this side, whatever [*Reading*](#reading) would allow,
-and each still open then ends as lost. A message whose values had not all
-arrived is discarded. Nothing more is sent.
+for `rejoin_budget_seconds`, each conversation takes the whole messages it
+already holds, within what [*Reading*](#reading) allows, and each still open
+then ends as lost. A message whose values had not all arrived is discarded,
+and so is what was read ahead of it. Nothing more is sent or read.
 
 A path that breaks and is found again within that budget is not seen here:
 Portal carries each stream across it in order, without loss or repetition
