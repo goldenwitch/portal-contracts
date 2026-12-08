@@ -1,5 +1,11 @@
 # The contract notation
 
+> **Superseded.** The protocol layer's proposal now writes a contract as its
+> machines, in one encoding
+> ([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
+> This document describes the grammar the current checker reads, until an
+> encoding document replaces it.
+
 A contract is text in this notation. It writes each kind of conversation as a
 grammar whose terminals are messages
 ([*Conversations are written as grammars*](../proposals/contracts.md#conversations-are-written-as-grammars)),

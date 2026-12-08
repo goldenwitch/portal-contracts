@@ -119,6 +119,15 @@ stated result, it says so.
   number a message carries, makes even the equality of two protocols undecidable
   (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's values do not
   shape the machine.
+- **One machine for each set of conversations.** Among deterministic finite
+  machines, the one with the fewest states that accepts a set of sequences is
+  unique up to the names of its states (Nerode 1958), and is computed in
+  O(n log n) (Hopcroft 1971). This is classical automata theory, outside the
+  survey. That a kind's effect is fixed by the sequences of messages its
+  conversations may carry, so that minimal machines, with states numbered by
+  their structure, give one form for each effect, is an inference: two
+  positions with the same future differ only in how they were reached, which
+  the messages in the journal carry.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time, for peers that follow it
   (Deniélou and Yoshida, CONCUR 2010, Definitions 3.2, 3.4, 3.5); it is infinite
@@ -127,8 +136,9 @@ stated result, it says so.
   some good one; the literature makes that distinction for k-synchronisability
   (Di Giusto, Laversa, Lozes 2020, Remark 1; Bollig et al. 2021), and contracts
   apply it here.
-- **Agreement is equality.** Both sides hold the same contract, so checking it
-  is an equality of canonical forms. Where one protocol is checked against
+- **Agreement is equality.** Both sides hold the same contract, since the
+  group's key covers it, and two contracts are the same exactly when their
+  canonical forms are. Where one protocol is checked against
   another, synchronous subtyping is decidable in O(n²) and precise for safety
   (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping keeps
   liveness (Ciccone and Padovani 2022); asynchronous subtyping is undecidable
@@ -283,14 +293,17 @@ against a peer written to break the contract.
 
 Each conversation follows a state machine its protocol defines, fixed when
 the community and group were minted, so both members hold the same one. A
-contract has one canonical form, so two contracts that differ only in how they
-are written are the same contract. Its names, of kinds of conversation, of
-rules, and of messages, are part of it: behaviors and sources bind to them, so
-two contracts that differ in a name are different contracts.
+contract has one canonical form, and two contracts with different canonical
+forms have different effects: one lets a side send, or requires it to accept,
+what the other does not. So a contract holds only what has an effect. Its
+kinds of conversation and its messages are named, since their names cross the
+wire and behaviors bind to them; its states are numbered by their place in
+its machines, and its fields and sides carry no names
+([*Decisions*](#contracts-are-their-machines-in-one-encoding)).
 
-Each machine has a finite set of states, named in the contract, and a
+Each machine has a finite set of states, numbered in the contract, and a
 conversation's position is one of them or one of the library's ends. A
-peer's message moves a conversation from one named state to another, and the
+peer's message moves a conversation from one state to another, and the
 values a message carries do not decide which states exist.
 So the states a conversation can be in are bounded, and known from the
 contract alone. What the library holds for a member, its conversations
@@ -331,8 +344,10 @@ sent.
 
 *Shown by:*
 
-- two members holding different group contracts do not exchange messages,
-  and two writings of one contract have the same canonical form;
+- two members holding different group contracts do not exchange messages;
+- a contract not in canonical form is not accepted: one with a machine that is
+  not minimal, states out of their order, precedence that is not reduced, or a
+  state or message that is never reached;
 - each demonstration of part A measures the behavior its contract says, and
   finds it;
 - each way the peer written to break the contract breaks it is detected by
@@ -340,7 +355,7 @@ sent.
   break no one conversation answers for;
 - a machine with a state from which no end can be reached, checked without
   lost, is not accepted, and neither is one with a transition to a state it
-  does not name;
+  does not have;
 - across the demonstrations, each conversation reaches one end on each side,
   including when a behavior or a source fails, when the peer cancels, and
   when the session ends; after both sides close and the conversations open
@@ -471,31 +486,44 @@ the journal in the behavior layer, through a window.
 These are the first decisions about the mechanism, each with the outcomes it
 serves.
 
-### Conversations are written as grammars
+### Contracts are their machines, in one encoding
 
-A protocol writes each kind of conversation as a grammar whose terminals are
-messages, each with the side that sends it, and a conversation is valid when
-its messages, in order, are a sentence of the grammar. The notation is that of
-parsing expression grammars, with rules, sequence, alternatives, and
-repetition, but its meaning is a deterministic regular grammar, not a PEG:
+A contract is the machine of each of its kinds of conversation and what it
+declares about them, in one encoding, and it holds nothing that has no effect:
+two contracts with different encodings differ in what a side may send or must
+accept. How a contract is produced, such as from a grammar or from code, is a
+tool's, outside the contract.
 
-- **Regular.** A rule may refer to itself, or to a rule that leads back to
-  it, only as the last thing it does. So the grammar describes a finite
-  machine, and *Machines are finite* holds.
-- **One sender per choice.** At each choice, whether between alternatives or
-  between repeating and going on, the first message of each way forward is
-  sent by the same side, and their labels are distinct. So the alternatives
-  do not overlap, their order does not matter, and each state has one side that
-  may send.
-- **No lookahead.** A side cannot act on messages it has not received, so the
-  notation has no lookahead predicates.
-- **Positions are named.** The grammar names the positions of the machine it
-  describes, which are the states the journal reports and sources bind to. A
-  state a rule begins is named by the rule, the state a conversation finishes
-  in is `end`, and any other state is named by what remains of the
-  conversation from it, in canonical form.
-- **Each rule can finish.** Each rule can derive a finite sentence; this is
-  the end-reachability check, made on the grammar without the library's ends.
+- **Machines.** Each kind is a deterministic finite machine: its states, and
+  for each state the messages it allows, each with the state it leads to. The
+  side that may send in a state is the side of the messages it allows, and
+  they all belong to one side. A state allows each label once. So each state
+  has one sender and distinct labels, and *Machines are finite* holds by
+  construction.
+- **One end.** A state no message leaves is the kind's end, and a kind has
+  one, since every end has the same future. An end can be reached from each
+  state; this is the end-reachability check, made on the machine without the
+  library's ends.
+- **Minimal.** No two states of a kind have the same future: the same
+  sequences of messages from them to the end. The conversations of a kind then
+  have exactly one machine (*One machine for each set of conversations*).
+- **Numbered by structure.** States carry no names. The initial state is 0,
+  and the others are numbered in the order a breadth-first walk from it meets
+  them, following each state's messages in the order of their labels' bytes.
+  The journal reports states by these numbers, and sources bind to them.
+- **Only names that cross the wire.** A conversation's stream carries its
+  kind's name and its messages' labels, and those are the contract's names.
+  Values travel by position, so a message's fields are their sizes, in order.
+  The two sides are side 0, which sends the message whose label comes first,
+  and side 1; a member holds a side by its number.
+- **Declarations as their effect.** Cancellation, pacing, and limits are as
+  declared. Precedence is held as its transitive reduction, since a kind takes
+  precedence over every kind it reaches through a chain.
+- **Nothing unreached.** Each state can be reached from the initial state, and
+  each message is allowed by some state.
+- **Accepted only in canonical form.** A reader checks each of these, and
+  refuses an encoding that breaks one rather than correcting it, so each
+  contract has one encoding and each encoding one contract.
 
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
 the protocol's points*.

@@ -43,8 +43,9 @@ The behavior layer builds on what
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
 and closing. It does not depend on how the protocol layer reads, frames,
-paces, or checks. A conversation's states are the positions its grammar names
-([*Decisions*](contracts.md#decisions)).
+paces, or checks. A conversation's states are those of its kind's machine,
+numbered by their place in it
+([*Decisions*](contracts.md#contracts-are-their-machines-in-one-encoding)).
 
 ## The model
 

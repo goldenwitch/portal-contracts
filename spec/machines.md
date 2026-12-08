@@ -1,5 +1,11 @@
 # Machines
 
+> **Superseded.** The protocol layer's proposal now writes a contract as its
+> machines, in one encoding
+> ([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
+> This document describes the grammar the current checker reads, until an
+> encoding document replaces it.
+
 The checker reads a contract in the [notation](notation.md), builds the state
 machine of each kind of conversation it defines, and accepts the contract
 only if it meets every rule below. A contract the checker refuses is not

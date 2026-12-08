@@ -15,6 +15,11 @@ when, and only when, they appear in all capitals, as shown here.
 
 ## Documents
 
+Notation and Machines are superseded: the proposal now writes a contract as
+its machines, in one encoding, with no names but those that cross the wire.
+An encoding document is to replace them, and Conversations and Capped are to
+follow it where they name states, fields, or sides.
+
 1. [Notation](notation.md): how a contract is written, and its canonical
    form.
 2. [Machines](machines.md): the state machine of each kind of conversation,
