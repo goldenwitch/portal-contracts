@@ -143,8 +143,11 @@ A side opens a conversation of a kind by sending its first message in an
 
 - A side MUST NOT open a conversation of a kind unless it is the sender of the
   kind's initial state, the message is one that state allows, it has not
-  closed ([*Closing*](#closing)), and it counts fewer than the kind's limit
-  ([*Limits*](#limits)).
+  closed ([*Closing*](#closing)), it counts fewer than the kind's limit
+  ([*Limits*](#limits)), and it has opened fewer than `stream_total` streams,
+  its control stream among them. A runtime MUST refuse, with nothing sent, an
+  opening these conditions do not allow: a conversation counted in this side's
+  `Close` is one the peer waits for ([*Closing*](#closing)).
 - The first frame of each stream of the peer's other than its stream 1 MUST
   be an `Opening`, of a kind the contract has, whose initial state the peer
   is the sender of, on a stream numbered no higher than its `Close` allows

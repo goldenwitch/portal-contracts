@@ -192,6 +192,9 @@ pub enum Refusal {
     ValuesDoNotFit(ConversationId),
     /// As many conversations of this kind are open as the contract allows; none was opened.
     AtLimit(String),
+    /// This side has opened as many streams as its session allows over its life; none was
+    /// opened.
+    OutOfStreams,
 }
 
 impl fmt::Display for Refusal {
@@ -231,6 +234,9 @@ impl fmt::Display for Refusal {
             }
             Self::AtLimit(kind) => {
                 write!(f, "as many conversations of `{kind}` are open as may be")
+            }
+            Self::OutOfStreams => {
+                f.write_str("this side has opened as many streams as its session allows")
             }
         }
     }
@@ -407,6 +413,8 @@ pub struct Engine {
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
+    /// How many streams this side can open for conversations over the session's life.
+    conversation_streams: u64,
 }
 
 impl Engine {
@@ -433,15 +441,19 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
+            conversation_streams: u64::MAX,
         }
     }
 
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
     /// contract's precedence asks for: it holds back a part of a message of a kind below others
     /// until what this side holds unacknowledged, with the part, leaves that room in the
-    /// session's window. Until it is given them, it keeps no room.
+    /// session's window. Until it is given them, it keeps no room. It also refuses to open a
+    /// conversation once this side has opened `stream_total` streams, its control stream
+    /// among them; until it is given them, it sets no such number.
     pub fn set_session(&mut self, session: &Session) {
         self.window = session.session_window_bytes;
+        self.conversation_streams = session.stream_total.saturating_sub(1);
         self.reserves = self
             .contract
             .kinds()
@@ -623,6 +635,11 @@ impl Engine {
         }
         if self.at_limit(index) {
             return Err(Refusal::AtLimit(kind.to_owned()));
+        }
+        // A conversation counted in this side's close is one the peer waits for, so it opens
+        // only where Portal will give it a stream.
+        if self.next_mine >= self.conversation_streams {
+            return Err(Refusal::OutOfStreams);
         }
         let lengths = lengths(&values);
         let Some(to) = self.allowed(machine, 0, label, &lengths) else {

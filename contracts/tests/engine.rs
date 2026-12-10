@@ -934,3 +934,18 @@ fn a_control_stream_that_ends_before_its_close_is_a_violation_of_the_session() {
         .expect("a close");
     assert_eq!(rescue.control_ended(), Ok(()));
 }
+
+#[test]
+fn opening_past_the_streams_a_session_allows_is_refused() {
+    let mut desk = engine("desk");
+    desk.set_session(&contracts::check::Session {
+        stream_total: 2,
+        ..contracts::check::Session::default()
+    });
+    desk.open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("the one stream left after the control stream");
+    assert_eq!(
+        desk.open("run_command", "Run", vec![b"ls".to_vec()]),
+        Err(Refusal::OutOfStreams)
+    );
+}
