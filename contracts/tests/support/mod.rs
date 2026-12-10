@@ -7,8 +7,32 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use contracts::check::notation::{self, Compiled};
 use contracts::wire::{Decoder, encode, longest_frame};
-use contracts::{ConversationId, Engine, Entry, Frame, Out, SessionViolation, Stream, Who, check};
+use contracts::{ConversationId, Engine, Entry, Frame, Out, SessionViolation, Stream, Who};
+
+/// A contract written in the notation.
+pub fn compile(text: &str) -> Compiled {
+    notation::compile(text).expect("contract")
+}
+
+/// The number of the side a writing names, or side 1 for a side it does not name, which sends
+/// nothing.
+pub fn side(compiled: &Compiled, name: &str) -> contracts::Side {
+    compiled.side(name).unwrap_or(contracts::Side::One)
+}
+
+/// An engine for the side of a writing's contract named `name`.
+pub fn engine(text: &str, name: &str) -> Engine {
+    let compiled = compile(text);
+    let side = side(&compiled, name);
+    Engine::new(compiled.into_contract(), side)
+}
+
+/// The number of the state a writing names `state` in kind `kind`.
+pub fn state(text: &str, kind: &str, state: &str) -> usize {
+    compile(text).state(kind, state).expect("state")
+}
 
 /// One of the two sides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,11 +117,13 @@ fn through_wire(frame: &Frame, longest: u64) -> Frame {
 
 impl Link {
     pub fn new(contract: &str, a: &str, b: &str) -> Self {
-        let contract = check::check(contract).expect("contract");
+        let compiled = compile(contract);
+        let (a, b) = (side(&compiled, a), side(&compiled, b));
+        let contract = compiled.into_contract();
         Self {
             longest: longest_frame(&contract),
-            a: Engine::new(contract.clone(), a).expect("a"),
-            b: Engine::new(contract, b).expect("b"),
+            a: Engine::new(contract.clone(), a),
+            b: Engine::new(contract, b),
             pipes: BTreeMap::new(),
             violations: Vec::new(),
             closed: Vec::new(),

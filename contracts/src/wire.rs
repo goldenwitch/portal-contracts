@@ -18,8 +18,6 @@
 
 use std::fmt;
 
-use contracts_check::Contract;
-
 use crate::engine::{FRAGMENT, Frame};
 
 const MESSAGE: u8 = 0;
@@ -29,9 +27,6 @@ const CANCEL: u8 = 3;
 const CREDIT: u8 = 4;
 const CLOSE: u8 = 5;
 const FATAL: u8 = 6;
-
-/// The most bytes a number takes.
-const NUMBER: u64 = 10;
 
 /// Why bytes are not a frame. The stream is then no longer in step, so it is read no further.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,42 +109,7 @@ fn bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// A bound on the length of each frame a contract lets either side send, with its length: a
-/// decoder's limit for it. It counts each number at its longest, each kind's name at the longest
-/// kind name, and each label at the longest label, so it can exceed the longest frame.
-#[must_use]
-pub fn longest_frame(contract: &Contract) -> u64 {
-    let string = |len: u64| NUMBER + len;
-    let kind = contract
-        .kinds()
-        .iter()
-        .map(|k| k.name().len() as u64)
-        .max()
-        .unwrap_or(0);
-    let mut longest = 1 + FRAGMENT as u64;
-    longest = longest.max(1 + NUMBER);
-    for label in contract
-        .kinds()
-        .iter()
-        .flat_map(|k| k.states())
-        .flat_map(|s| s.moves())
-    {
-        let fields = contract
-            .message(&label.label)
-            .map_or(0, |message| message.fields.len() as u64);
-        let message =
-            1 + string(kind) + string(label.label.len() as u64) + NUMBER + fields * NUMBER;
-        longest = longest.max(message);
-    }
-    for machine in contract.kinds() {
-        for side in contract.sides() {
-            if let Some(reason) = machine.cancel(side) {
-                longest = longest.max(1 + string(reason.into()));
-            }
-        }
-    }
-    NUMBER + longest
-}
+pub use contracts_check::longest_frame;
 
 /// Reads frames from a stream, as its bytes arrive.
 pub struct Decoder {
@@ -158,7 +118,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// A decoder that refuses frames whose bodies are longer than `most` bytes.
+    /// A decoder that refuses frames longer than `most` bytes, their length included, so that a
+    /// reader that holds `most` bytes of a stream always holds a whole frame.
     #[must_use]
     pub fn new(most: u64) -> Self {
         Self {
@@ -170,6 +131,12 @@ impl Decoder {
     /// Takes bytes from the stream.
     pub fn push(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
+    }
+
+    /// How many bytes it holds that have not yet been read as frames.
+    #[must_use]
+    pub fn buffered(&self) -> usize {
+        self.buffer.len()
     }
 
     /// The next whole frame, if its bytes have all arrived.
@@ -185,7 +152,7 @@ impl Decoder {
         let Some(length) = reader.number_if_whole()? else {
             return Ok(None);
         };
-        if length > self.most {
+        if (reader.at as u64).saturating_add(length) > self.most {
             return Err(WireError::TooLong(length));
         }
         let start = reader.at;

@@ -43,8 +43,9 @@ The behavior layer builds on what
 a journal for each conversation of the transitions it makes, asking a source
 for a message where this side moves, granting credit, and opening, cancelling,
 and closing. It does not depend on how the protocol layer reads, frames,
-paces, or checks. A conversation's states are the positions its grammar names
-([*Decisions*](contracts.md#decisions)).
+paces, or checks. A conversation's states are those of its kind's machine,
+numbered by their place in it
+([*Decisions*](contracts.md#contracts-are-their-machines-in-one-encoding)).
 
 ## The model
 
@@ -186,13 +187,14 @@ reading, and other conversations go on, while it waits. A source that fails,
 that cannot supply a message, or that is dropped while its conversation is in
 its states, such as by a task cancelled while it awaits, ends its
 conversation, and no other; where the protocol lets this side cancel, the
-peer sees a cancellation.
+peer sees a cancellation, and otherwise a violation, since this side cannot
+keep to the protocol.
 
 *Shown by:* a source that does not answer holds back its own conversation, while
 others proceed and the member keeps reading; a source that fails ends its
 conversation and no other; in a conversation this side may cancel, a source
 dropped mid-conversation, including by a task cancelled while it awaits,
-reaches the peer as a cancellation.
+reaches the peer as a cancellation, and in one it may not, as a violation.
 
 ### Ends can be bound
 

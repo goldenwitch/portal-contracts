@@ -11,8 +11,8 @@
 mod engine;
 pub mod wire;
 
-pub use contracts_check::{self as check, Contract};
+pub use contracts_check::{self as check, Contract, Side};
 pub use engine::{
     ConversationId, Engine, Entry, FRAGMENT, Frame, Granting, Out, Position, Refusal, Sent,
-    SessionViolation, Stream, UnknownSide, Who,
+    SessionViolation, Stream, Who,
 };

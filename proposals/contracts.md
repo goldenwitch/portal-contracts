@@ -15,10 +15,10 @@ agreed on when they were minted, carried as
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md).
 Contracts are an
 [extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
-built on what a `PortalKey` and a session expose. Which contract a member
-runs over a portal, and which of its sides the member holds, is the
-application's choice, as is where it keeps them, such as in its group's
-extensions.
+built on what a `PortalKey` and a session expose. The contract a member runs
+over a portal is the one its group's extensions carry, which `group_key`
+covers, so members that hold different contracts cannot find each other.
+Which of its sides the member holds is the application's choice.
 
 The library has two layers. The protocol layer is a way to write protocols
 down, a checker that judges a protocol before it is used, and a runtime that
@@ -119,16 +119,27 @@ stated result, it says so.
   number a message carries, makes even the equality of two protocols undecidable
   (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's values do not
   shape the machine.
+- **One machine for each set of conversations.** Among deterministic finite
+  machines, the one with the fewest states that accepts a set of sequences is
+  unique up to the names of its states (Nerode 1958), and is computed in
+  O(n log n) (Hopcroft 1971). This is classical automata theory, outside the
+  survey. That a kind's effect is fixed by the sequences of messages its
+  conversations may carry, so that minimal machines, with states numbered by
+  their structure, give one form for each effect, is an inference: two
+  positions with the same future differ only in how they were reached, which
+  the messages in the journal carry.
 - **Message bounds are computable.** The most messages one direction can hold
   follows from the protocol in polynomial time, for peers that follow it
   (Deniélou and Yoshida, CONCUR 2010, Definitions 3.2, 3.4, 3.5); it is infinite
-  for a loop that never changes direction, which credit bounds instead (*Beyond
-  prior art*). A bound that sizes memory has to hold for each schedule, not for
+  for a loop that never changes direction, which the library bounds instead by
+  reading a conversation only as what it was sent is taken (*Beyond prior
+  art*). A bound that sizes memory has to hold for each schedule, not for
   some good one; the literature makes that distinction for k-synchronisability
   (Di Giusto, Laversa, Lozes 2020, Remark 1; Bollig et al. 2021), and contracts
   apply it here.
-- **Agreement is equality.** Both sides hold the same contract, so checking it
-  is an equality of canonical forms. Where one protocol is checked against
+- **Agreement is equality.** Both sides hold the same contract, since the
+  group's key covers it, and two contracts are the same exactly when their
+  canonical forms are. Where one protocol is checked against
   another, synchronous subtyping is decidable in O(n²) and precise for safety
   (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping keeps
   liveness (Ciccone and Padovani 2022); asynchronous subtyping is undecidable
@@ -184,12 +195,12 @@ same runtime, unchanged between them.
 
 A protocol writes each kind of conversation it has as a state machine: its
 states, which side may send in each state, which messages it may send there
-and the state each leads to, and which states are ends. Each state that is not
-an end has one side that may send, and the messages leaving a state have
-distinct labels. A conversation is opened by sending its first message, so the
-side that moves in its initial state is the side that opens it. A protocol
-that fails a conversation says so with a message of its own, after which the
-conversation ends.
+and the state each leads to, and its end, the state no message leaves. Each
+state that is not the end has one side that may send, and the messages leaving
+a state have distinct labels. A conversation is opened by sending its first
+message, so the side that moves in its initial state is the side that opens
+it. A protocol that fails a conversation says so with a message of its own,
+after which the conversation ends.
 
 *Shown by:* a one-way conversation, which ends for its sender once the
 message is sent and for its receiver once it arrives; and a request whose
@@ -239,12 +250,13 @@ receiver has not read what it was sent, makes every conversation's messages
 wait for room. Precedence keeps room for the kinds that take precedence: the
 kinds below them may fill the window only up to what leaves each conversation
 of the kinds above a stream's window, `stream_window_bytes`. So a backlog in
-kinds below does not make the kinds above wait for room. This needs a limit on
-each kind that takes precedence, and room for them that fits within the
-window; a contract whose precedence does not fit its community is reported,
-naming the kinds. Precedence has no cycles, and kinds at one level share what
-is left. Precedence orders what may be sent: a message waiting for credit
-waits for credit first.
+kinds below does not make the kinds above wait for room. This needs room for
+them that fits within the window, counted from their limits; a contract whose
+precedence does not fit its community is reported, naming the kinds, and is
+not run in it, since the kinds below would wait for room that cannot be left.
+Precedence has no cycles, and kinds at one level share what is left.
+Precedence orders what may be sent: a message waiting for credit waits for
+credit first.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
@@ -253,23 +265,24 @@ in the second, the same backlog makes every conversation wait for room.
 
 ### Sizes and limits
 
-A protocol can say how large each value it carries may be, and how many
-conversations of each kind may be open at once. The side that receives a
-conversation counts it against its kind's limit until it has taken what was
-sent in it, and an opening past that count waits on its stream until one has
-been taken, so a peer that keeps opening and ending conversations cannot make a
-member hold more than the limit of them unread.
+A protocol says how large each value it carries may be, and how many
+conversations of each kind may be open at once. It cannot leave either open:
+together they bound what the library holds for a member (*Foundation*). Each
+side counts a conversation against its kind's limit until it has taken what
+was sent in it, and an opening past that count waits on its stream until one
+has been taken, so a peer that keeps opening and ending conversations cannot
+make a member hold more than the limit of them unread.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
-them, and what *Capped* computes follows from them.
+them, and the bound the foundation computes follows from them.
 
 ### Ceilings
 
 A community contract can say what the group contracts in its community may
 say, and which guarantees of part B they must hold: the machines, pacing,
-precedence, and limits they may choose from, how much a protocol may ask a
-member to hold, and, for instance, that each protocol in the community is
-*Capped*. What a ceiling says stays within properties the library can decide.
+precedence, and limits they may choose from, and how much a protocol may ask
+the library to hold for a member. What a ceiling says stays within properties
+the library can decide.
 
 *Shown by:* group contracts in one community, within and past its ceiling;
 see *Fit*.
@@ -283,20 +296,36 @@ against a peer written to break the contract.
 
 Each conversation follows a state machine its protocol defines, fixed when
 the community and group were minted, so both members hold the same one. A
-contract has one canonical form, so two contracts that differ only in how they
-are written are the same contract. Its names, of kinds of conversation, of
-rules, and of messages, are part of it: behaviors and sources bind to them, so
-two contracts that differ in a name are different contracts.
+contract has one canonical form, and two contracts with different canonical
+forms have different effects: one lets a side send, or requires it to accept,
+what the other does not. So a contract holds only what has an effect. Its
+kinds of conversation and its messages are named, since their names cross the
+wire and behaviors bind to them; its states are numbered by their place in
+its machines, and its fields and sides carry no names
+([*Decisions*](#contracts-are-their-machines-in-one-encoding)).
 
-Each machine has a finite set of states, named in the contract, and a
+Each machine has a finite set of states, numbered in the contract, and a
 conversation's position is one of them or one of the library's ends. A
-peer's message moves a conversation from one named state to another, and the
+peer's message moves a conversation from one state to another, and the
 values a message carries do not decide which states exist.
 So the states a conversation can be in are bounded, and known from the
-contract alone. What the library holds for a member, its conversations
-and their journals, and its outstanding credit, is finite at each moment of
-a session; a bound on it known before the session starts is
-what *Capped* adds.
+contract alone.
+
+What the library holds for a member is bounded by what the contract declares,
+whatever the peer sends and however slowly the application takes what it is
+given, and the bound is known before the session starts. Every value has a
+largest size and every kind of conversation a limit. The library holds a
+peer's bytes only for a conversation it counts against its kind's limit, or
+for an opening that waits for that count to fall, of which there are at most
+as many as the community lets the peer hold streams open. It reads a
+conversation's stream only while nothing the peer sent in it waits to be
+taken, so each conversation holds at most one of the peer's messages, or one
+reason for cancelling, and the frame being read. From the contract and its
+community's `[session]` settings, a member computes before the session the
+largest message it can receive, the most conversations the library holds,
+and the most of the peer's bytes the library holds. What the application has
+taken is the application's, and nothing in the library waits on a behavior;
+what Portal holds for the session's streams is Portal's.
 
 Each side tracks its own position in that machine from what it has itself sent
 and received, and the two positions may differ while messages are in flight.
@@ -317,7 +346,7 @@ each state that is not an end, for when the session ends, as Portal declares
 once the peer has been gone for its community's `rejoin_budget_seconds`:
 neither side can then know whether the other acted on what it last sent, and
 lost says so rather than guessing. Before a conversation ends as lost, a side
-takes the messages that had already reached it. So on each
+takes the whole messages it already holds. So on each
 side, each conversation ends once, at an end its machine defines, as
 cancelled, as a violation, or as lost. Reaching an end is possible from each
 state, and a conversation that keeps choosing to continue may continue; a
@@ -331,17 +360,23 @@ sent.
 
 *Shown by:*
 
-- two members holding different group contracts do not exchange messages,
-  and two writings of one contract have the same canonical form;
+- two members holding different group contracts do not exchange messages;
+- a contract not in canonical form is not accepted: one with a machine that is
+  not minimal, states out of their order, precedence that is not reduced, or a
+  state or message that is never reached;
 - each demonstration of part A measures the behavior its contract says, and
   finds it;
+- for each protocol of part A, the bound is computed before the session, and
+  the peer written to break the contract, sending as fast as it can while the
+  application takes nothing, does not take the library past it;
 - each way the peer written to break the contract breaks it is detected by
   the member it sends to, which ends the conversation, or the session for a
   break no one conversation answers for;
 - a machine with a state from which no end can be reached, checked without
   lost, is not accepted, and neither is one with a transition to a state it
-  does not name;
-- across the demonstrations, each conversation reaches one end on each side,
+  does not have;
+- across the demonstrations, each conversation reaches one end on each side
+  that took it,
   including when a behavior or a source fails, when the peer cancels, and
   when the session ends; after both sides close and the conversations open
   then reach their ends, no conversation is open on either side. When the
@@ -354,31 +389,6 @@ sent.
 A guarantee in this section holds where it is opted into, and the library
 reports, for each contract, which of them it holds and, for each it does not,
 why.
-
-#### Capped
-
-Opted into by a protocol. From a capped contract and its community's
-`[session]` settings, a member can compute two numbers before a session
-starts: the largest message it can receive, and the most memory a peer can
-make it hold for the session, over each schedule the contract allows. The
-message counts follow Deniélou and Yoshida (CONCUR 2010); the byte count
-weights them by the largest size of each message, which needs each value to
-have a largest size. A member keeps reading its peer's messages while its
-application code runs. What counts toward that memory is what the peer's
-messages and cancellations put in its journals, and what Portal holds for the
-session's streams: what it has received and not yet passed on, and what it
-keeps of each finished stream for the session's life, which grows with the
-streams the session opens, at most the community's `stream_total` for each
-side. Behaviors that are still running
-belong to the application, and their memory is outside this bound: the
-application keeps it within bounds by how it grants credit.
-
-*Shown by:* for each capped protocol of part A, the numbers are computed
-before the session; the peer written to break the contract, sending as fast as
-it can, does not take the member past them; a member whose behaviors are all
-still running goes on reading messages. A protocol with a conversation that
-has no pacing, or a value with no largest size, is reported as not capped,
-naming it.
 
 #### Fit
 
@@ -425,10 +435,8 @@ so the protocol layer promises no progress across conversations; parts that
 each make progress can still deadlock together when the application waits
 across them (Coppo et al.).
 
-*Shown by:* a contract composed of a capped part and a part without pacing is
-reported as not capped, naming the second part; a contract whose parts are
-each within a ceiling's bound on memory, but together are past it, is
-reported as past it.
+*Shown by:* a contract whose parts are each within a ceiling's bound on
+memory, but together are past it, is reported as past it.
 
 ## What the protocol layer offers the behavior layer
 
@@ -458,9 +466,9 @@ The protocol layer goes on reading while application code runs, so how long
 that code takes does not hold back the session. Entries are consumed as their
 behaviors start, so a journal holds the entries whose behaviors have yet to
 start, with pacing or without it. Without pacing, the peer is not held back
-by how far the application's behaviors have got, and what those behaviors
-cost is the application's; this is why *Capped* reports such a conversation.
-An application that grants credit itself, such as when a write it started
+by how far the application's behaviors have got: what those behaviors cost is
+the application's, and nothing in the protocol layer depends on them. An
+application that grants credit itself, such as when a write it started
 completes, makes the peer's pace follow what it has done in the world. The
 protocol layer journals each message it receives; an application that wants
 the newest of a run of messages, such as a viewer's frames, selects it from
@@ -471,31 +479,47 @@ the journal in the behavior layer, through a window.
 These are the first decisions about the mechanism, each with the outcomes it
 serves.
 
-### Conversations are written as grammars
+### Contracts are their machines, in one encoding
 
-A protocol writes each kind of conversation as a grammar whose terminals are
-messages, each with the side that sends it, and a conversation is valid when
-its messages, in order, are a sentence of the grammar. The notation is that of
-parsing expression grammars, with rules, sequence, alternatives, and
-repetition, but its meaning is a deterministic regular grammar, not a PEG:
+A contract is the machine of each of its kinds of conversation and what it
+declares about them, in one encoding, and it holds nothing that has no effect:
+two contracts with different encodings differ in what a side may send or must
+accept. How a contract is produced, such as from a grammar or from code, is a
+tool's, outside the contract.
 
-- **Regular.** A rule may refer to itself, or to a rule that leads back to
-  it, only as the last thing it does. So the grammar describes a finite
-  machine, and *Machines are finite* holds.
-- **One sender per choice.** At each choice, whether between alternatives or
-  between repeating and going on, the first message of each way forward is
-  sent by the same side, and their labels are distinct. So the alternatives
-  do not overlap, their order does not matter, and each state has one side that
-  may send.
-- **No lookahead.** A side cannot act on messages it has not received, so the
-  notation has no lookahead predicates.
-- **Positions are named.** The grammar names the positions of the machine it
-  describes, which are the states the journal reports and sources bind to. A
-  state a rule begins is named by the rule, the state a conversation finishes
-  in is `end`, and any other state is named by what remains of the
-  conversation from it, in canonical form.
-- **Each rule can finish.** Each rule can derive a finite sentence; this is
-  the end-reachability check, made on the grammar without the library's ends.
+- **Machines.** Each kind is a deterministic finite machine: its states, and
+  for each state the messages it allows, each with the state it leads to. The
+  side that may send in a state is the side of the messages it allows, and
+  they all belong to one side. A state allows each label once. So each state
+  has one sender and distinct labels, and *Machines are finite* holds by
+  construction.
+- **One end.** A state no message leaves is the kind's end, and a kind has
+  one, since every end has the same future. An end can be reached from each
+  state; this is the end-reachability check, made on the machine without the
+  library's ends.
+- **Minimal.** No two states of a kind have the same future: the same
+  sequences of messages from them to the end. The conversations of a kind then
+  have exactly one machine (*One machine for each set of conversations*).
+- **Numbered by structure.** States carry no names. The initial state is 0,
+  and the others are numbered in the order a breadth-first walk from it meets
+  them, following each state's messages in the order of their labels' bytes.
+  The journal reports states by these numbers, and sources bind to them.
+- **Only names that cross the wire.** A conversation's stream carries its
+  kind's name and its messages' labels, and those are the contract's names.
+  A label names one message in the whole contract, with the side that sends
+  it and its fields, wherever it appears. Values travel by position, so a
+  message's fields are their sizes, in order. A contract has two sides: side
+  0, which sends the message whose label comes first, and side 1, which may
+  send nothing. A member holds a side by its number.
+- **Declarations as their effect.** Every field has a size and every kind a
+  limit, since together they bound what the library holds (*Foundation*).
+  Cancellation, pacing, and limits are as declared. Precedence is held as its transitive reduction, since a kind takes
+  precedence over every kind it reaches through a chain.
+- **Nothing unreached.** Each state can be reached from the initial state, and
+  each message is allowed by some state.
+- **Accepted only in canonical form.** A reader checks each of these, and
+  refuses an encoding that breaks one rather than correcting it, so each
+  contract has one encoding and each encoding one contract.
 
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
 the protocol's points*.
@@ -535,18 +559,24 @@ rejoin, so contracts frame one conversation's messages on each stream.
 - **Violations.** A side that finds a violation in a conversation resets its
   stream with the code the specification gives violations, and a reset with
   that code ends the conversation on the other side as a violation the peer
-  found. A frame a conversation's stream cannot read is a violation of that
-  conversation.
-- **Limits.** A conversation counts against its kind's limit on its opener's
-  side until Portal reports its stream done, and on the other side until it
-  has ended there and its journal has been taken. A side reads a
-  conversation's stream only as its journal is taken, and ends or resets its
-  half only once the conversation has ended there and its journal has been
-  taken. An opening that arrives while the receiving side counts its kind at
-  the limit waits, read no further than its first frame, until that count
-  falls. Portal answers a reset on its own, so a reset can make a stream done
-  for the opener while the other side still counts it; the wait keeps the
-  other side within the limit then too.
+  found. A side that finds one in a conversation it opened, before the
+  conversation's opening is written, first writes the opening without its
+  values, as for a cancellation, so that the conversation has its stream and
+  the peer learns of its end. A frame a conversation's stream cannot read is a
+  violation of that conversation.
+- **Limits.** A conversation counts against its kind's limit on each side
+  until it has ended there and its journal has been taken, and on its opener's
+  side also until Portal reports its stream done. A side reads a
+  conversation's stream only as its journal is taken, holds no more of the
+  stream's bytes ahead of its journal than its longest frame, and ends or
+  resets its half only once the conversation has ended there and its journal
+  has been taken. An opening that arrives while the receiving side counts its
+  kind at the limit waits, read no further than its first frame, until that
+  count falls. An opening that ends while it waits, by a reset or by the
+  session ending, was never taken, and leaves nothing on that side, which
+  never acted on it. Portal answers a reset on its own, so a reset can make a
+  stream done for the opener while the other side still counts it; the wait
+  keeps the other side within the limit then too.
 - **Precedence.** A side writes a fragment of a kind below others only while
   the bytes it holds unacknowledged across the session, with the fragment,
   leave room for each conversation of the kinds above to hold
@@ -555,7 +585,8 @@ rejoin, so contracts frame one conversation's messages on each stream.
   conversation, so it is that side's stream 1. It carries the session's own
   frames: the side's close, and a violation of the session.
 - **Closing.** A side that closes sends its close on its control stream,
-  saying how many conversations it opened, and opens no more. Streams are not
+  once, saying how many conversations it opened, and opens no more; a second
+  close is a violation of the session. Streams are not
   ordered with one another, so an opening can arrive after the close that
   counts it, and one past that count is a violation of the session. A side
   closes Portal's session once it has sent its close, holds the peer's, every
@@ -566,10 +597,10 @@ rejoin, so contracts frame one conversation's messages on each stream.
   stream, resets every conversation's stream with the violation code, and
   closes the session.
 - **Lost.** When Portal's session ends, each conversation still open takes the
-  whole messages that had reached it, then ends as lost.
+  whole messages it already holds, then ends as lost.
 
-*Serves:* the foundation, *Cancellation*, *Pacing*, *Precedence*, *Sizes and
-limits*, and *Capped*.
+*Serves:* the foundation, *Cancellation*, *Pacing*, *Precedence*, and *Sizes
+and limits*.
 
 ## Beyond prior art
 
@@ -591,10 +622,12 @@ in flight, and checks that cannot pass for every machine.
   precedence as advice (RFC 9218); *Precedence* promises that the kinds that
   take precedence do not wait for room in the session's window that a backlog
   of the kinds below holds.
-- **Bounds from credit, in bytes.** The literature the survey read bounds
-  messages, and gives no bound for a loop that never changes direction;
-  *Capped* bounds them by credit, and in bytes, against a peer that does not
-  follow the contract.
+- **Bounds by declaration, in bytes.** The literature the survey read bounds
+  messages for peers that follow the protocol, and gives no bound for a loop
+  that never changes direction; the foundation bounds what the library holds
+  in bytes, against a peer that does not follow the contract, from declared
+  sizes and limits and from reading a conversation only as its journal is
+  taken.
 - **Cancellation and lost across messages in flight.** A cancellation can
   cross a message, and the two sides can then record different ends; what
   each side does with messages that arrive after its end is the library's

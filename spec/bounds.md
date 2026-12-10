@@ -1,0 +1,64 @@
+# Bounds
+
+What the library holds for a member is bounded by what its contract declares,
+whatever the peer sends and however slowly the member's application takes
+what it is given, and the bound is known before the session starts
+([*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine)).
+This document gives the rule the bound rests on and the numbers it gives. What
+the application has taken from a journal is the application's, and what
+Portal holds for the session's streams is Portal's; neither is counted here.
+
+## The rule
+
+The library holds bytes the peer sent only for a *slot*, and holds no more for
+a slot than this:
+
+- **A conversation** counted against its kind's limit
+  ([conversations](conversations.md#limits)) holds at most one of the peer's
+  messages, whole or arriving, or one reason for cancelling, since it reads its
+  stream only while nothing the peer sent in it waits to be taken
+  ([conversations](conversations.md#reading)); and at most `F` bytes read
+  ahead of that.
+- **An opening that waits** for its kind's count to fall holds at most `F`
+  bytes: its first frame, read no further.
+- **A control stream** holds at most `F` bytes read ahead of what has been
+  given to the session.
+
+Anything else the library keeps for the peer, such as a conversation's
+position or the credit it counts, has a size fixed by the contract, and is
+held for a slot and let go with it. When a slot is let go, so is everything
+held for it. What this side's own application sends, and the entries for its
+own messages, are the application's, and are outside the bound.
+
+## The numbers
+
+For a member holding side `x` of a contract, whose peer `p` holds the other,
+with its community's `stream_limit`:
+
+- $`F`$ is the longest frame either side may send, its length included, at
+  most:
+
+  ```math
+  10 + \max\big(16385,\ \max_m (31 + K + |m| + 10 f_m),\ \max_r (11 + r)\big)
+  ```
+
+  where $`K`$ is the length of the longest kind's name, $`m`$ ranges over the
+  messages, with $`|m|`$ the length of the label and $`f_m`$ the number of
+  fields, and $`r`$ over the reasons a kind lets either side give.
+- A message's *weight* is the sum of its fields' sizes. For each kind $`k`$,
+  $`M_k`$ is the greatest weight of a message of `p`'s in $`k`$, or 0, and
+  $`R_k`$ is the most bytes of a reason `p` may give in $`k`$, or 0.
+
+```math
+\begin{aligned}
+\mathrm{largest\_message} &= \max_k \max(M_k, R_k) \\
+\mathrm{slots} &= \textstyle\sum_k \mathrm{limit}(k) + \mathtt{stream\_limit} + 1 \\
+\mathrm{most\_held} &= \textstyle\sum_k \mathrm{limit}(k) \cdot \big(\max(M_k, R_k) + F\big)
+  + (\mathtt{stream\_limit} + 1) \cdot F
+\end{aligned}
+```
+
+`most_held` is the most bytes of `p`'s the library holds for `x` at once. An
+implementation adds to it a fixed cost for each of `slots`, which it states.
+Each number is finite for every contract, since every field has a size and
+every kind a limit ([encoding](encoding.md#declarations)).

@@ -4,7 +4,7 @@
 mod support;
 
 use contracts::wire::{Decoder, WireError, encode, longest_frame};
-use contracts::{FRAGMENT, Frame, Position, Who, check};
+use contracts::{FRAGMENT, Frame, Position, Who};
 use support::{Link, Side, flip};
 
 fn frames() -> Vec<Frame> {
@@ -135,15 +135,16 @@ fn arbitrary_bytes_never_panic_the_decoder() {
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv 64) running
 running = output running / outcome
-output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
+output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
 outcome = rescue:Exited(code 4) / rescue:Failed(reason 64)
+limit run_command 1
 cancel run_command desk 32
 pace run_command rescue 2
 ";
 
 #[test]
 fn the_longest_frame_a_contract_allows_bounds_what_its_sides_send() {
-    let contract = check::check(CONTRACT).expect("contract");
+    let contract = support::compile(CONTRACT).into_contract();
     let longest = longest_frame(&contract);
     for frame in [
         Frame::Message {
@@ -207,4 +208,19 @@ fn two_engines_hold_a_conversation_over_bytes() {
         Some(Position::Cancelled { by: Who::Peer, .. })
     ));
     assert!(link.violations.is_empty());
+}
+
+#[test]
+fn the_limit_counts_a_frames_length_too() {
+    // A reader that holds at most `most` bytes of a stream must always be able to hold a
+    // whole frame: a frame whose length and body together pass `most` is refused.
+    let mut frame = Vec::new();
+    encode(&Frame::Part(vec![0; 300]), &mut frame);
+    let whole = frame.len() as u64;
+    let mut fits = Decoder::new(whole);
+    fits.push(&frame);
+    assert!(matches!(fits.next_frame(), Ok(Some(Frame::Part(_)))));
+    let mut past = Decoder::new(whole - 1);
+    past.push(&frame[..2]);
+    assert!(matches!(past.next_frame(), Err(WireError::TooLong(_))));
 }

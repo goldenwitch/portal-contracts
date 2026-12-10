@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The Portal adapter: runs a side of a contract over a session that carries streams, as
-//! Portal's does. The application chooses the contract and the side it holds, from wherever it
-//! keeps them, and starts a [`Contracted`] over its [`portal::Portal`]; the adapter puts each
+//! Portal's does. The contract is the one the group's extensions carry, and the application
+//! chooses the side it holds and starts a [`Contracted`] over its [`portal::Portal`]; the
+//! adapter refuses a contract whose precedence does not fit the community, puts each
 //! conversation on a stream of its own, runs this side's control stream, reads each stream as
 //! the conversation's journal is taken, and ends the conversations still open as lost once the
 //! session ends.
@@ -19,16 +20,17 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use contracts::check::Session as Settings;
+use contracts::check::{Session as Settings, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
-    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation,
-    Stream as Named, UnknownSide, Who,
+    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
+    Stream as Named, Who,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, watch};
 
-/// The code a stream is reset with when its conversation ends as a violation.
+/// The code a stream is reset with when its conversation ends as a violation, as the
+/// specification gives it (`spec/conversations.md`).
 pub const VIOLATION: u64 = 1;
 
 /// The most bytes the adapter reads from a stream at once.
@@ -77,8 +79,10 @@ pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {
 /// Why a side could not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// The contract names two sides, and this is neither.
-    UnknownSide(UnknownSide),
+    /// The contract's precedence does not fit the community's settings: each kind whose room
+    /// for the kinds above it leaves no stream's window, and the room. Run, those kinds would
+    /// wait for room that cannot be left.
+    Unfit(Vec<Unfit>),
     /// The control stream could not be opened.
     Io(io::Error),
 }
@@ -86,7 +90,14 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownSide(side) => side.fmt(f),
+            Self::Unfit(kinds) => {
+                let names: Vec<&str> = kinds.iter().map(|u| u.kind.as_str()).collect();
+                write!(
+                    f,
+                    "the contract's precedence does not fit the community: {}",
+                    names.join(", ")
+                )
+            }
             Self::Io(error) => write!(f, "the control stream could not be opened: {error}"),
         }
     }
@@ -230,22 +241,23 @@ pub struct Contracted<S: Session> {
 }
 
 impl<S: Session> Contracted<S> {
-    /// Starts this side of `contract`, named `side`, over `session`, whose community's
-    /// `[session]` settings are `settings`. It opens this side's control stream first, so that
-    /// it is this side's stream 1, and runs on the current Tokio runtime.
+    /// Starts side `side` of `contract` over `session`, whose community's `[session]` settings
+    /// are `settings`. It opens this side's control stream first, so that it is this side's
+    /// stream 1, and runs on the current Tokio runtime.
     ///
     /// # Errors
     ///
-    /// Refuses a side the contract does not name, and fails when the control stream cannot be
-    /// opened.
+    /// Refuses a contract whose precedence does not fit `settings`, and fails when the control
+    /// stream cannot be opened.
     pub async fn start(
         session: S,
         contract: Contract,
-        side: &str,
+        side: Side,
         settings: &Settings,
     ) -> Result<Self, StartError> {
+        contract.fits(settings).map_err(StartError::Unfit)?;
         let longest = longest_frame(&contract);
-        let mut engine = Engine::new(contract, side).map_err(StartError::UnknownSide)?;
+        let mut engine = Engine::new(contract, side);
         engine.set_session(settings);
         let session = Arc::new(session);
         let control = session.open_stream().await.map_err(StartError::Io)?;
@@ -360,16 +372,10 @@ impl<S: Session> Contracted<S> {
         self.shared.lock().engine.journaled()
     }
 
-    /// The open conversations where it is this side's move, each with its state.
+    /// The open conversations where it is this side's move, each with the number of its state.
     #[must_use]
-    pub fn awaiting_me(&self) -> Vec<(ConversationId, String)> {
-        self.shared
-            .lock()
-            .engine
-            .awaiting_me()
-            .into_iter()
-            .map(|(id, state)| (id, state.to_owned()))
-            .collect()
+    pub fn awaiting_me(&self) -> Vec<(ConversationId, usize)> {
+        self.shared.lock().engine.awaiting_me()
     }
 
     /// Whether a conversation is open.
@@ -610,7 +616,9 @@ async fn write<T: Stream>(
 }
 
 /// Reads a stream's frames into the engine, as the engine wants them. The first frame of a
-/// stream of the peer's is read whatever the engine says, since it opens the conversation.
+/// stream of the peer's is read whatever the engine says, since it opens the conversation. It
+/// holds no more of the stream's bytes than the contract's longest frame, and stops, letting
+/// what it holds go, once the engine no longer holds anything for the stream.
 async fn read<T: Stream>(
     shared: Arc<Shared>,
     named: Named,
@@ -630,7 +638,7 @@ async fn read<T: Stream>(
         changes.borrow_and_update();
         // Give the engine what it wants of the frames already read, and decide whether to
         // read more.
-        let (fed, want_more) = {
+        let (fed, want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);
             if broken {
@@ -638,26 +646,38 @@ async fn read<T: Stream>(
                 shared.bump();
                 return;
             }
+            if let Named::Conversation(id) = named
+                && !first
+                && !state.engine.holds(id)
+            {
+                state.decoders.remove(&named);
+                return;
+            }
             let wants = match named {
                 Named::Control => true,
                 Named::Conversation(id) => first || state.engine.wants(id),
             };
-            if !state.decoders.contains_key(&named) {
+            let longest = usize::try_from(state.longest).unwrap_or(usize::MAX);
+            let Some(decoder) = state.decoders.get(&named) else {
                 return;
-            }
-            (fed, wants)
+            };
+            (
+                fed,
+                wants,
+                longest.saturating_sub(decoder.buffered()).min(READ),
+            )
         };
         if fed {
             shared.bump();
         }
-        if !want_more {
+        if !want_more || room == 0 {
             if changes.changed().await.is_err() {
                 return;
             }
             continue;
         }
         tokio::select! {
-            read = stream.read(&mut buffer) => match read {
+            read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
                     if let Named::Conversation(id) = named {

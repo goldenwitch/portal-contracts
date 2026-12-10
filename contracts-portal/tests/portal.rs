@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use contracts::check::{self, Session as Settings};
+use contracts::check::Session as Settings;
 use contracts::{ConversationId, Engine, Entry, Position, Who};
 use contracts_portal::Contracted;
 use portal::core::extensions::Extensions;
@@ -155,7 +155,13 @@ async fn two_members_hold_a_contract_over_real_portals() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let (manifest, _dropspots) = deploy();
         let (a, b) = portals(&manifest);
-        let contract = check::check(CONTRACT).expect("contract");
+        let compiled = contracts::check::notation::compile(CONTRACT).expect("contract");
+        let (desk_side, rescue_side) = (
+            compiled.side("desk").expect("desk"),
+            compiled.side("rescue").expect("rescue"),
+        );
+        let contract = compiled.into_contract();
+        let end = contract.kind("run_command").expect("run_command").end();
         let community = manifest.settings().session;
         let settings = Settings {
             stream_limit: community.stream_limit,
@@ -165,8 +171,8 @@ async fn two_members_hold_a_contract_over_real_portals() {
         };
         assert_eq!(contract.fits(&settings), Ok(()));
         let (desk, rescue) = tokio::join!(
-            Contracted::start(a, contract.clone(), "desk", &settings),
-            Contracted::start(b, contract, "rescue", &settings)
+            Contracted::start(a, contract.clone(), desk_side, &settings),
+            Contracted::start(b, contract, rescue_side, &settings)
         );
         let (desk, rescue) = (desk.expect("desk"), rescue.expect("rescue"));
 
@@ -216,10 +222,7 @@ async fn two_members_hold_a_contract_over_real_portals() {
                 .iter()
                 .all(|e| e.message.as_ref().expect("Stdout").values == [line.clone()])
         );
-        assert_eq!(
-            entries.last().map(|e| &e.to),
-            Some(&Position::State("end".into()))
-        );
+        assert_eq!(entries.last().map(|e| &e.to), Some(&Position::State(end)));
 
         // A cancelled command.
         let cancelled = desk

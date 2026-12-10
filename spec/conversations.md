@@ -1,0 +1,350 @@
+# Conversations
+
+Two members run a contract over a Portal session
+([Step 12](https://github.com/goldenwitch/portal/blob/main/spec/steps/12-session.md)),
+each holding one of its sides. Each conversation travels on a stream of the
+session's own, and each side's session-wide frames travel on a control stream
+of its own
+([*Each conversation is a Portal stream*](../proposals/contracts.md#each-conversation-is-a-portal-stream)).
+This document says what each side sends, what it accepts, and what each
+conversation's journal records.
+
+## Sides and contracts
+
+- The contract a member runs is the one its group's
+  [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
+  carry, in its [encoding](encoding.md). `group_key` covers them, so both
+  members of a session hold the same contract, and nothing on the wire
+  carries it.
+- A contract has two sides, 0 and 1. Each member holds one, as its
+  application chooses, and the two members MUST hold different sides. Two
+  members that hold the same side are found out when one of them opens a
+  conversation ([*Violations of the session*](#violations-of-the-session)),
+  and, where neither can open any, not at all: the session idles.
+- "This side" is the member following these rules, and "the peer" is the
+  other. A side's *move* is a state whose sender is that side.
+
+## Streams
+
+- Each side MUST open its control stream before any other stream, so it is
+  that side's stream 1. A control stream carries only `Close` and `Fatal`.
+- Each conversation travels on a stream opened by the side that opens the
+  conversation. The conversation's id is its stream's: who opened it, and its
+  number. A side's conversations are on its streams 2 and up.
+- A stream's bytes in each direction are a sequence of frames, below, with no
+  bytes between or after them.
+
+## Frames
+
+A frame is its body's length, then its body:
+
+```math
+\begin{aligned}
+\mathrm{Frame} &= \mathrm{Num}(|\mathtt{body}|) \parallel \mathtt{body} \\
+\mathtt{body} &= \mathrm{U8}(\mathtt{tag}) \parallel \mathtt{parts} \\
+\mathrm{Str}(\mathtt{bytes}) &= \mathrm{Num}(|\mathtt{bytes}|) \parallel \mathtt{bytes} \\
+\mathrm{Lengths}(\ell_1, \ldots, \ell_n) &= \mathrm{Num}(n) \parallel
+  \mathrm{Num}(\ell_1) \parallel \cdots \parallel \mathrm{Num}(\ell_n)
+\end{aligned}
+```
+
+`Num` is an unsigned integer below $2^{64}$ in unsigned LEB128, in its
+shortest form. `U8` is as in Portal's
+[encoding](https://github.com/goldenwitch/portal/blob/main/spec/encoding.md).
+
+| Tag | Frame | On | Parts |
+| --- | --- | --- | --- |
+| 0 | `Message` | conversation | `Str(label) ‖ Lengths(lengths)` |
+| 1 | `Opening` | conversation | `Str(kind) ‖ Str(label) ‖ Lengths(lengths)` |
+| 2 | `Part` | conversation | 1 to 16384 bytes, to the end of the body |
+| 3 | `Cancel` | conversation | `Str(reason)` |
+| 4 | `Credit` | conversation | `Num(limit)` |
+| 5 | `Close` | control | `Num(opened)` |
+| 6 | `Fatal` | control | none |
+
+- `kind` and `label` are the names the contract gives them, in UTF-8.
+- A stream's bytes are *unreadable* where they do not read as these frames:
+  an empty body, an unknown tag, a number past 64 bits or not in its
+  shortest form, a string or a list of lengths that runs past the body, bytes
+  after a frame's last part, a `Part` of no bytes or of more than 16384, or a
+  `kind` or `label` that is not UTF-8. A stream that becomes unreadable is
+  read no further.
+- A side MUST read each frame the contract lets its peer send. It MAY take a
+  stream as unreadable once a frame's length says it is longer than any frame
+  the contract lets its peer send, before it holds the body.
+
+## Messages
+
+A message is a `Message` frame, or an `Opening` for the first message of a
+conversation, followed by its values in `Part`s. Its lengths are those of its
+values, one for each of its fields, in order. Its values, concatenated, are
+split into `Part`s of at most 16384 bytes each, in order. A message whose
+values are all empty has no `Part`s.
+
+### Sending
+
+A side MAY send a message in an open conversation only in a state that is
+its move, and only a message whose label the state allows, with a value for
+each of its fields, each within the field's size. A message's position
+moves when it is sent: the conversation enters the state the message leads
+to, and the side's journal records it ([*Journals*](#journals)). The two
+sides' positions can differ while messages are in flight.
+
+Between a message's first frame and its last `Part`, a side writes on that
+conversation's stream only that message's `Part`s, a `Credit`, or a
+`Cancel`.
+
+A runtime refuses, with nothing sent, a message its application asks for
+that the peer's credit does not allow ([*Credit*](#credit)). It ends the
+conversation as a violation this side found when its application asks for a
+message the position does not allow ([*Violations*](#violations)).
+
+### Receiving
+
+In a conversation open on this side:
+
+- A `Message` that arrives while no message of the peer's is in progress
+  begins one. It is a violation unless the state is the peer's move, the
+  state allows its label, it has one length for each of the message's fields,
+  each length is within its field's size, the lengths' sum is below $2^{64}$,
+  and, where this side paces the peer, credit allows it.
+- A `Part` adds to the message in progress. It is a violation when no
+  message is in progress, or when the bytes it brings would pass the sum of
+  the message's lengths. A message is received when its values have all
+  arrived: the conversation then enters the state it leads to, and the
+  journal records it.
+- A `Cancel` and a `Credit` are as [*Cancellation*](#cancellation) and
+  [*Credit*](#credit) say, and either can arrive while a message is in
+  progress.
+- An `Opening` after a stream's first frame, a `Message` while a message is
+  in progress, and a `Close` or `Fatal` on a conversation's stream are each a
+  violation.
+- A conversation's stream that becomes unreadable is a violation.
+
+What arrives on a conversation's stream once the conversation has ended on
+this side is discarded: it may have crossed this side's end on its way.
+
+## Opening
+
+A side opens a conversation of a kind by sending its first message in an
+`Opening` that names the kind, as the first frame of a new stream of its own.
+
+- A side MAY open a conversation of a kind only if it is the sender of the
+  kind's initial state, the message is one that state allows, it has not sent
+  its `Close`, and it counts fewer than the kind's limit
+  ([*Limits*](#limits)).
+- The first frame of each stream of the peer's other than its stream 1 MUST
+  be an `Opening`, of a kind the contract has, whose initial state the peer
+  is the sender of, on a stream numbered no higher than its `Close` allows
+  ([*Closing*](#closing)). Anything else is a violation of the session. The
+  `Opening`'s message is then received as in [*Receiving*](#receiving), and
+  one the state does not allow is a violation of the new conversation.
+
+## Credit
+
+Where a contract paces side `s` in conversations of kind `k`, with window
+`w`, credit paces `s`'s messages
+([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
+
+- `s`'s messages are numbered from 1 in the order it sends them, the
+  conversation's first message included. `s` holds a *limit*, which starts at
+  `w`, and MUST NOT send a message numbered past it. Since `w` is at least 1,
+  a first message never waits for credit.
+- The peer of `s` *consumes* a message of `s` when the message's journal
+  entry is taken ([*Journals*](#journals)). It grants credit as a total, which
+  starts at `w`, and MAY raise it at any time up to the messages it has
+  consumed plus `w`, and no higher. When it raises the total it sends
+  `Credit(limit)` with the new total on the conversation's stream.
+- Unless its application grants credit for the kind, a side raises the total
+  to the messages it has consumed plus `w` each time it consumes one.
+- `s` takes a `Credit` as its new limit. A `Credit` that does not raise the
+  limit, that raises it past the messages `s` has sent plus `w`, or that
+  arrives in a conversation where `s` is not paced, is a violation.
+- A message of `s` numbered past the total granted is a violation.
+- Credit is settled when the conversation ends on a side: that side grants
+  no more, and sends no `Credit`.
+
+Credit counts messages. Portal's per-stream window, which counts bytes the
+receiver has not read, is beside it.
+
+## Cancellation
+
+A contract can let side `s` cancel conversations of kind `k`, with a reason
+of at most `r` bytes
+([*Cancellation*](../proposals/contracts.md#cancellation)).
+
+- A side MAY cancel an open conversation only where the contract lets it,
+  with a reason within its size; a runtime refuses anything else with
+  nothing sent.
+- A side that cancels ends the conversation as cancelled by this side, and
+  drops what it has not yet written of the conversation's frames, except:
+  a message part-way written is cut after its last whole `Part` written, and
+  an `Opening` not yet written is written, without its `Part`s, so that the
+  stream names its kind. It then writes `Cancel(reason)`.
+- A `Cancel` from a peer the contract lets cancel the conversation, with a
+  reason within its size, ends the conversation as cancelled by the peer,
+  with its reason, and the part of a message in progress is discarded. Any
+  other `Cancel` is a violation.
+
+A cancellation can cross messages in flight, and the two sides can then
+record different ends.
+
+## Violations
+
+A conversation ends as a *violation* when a side finds that the peer, or its
+own application, broke the contract in it
+([*A violation ends the conversation*](../proposals/contracts.md#building-on-prior-art)).
+
+- A side that finds a violation in a conversation ends it as a violation
+  this side found, drops the conversation's frames it has not yet written and
+  the part of a message in progress, and resets the conversation's stream with
+  code 1 once the conversation's journal has been taken. In a conversation
+  this side opened whose `Opening` has not yet been written, it first writes
+  the `Opening`, without its `Part`s, so that the conversation has its stream
+  and the peer learns of its end.
+- A conversation whose stream the peer resets, with any code, ends on this
+  side, if it is open there, as a violation the peer found. Code 1 is the
+  only code this specification gives.
+- A conversation open on this side whose stream the peer ends, once its
+  frames have been read, can go no further: it ends as a violation this side
+  found.
+
+## Reading
+
+A side gives a conversation the next frame of its stream only while the
+conversation has ended on this side, a message of the peer's is in progress,
+or its journal holds no entry for a message of the peer's. It reads the
+peer's control stream whenever its frames arrive. A side MUST NOT hold more of
+a stream's bytes, read and not yet given to its conversation or session, than
+the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
+the peer's bytes wait in Portal's stream window, and not in the side's memory,
+while the side's application has yet to take what it was sent
+([bounds](bounds.md)).
+
+## Journals
+
+Each conversation has a journal of its own, which records each position it
+enters, in order, once for each
+([*The journal is minimal*](../proposals/contracts.md#the-journal-is-minimal)).
+An entry is:
+
+- a state of the machine, by its number, and the message that led there: who
+  sent it, its label, and its values; or
+- one of the library's ends, with no message: **cancelled**, with who
+  cancelled and the reason; **violation**, with who found it; or **lost**.
+
+On each side that took it, a conversation enters one end and enters nothing
+after it: its kind's end, or one of the library's three. The application takes
+the entries in order.
+
+## Ending a stream
+
+Once a conversation has ended on this side, its journal has been taken, and
+its frames have all been written, the side ends its half of the
+conversation's stream and discards what of the peer's half still arrives, or,
+where this side found a violation, resets the stream as
+[*Violations*](#violations) says.
+
+## Limits
+
+Every kind has a limit `n`: at most `n` conversations of `k` are open at once
+([*Sizes and limits*](../proposals/contracts.md#sizes-and-limits)).
+
+- Each side counts a conversation, from when it opens or takes it, until the
+  conversation has ended there, its journal has been taken, and the side has
+  ended or reset its half of the stream. The side that opened it also counts
+  it until Portal reports its stream done for that side, whichever is later.
+  A reset makes a stream done at once, so counting only to done would let a
+  peer that answers and resets keep its answers held past the limit.
+- A side MUST NOT open a conversation of `k` while it counts `n` of them.
+- An `Opening` that arrives while this side counts `n` conversations of its
+  kind waits, its stream read no further than that first frame, until the
+  count falls. Openings that wait are taken in the order they arrived, each
+  once its kind has room. An opening that ends while it waits, because the
+  peer resets its stream or the session ends, was never taken: it is dropped,
+  and leaves no entry on this side.
+
+Portal answers a reset on its own, so a stream can be done for its opener
+while the other side still counts the conversation. The wait keeps the other
+side within the limit then too.
+
+## Precedence
+
+Precedence keeps room in the session's window, `session_window_bytes`,
+for the kinds that take precedence
+([*Precedence*](../proposals/contracts.md#precedence)). With the community's
+`stream_window_bytes` and `session_window_bytes`:
+
+```math
+\mathrm{reserve}(k) = \sum_{a \text{ above } k} \mathrm{limit}(a) \cdot
+  \mathtt{stream\_window\_bytes}
+```
+
+where `a` ranges over the kinds that take precedence over `k` through any
+chain. A kind with nothing above it has a reserve of 0.
+
+- The precedence of a contract *fits* a community when, for each kind `k`,
+  $`\mathrm{reserve}(k) + \mathtt{stream\_window\_bytes} \le \mathtt{session\_window\_bytes}`$. A side MUST NOT run a contract whose
+  precedence does not fit its community, and reports each kind that does not
+  fit, with its reserve.
+- A side writes a `Part` of a conversation of kind `k` with a reserve above 0
+  only while the bytes it holds unacknowledged across the session's streams,
+  with the `Part`'s frame, and $\mathrm{reserve}(k)$ together are at most
+  `session_window_bytes`. The bytes it holds count what Portal holds
+  unacknowledged and what the side has handed Portal and Portal has not yet
+  written. Kinds with a reserve of 0, and frames other than `Part`s, are not
+  held by precedence.
+- A message waiting for credit waits for credit first, and is not written
+  until its credit allows it.
+
+## Closing
+
+A side closes when its application closes it. It then opens no more
+conversations, and lets those open on its side end.
+
+- A side that closes sends `Close(opened)` on its control stream, once, where
+  `opened` is the number of conversations it opened, each on a stream of its
+  own. It MUST NOT open a stream after it.
+- A `Close` from the peer allows its streams numbered up to `opened` plus 1.
+  A stream of the peer's numbered past that, arriving before or after the
+  `Close`, is a violation of the session, and so is a second `Close`.
+- A side closes Portal's session once it has sent its `Close`, holds the
+  peer's, every stream that the peer's `Close` allows has arrived, no opening
+  waits, and it holds no conversation: each has ended on this side, its
+  journal has been taken, its half has been ended or reset, and, for each of
+  this side's conversations, its stream is done. It ends its half of its own
+  control stream and lets the peer's go. A conversation the peer opened
+  before it learned of this side's close still runs to its end.
+
+## Violations of the session
+
+A break no single conversation answers for ends the session. A side MUST
+take each of these as a violation of the session:
+
+- the first frame of a stream of the peer's, other than its stream 1, is not
+  an `Opening`, or the stream is unreadable before it;
+- an `Opening` names a kind the contract does not have, or a kind whose
+  initial state the peer is not the sender of;
+- a stream of the peer's is numbered past what its `Close` allows, or the
+  peer sends a second `Close`;
+- the peer's control stream carries a frame other than `Close` or `Fatal`,
+  or is unreadable.
+
+A side that finds a violation of the session ends each open conversation as
+a violation this side found, sends `Fatal` on its control stream, resets each
+conversation's stream it has not yet ended or reset, and each stream of a
+waiting opening, with code 1, and closes Portal's session. A side that
+receives `Fatal` ends each open conversation as a violation the peer found,
+and closes Portal's session. After either, it sends and takes nothing more.
+
+## Lost
+
+When Portal's session ends, as Portal declares once the peer has been gone
+for `rejoin_budget_seconds`, each conversation takes the whole messages it
+already holds, within what [*Reading*](#reading) allows, and each still open
+then ends as lost. A message whose values had not all arrived is discarded,
+and so is what was read ahead of it. Nothing more is sent or read.
+
+A path that breaks and is found again within that budget is not seen here:
+Portal carries each stream across it in order, without loss or repetition
+([*Streams outlive their paths*](../proposals/contracts.md#building-on-prior-art)).
