@@ -405,6 +405,43 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         Ok(id)
     }
 
+    /// Opens a conversation as [`Running::open`] does, waiting while as many conversations of
+    /// `kind` are open as its limit allows. A conversation counts until its stream is done on
+    /// both sides, which can be a little after its end has been taken here.
+    ///
+    /// # Errors
+    ///
+    /// As the Portal adapter's `open`, except that its kind being at its limit is waited out.
+    pub async fn open_when_room(
+        &self,
+        kind: &str,
+        message: Message,
+        context: C,
+    ) -> Result<ConversationId, Refusal> {
+        let mut changes = self.side.subscribe();
+        let mut context = Some(context);
+        loop {
+            changes.borrow_and_update();
+            {
+                let mut driver = lock(&self.driver);
+                match self.side.open(kind, &message.label, message.values.clone()) {
+                    Ok(id) => {
+                        let context = context.take().expect("opened once");
+                        driver
+                            .conversations
+                            .insert(id, Conversation::new(kind.to_owned(), context));
+                        return Ok(id);
+                    }
+                    Err(Refusal::AtLimit(_)) => {}
+                    Err(refusal) => return Err(refusal),
+                }
+            }
+            if changes.changed().await.is_err() {
+                return Err(Refusal::SessionOver);
+            }
+        }
+    }
+
     /// Cancels a conversation, telling the peer why.
     ///
     /// # Errors

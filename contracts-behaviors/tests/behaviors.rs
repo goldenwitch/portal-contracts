@@ -409,8 +409,7 @@ async fn ends_and_settling_start_what_is_bound_to_them() {
     );
 
     // Lost: it ends as lost, and does not settle.
-    asker.open("feed", start(100), ()).expect("open");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    asker.open("feed", start(255), ()).expect("open");
     lose(&observer);
     assert_eq!(within(seen.recv()).await.as_deref(), Some("asker Lost"));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -539,4 +538,32 @@ async fn a_kind_taken_in_order_holds_the_peer_while_a_behavior_runs() {
             reason: b"stop".to_vec()
         })
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_when_room_waits_for_a_conversation_to_be_let_go() {
+    const ONE_AT_A_TIME: &str = "\
+kind feed = asker:Start(count 1) items
+items = feeder:Item(x 4) items / feeder:Done
+limit feed 1
+";
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        ONE_AT_A_TIME,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    for _ in 0..5 {
+        within(asker.open_when_room("feed", start(1), ()))
+            .await
+            .expect("room, in time");
+        assert!(matches!(within(ended.recv()).await, Some(End::Finished(_))));
+    }
 }
