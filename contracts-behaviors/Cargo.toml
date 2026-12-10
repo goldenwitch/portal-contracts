@@ -15,4 +15,4 @@ contracts-portal = { path = "../contracts-portal" }
 tokio = { version = "1", features = ["sync", "rt", "macros"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "test-util"] }

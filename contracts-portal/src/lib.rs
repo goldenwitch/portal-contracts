@@ -314,6 +314,17 @@ impl<S: Session> Contracted<S> {
         result
     }
 
+    /// As [`Contracted::with`], telling the adapter's tasks only when something was taken: a
+    /// task that takes until nothing is left, and wakes on each change, would otherwise wake
+    /// itself without end.
+    fn with_if_some<R>(&self, f: impl FnOnce(&mut Engine) -> Option<R>) -> Option<R> {
+        let result = f(&mut self.shared.lock().engine);
+        if result.is_some() {
+            self.shared.bump();
+        }
+        result
+    }
+
     /// Opens a conversation of `kind` by sending its first message, as [`Engine::open`] does.
     ///
     /// # Errors
@@ -381,7 +392,7 @@ impl<S: Session> Contracted<S> {
 
     /// The next conversation to have settled, as [`Engine::settled`] gives it.
     pub fn settled(&self) -> Option<ConversationId> {
-        self.with(Engine::settled)
+        self.with_if_some(Engine::settled)
     }
 
     /// Checks each message's values with the application's types, as [`Engine::set_check`]
@@ -426,7 +437,7 @@ impl<S: Session> Contracted<S> {
 
     /// The next entry in a conversation's journal; taking it lets the adapter read on.
     pub fn journal(&self, id: ConversationId) -> Option<Entry> {
-        self.with(|engine| engine.journal(id))
+        self.with_if_some(|engine| engine.journal(id))
     }
 
     /// Whether a conversation's journal ends with an end the library records, with no message:

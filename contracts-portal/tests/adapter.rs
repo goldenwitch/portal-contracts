@@ -62,12 +62,14 @@ async fn until_ended(side: &Contracted<Memory>, id: ConversationId) -> Vec<Entry
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
+    // The clock is paused and nothing under test reads it, so this fires only when every task
+    // waits and `future` cannot finish.
+    tokio::time::timeout(Duration::from_secs(3600), future)
         .await
-        .expect("in time")
+        .expect("happens before every task waits")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_conversation_runs_over_its_own_stream_and_the_session_closes() {
     within(async {
         let (desk, rescue, observer) = sides().await;
@@ -115,7 +117,7 @@ async fn observer_ended(observer: &Memory) {
     assert_eq!(observer.open_streams(), 0, "every stream is done");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_limit_holds_across_sides_as_streams_finish() {
     within(async {
         let (desk, rescue, _observer) = sides().await;
@@ -148,7 +150,7 @@ async fn the_limit_holds_across_sides_as_streams_finish() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn cancelling_reaches_the_peer() {
     within(async {
         let (desk, rescue, _observer) = sides().await;
@@ -169,7 +171,7 @@ async fn cancelling_reaches_the_peer() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn losing_the_session_ends_open_conversations_as_lost() {
     within(async {
         let (desk, rescue, observer) = sides().await;
