@@ -564,9 +564,11 @@ decisions they rest on:
 - **A side reads a stream only as its journal is taken,** so that the peer's
   bytes wait in Portal's window, not in the library (*Foundation*).
 - **A conversation counts against its kind's limit until the library lets it
-  go,** and on its opener's side also until Portal reports its stream done. A
-  reset makes a stream done at once, so counting to done alone would let a
-  peer that answers and resets keep answers held past the limit.
+  go** and Portal reports its stream done, on both sides. A reset makes a
+  stream done at once, so counting to done alone would let a peer that answers
+  and resets keep answers held past the limit. Counting to done on both sides
+  lets each learn that the conversation *settled*: its stream ended without a
+  reset, so the peer took the conversation's end.
 - **Precedence keeps room in the session's window,** counted from the limits
   of the kinds above, because the window is what conversations on separate
   streams still share.

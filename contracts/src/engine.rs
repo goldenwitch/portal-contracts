@@ -415,7 +415,17 @@ pub struct Engine {
     over: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
+    /// The application's check of a message's values against the types it gives its fields.
+    check: Option<Check>,
+    /// The kinds whose conversations' settling the application learns of.
+    settling: BTreeSet<usize>,
+    /// Conversations that have settled, in order, for the application to learn of.
+    settled: VecDeque<ConversationId>,
 }
+
+/// An application's check of a message's values, by its label, against the types the
+/// application gives the message's fields: whether each value decodes as its type.
+pub type Check = fn(&str, &[Vec<u8>]) -> bool;
 
 impl Engine {
     /// An engine for side `me` of `contract`.
@@ -442,7 +452,47 @@ impl Engine {
             session_closed: false,
             over: false,
             conversation_streams: u64::MAX,
+            check: None,
+            settling: BTreeSet::new(),
+            settled: VecDeque::new(),
         }
+    }
+
+    /// Checks each message's values with `check`, the types the application gives its fields.
+    /// A message of the peer's whose values fail it is a violation this side found, found when
+    /// the message is received; one of this side's is refused, with nothing sent.
+    pub fn set_check(&mut self, check: Check) {
+        self.check = Some(check);
+    }
+
+    /// Whether the application's check, if any, passes these values.
+    fn passes(&self, label: &str, values: &[Vec<u8>]) -> bool {
+        self.check.is_none_or(|check| check(label, values))
+    }
+
+    /// Lets the application learn when conversations of `kind` settle ([`Engine::settled`]). A
+    /// conversation of the kind then counts against its limit until the application has learned
+    /// of it, or it ends without settling.
+    ///
+    /// # Errors
+    ///
+    /// A kind the contract does not have is refused.
+    pub fn learn_settled(&mut self, kind: &str) -> Result<(), Refusal> {
+        let index = self
+            .kind_index(kind)
+            .ok_or_else(|| Refusal::UnknownKind(kind.to_owned()))?;
+        self.settling.insert(index);
+        Ok(())
+    }
+
+    /// The next conversation to have settled, of the kinds the application learns of: its
+    /// stream is done, and neither side reset it. Each side then has ended the conversation and
+    /// taken its journal, so the peer has taken the end of the conversation from its journal.
+    pub fn settled(&mut self) -> Option<ConversationId> {
+        let id = self.settled.pop_front()?;
+        self.conversations.remove(&id);
+        self.admit_parked();
+        Some(id)
     }
 
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
@@ -642,7 +692,10 @@ impl Engine {
             return Err(Refusal::OutOfStreams);
         }
         let lengths = lengths(&values);
-        let Some(to) = self.allowed(machine, 0, label, &lengths) else {
+        let Some(to) = self
+            .allowed(machine, 0, label, &lengths)
+            .filter(|_| self.passes(label, &values))
+        else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
                 label: label.to_owned(),
@@ -736,7 +789,7 @@ impl Engine {
             return Err(Refusal::Violated(id));
         };
         // Values that do not fit are the application's mistake, caught before anything leaves.
-        if !self.fits(label, &lengths(&values)) {
+        if !self.fits(label, &lengths(&values)) || !self.passes(label, &values) {
             return Err(Refusal::ValuesDoNotFit(id));
         }
         let conversation = self.conversations.get_mut(&id).expect("live");
@@ -984,6 +1037,11 @@ impl Engine {
             conversation.reset = true;
             conversation.reset_due = false;
             conversation.written = true;
+            // A reset makes the stream done at once; Portal has nothing more to report of it.
+            conversation.done = true;
+            if conversation.released {
+                self.forget(id);
+            }
         }
         self.arrived_empty(id)
     }
@@ -1003,14 +1061,29 @@ impl Engine {
         Ok(())
     }
 
-    /// The stream of a conversation this side opened is done, as Portal reports. The
-    /// conversation stops counting against its kind's limit.
+    /// The stream of a conversation is done, as Portal reports. Once the conversation has been
+    /// let go here, it stops counting against its kind's limit, or, where the application learns
+    /// of its kind's settling and neither side reset the stream, it has settled.
     pub fn done(&mut self, id: ConversationId) {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.done = true;
             if conversation.released {
-                self.conversations.remove(&id);
+                self.forget(id);
             }
+        }
+    }
+
+    /// A conversation let go here whose stream is done: it settles, or stops counting.
+    fn forget(&mut self, id: ConversationId) {
+        let conversation = &self.conversations[&id];
+        if !conversation.reset && conversation.written && self.settling.contains(&conversation.kind)
+        {
+            if !self.settled.contains(&id) {
+                self.settled.push_back(id);
+            }
+        } else {
+            self.conversations.remove(&id);
+            self.admit_parked();
         }
     }
 
@@ -1275,6 +1348,10 @@ impl Engine {
             values.push(partial.bytes[at..end].to_vec());
             at = end;
         }
+        if !self.passes(&partial.label, &values) {
+            self.violate(id);
+            return;
+        }
         self.advance(
             id,
             partial.to,
@@ -1416,13 +1493,13 @@ impl Engine {
         // A reset stream has ended both ways already.
         let out = (!conversation.reset).then_some(Out::Finish(id));
         let written = conversation.written;
-        let forget = match id.opener {
-            Who::Peer => true,
-            Who::Me => conversation.done || !written,
-        };
-        if forget {
+        // A conversation counts until its stream is done, on both sides: each side can then learn
+        // that it settled. One that never had a stream has none to wait for.
+        if !written {
             self.conversations.remove(&id);
             self.admit_parked();
+        } else if conversation.done {
+            self.forget(id);
         }
         match out {
             Some(out) if written => Some(out),

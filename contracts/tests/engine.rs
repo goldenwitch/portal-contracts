@@ -949,3 +949,98 @@ fn opening_past_the_streams_a_session_allows_is_refused() {
         Err(Refusal::OutOfStreams)
     );
 }
+
+/// The application's types: an exit code is one byte.
+fn exit_codes(label: &str, values: &[Vec<u8>]) -> bool {
+    label != "Exited" || values.iter().all(|value| value.len() == 1)
+}
+
+#[test]
+fn a_value_that_fails_the_applications_check_is_a_violation_when_received() {
+    let mut link = link();
+    link.a.set_check(exit_codes);
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    journal(&mut link.b, peer(id));
+
+    // The peer has no such check, and sends a code of two bytes, which its contract allows.
+    link.b
+        .send(peer(id), "Exited", vec![b"10".to_vec()])
+        .expect("Exited");
+    link.flow(Side::B);
+    assert_eq!(
+        journal(&mut link.a, id),
+        [ended(Position::Violation { found_by: Who::Me })],
+        "found before the journal records the message"
+    );
+}
+
+#[test]
+fn values_that_fail_the_applications_check_are_refused_with_nothing_sent() {
+    let mut link = link();
+    link.b.set_check(exit_codes);
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.b, peer(id));
+    assert_eq!(
+        link.b.send(peer(id), "Exited", vec![b"10".to_vec()]),
+        Err(Refusal::ValuesDoNotFit(peer(id)))
+    );
+    assert!(link.b.is_open(peer(id)));
+}
+
+#[test]
+fn each_side_learns_that_a_conversation_settled_once_the_other_took_its_end() {
+    let mut link = link();
+    link.a.learn_settled("run_command").expect("a kind");
+    link.b.learn_settled("run_command").expect("a kind");
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"reboot".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.b, peer(id));
+    link.b
+        .send(peer(id), "Exited", vec![b"0".to_vec()])
+        .expect("Exited");
+    journal(&mut link.b, peer(id));
+    link.run();
+    assert_eq!(link.b.settled(), None, "the desk has not taken the end");
+
+    journal(&mut link.a, id);
+    link.run();
+    assert_eq!(link.b.settled(), Some(peer(id)));
+    assert_eq!(link.a.settled(), Some(id));
+    assert_eq!(link.b.settled(), None);
+    assert_eq!(link.b.kind_of(peer(id)), None, "let go once learned");
+}
+
+#[test]
+fn a_reset_conversation_does_not_settle() {
+    let mut link = link();
+    link.a.learn_settled("run_command").expect("a kind");
+    link.b.learn_settled("run_command").expect("a kind");
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    // A message the desk may not send resets the stream.
+    let _ = link.a.send(id, "Run", vec![b"ls".to_vec()]);
+    journal(&mut link.a, id);
+    link.run();
+    journal(&mut link.b, peer(id));
+    link.run();
+    assert_eq!(link.a.settled(), None);
+    assert_eq!(link.b.settled(), None);
+    assert_eq!(link.a.kind_of(id), None);
+    assert_eq!(link.b.kind_of(peer(id)), None);
+}

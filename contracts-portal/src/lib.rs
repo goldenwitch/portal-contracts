@@ -23,7 +23,7 @@ use std::task::{Context, Poll};
 use contracts::check::{Session as Settings, Unbounded, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
-    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
+    Check, Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
     Stream as Named, Who,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -72,8 +72,19 @@ pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {
     fn done(&self) -> impl Future<Output = ()> + Send + 'static;
 
     /// Ends this side's half and lets the stream go, discarding what of the peer's half still
-    /// arrives; resolves as `done` does.
-    fn close(self) -> impl Future<Output = ()> + Send + 'static;
+    /// arrives; resolves as `done` does, with how the stream ended.
+    fn close(self) -> impl Future<Output = Ended> + Send + 'static;
+}
+
+/// How a stream this side let go ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Each side ended its half, and each read what the other wrote.
+    Finished,
+    /// A side reset it.
+    Reset,
+    /// The session ended first.
+    Unfinished,
 }
 
 /// Why a side could not start.
@@ -357,6 +368,27 @@ impl<S: Session> Contracted<S> {
         self.with(|engine| engine.set_granting(kind, granting))
     }
 
+    /// Lets the application learn when conversations of a kind settle, as
+    /// [`Engine::learn_settled`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::learn_settled`].
+    pub fn learn_settled(&self, kind: &str) -> Result<(), Refusal> {
+        self.with(|engine| engine.learn_settled(kind))
+    }
+
+    /// The next conversation to have settled, as [`Engine::settled`] gives it.
+    pub fn settled(&self) -> Option<ConversationId> {
+        self.with(Engine::settled)
+    }
+
+    /// Checks each message's values with the application's types, as [`Engine::set_check`]
+    /// does.
+    pub fn set_check(&self, check: Check) {
+        self.with(|engine| engine.set_check(check));
+    }
+
     /// Closes this side: it opens no more conversations, and lets those open end. The session
     /// is closed once both sides have closed and every conversation is done.
     pub fn close(&self) {
@@ -635,13 +667,27 @@ async fn write<T: Stream>(
                     let done = taken.done();
                     drop(taken);
                     done.await;
+                    if let Some(id) = id {
+                        shared.lock().engine.done(id);
+                    }
+                } else if let Some(id) = id {
+                    let ended = taken.close().await;
+                    let mut state = shared.lock();
+                    match ended {
+                        Ended::Finished => state.engine.done(id),
+                        // A reset that came after this side let the stream go is still a reset:
+                        // the peer did not read all this side wrote.
+                        Ended::Reset => {
+                            if let Err(problem) = state.engine.peer_reset(id) {
+                                state.violations.push(problem);
+                            }
+                        }
+                        Ended::Unfinished => {}
+                    }
                 } else {
                     taken.close().await;
                 }
-                if let Some(id) = id.filter(|id| id.opener == Who::Me) {
-                    shared.lock().engine.done(id);
-                    shared.bump();
-                }
+                shared.bump();
                 break;
             }
         }

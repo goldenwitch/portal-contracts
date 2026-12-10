@@ -2,7 +2,7 @@
 //! Two engines joined as Portal joins them: a stream for each conversation, ordered and
 //! reliable each way, and a control stream for each side. Every frame goes through the wire
 //! format. A side reads a conversation's stream as its engine wants, and a stream is done for
-//! its opener once each side has ended its half, or once it is reset.
+//! each side once each side has ended its half, or once it is reset.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
@@ -211,7 +211,7 @@ impl Link {
                 Out::CloseSession => self.closed.push(from),
             }
         }
-        // Report each stream done to its opener.
+        // Report each stream done to both sides.
         let done: Vec<(Side, u64)> = self
             .pipes
             .iter_mut()
@@ -222,8 +222,10 @@ impl Link {
             })
             .collect();
         for key in done {
-            let id = Self::id(key.0, key);
-            self.engine(key.0).done(id);
+            for side in [Side::A, Side::B] {
+                let id = Self::id(side, key);
+                self.engine(side).done(id);
+            }
         }
         // The other side reads what it wants.
         let keys: Vec<(Side, u64)> = self.pipes.keys().copied().collect();

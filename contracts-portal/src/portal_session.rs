@@ -4,9 +4,9 @@
 use std::future::Future;
 use std::io;
 
-use portal::{Portal, PortalStream};
+use portal::{Ending, Portal, PortalStream};
 
-use crate::{Session, Stream};
+use crate::{Ended, Session, Stream};
 
 impl Session for Portal {
     type Stream = PortalStream;
@@ -56,10 +56,14 @@ impl Stream for PortalStream {
         }
     }
 
-    fn close(self) -> impl Future<Output = ()> + Send + 'static {
+    fn close(self) -> impl Future<Output = Ended> + Send + 'static {
         let done = PortalStream::close(self);
         async move {
-            done.await;
+            match done.await {
+                Ending::Finished => Ended::Finished,
+                Ending::Reset { .. } => Ended::Reset,
+                Ending::Unfinished(_) => Ended::Unfinished,
+            }
         }
     }
 }

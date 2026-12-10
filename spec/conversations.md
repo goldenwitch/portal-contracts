@@ -110,6 +110,20 @@ violation this side found when its application asks for a message in a state
 that is not a sending state of this side, or with a label the state does not
 allow ([*Violations*](#violations)).
 
+### Checking values
+
+An application can give a side a check of a message's values against the
+types it gives the message's fields, such as a `u64` of 8 bytes. Where it does:
+
+- A message of the peer's whose values fail the check is a violation this
+  side found, found when the message is received, before its journal records
+  it ([*Violations*](#violations)).
+- A runtime MUST refuse, with nothing sent, a message of its application's
+  whose values fail the check.
+
+The check is the application's: it is not part of the contract, and the peer
+does not see it except as a violation.
+
 ### Receiving
 
 In a conversation open on this side:
@@ -278,18 +292,33 @@ the peer's half still arrives. A
 stream that either side has reset has ended both ways
 ([*Violations*](#violations)), and the side ends nothing more on it.
 
+## Settling
+
+A conversation *settles* on a side when Portal reports its stream done for
+that side, and neither side reset it. Each side ends its half once the
+conversation has ended there and its journal has been taken
+([*Ending a stream*](#ending-a-stream)), so when a conversation settles, the
+peer has taken the conversation's end from its journal.
+
+A side MUST let its application learn which conversations have settled, for
+each kind its application asks to learn of. A conversation that ends as lost,
+or whose stream is reset, does not settle.
+
 ## Limits
 
 A kind `k` has a limit `n`: at most `n` conversations of `k` are open at once
 ([*Sizes and limits*](../proposals/contracts.md#sizes-and-limits)).
 
 - A side counts a conversation, from when it opens or takes it, until the
-  conversation has ended there, its journal has been taken, and its half of
-  the stream has been ended or the stream reset. The side that opened it also
-  counts it until Portal reports its stream done for that side, whichever is
-  later. A reset makes a stream done at once, so counting to done and no
-  further would let a peer that answers and resets keep its answers held past
-  the limit.
+  conversation has ended there, its journal has been taken, its half of the
+  stream has been ended or the stream reset, and Portal reports the stream
+  done for that side; and, where the conversation settles and the application
+  learns of its kind's settling, until the application has learned that it
+  settled ([*Settling*](#settling)). A reset makes a stream done at once, so
+  counting to done and no further would let a peer that answers and resets
+  keep its answers held past the limit. A peer that does not end its half
+  keeps the conversation counted, and holds back its own openings of the
+  kind.
 - A side MUST NOT open a conversation of `k` while it counts `n` of them.
 - A side that reads an `Opening` while it counts `n` conversations of its
   kind MUST hold it, reading its stream no further than that first frame, and
@@ -344,9 +373,7 @@ conversation, and the conversations open on its side go on to their ends.
   `Close`, is a violation of the session, and so is a second `Close`.
 - A side MUST NOT close Portal's session until it has sent its `Close`, holds
   the peer's, each stream that the peer's `Close` allows has arrived, no
-  opening waits, and it holds no conversation: each has ended on this side,
-  its journal has been taken, its half has been ended or the stream reset,
-  and, for each conversation this side opened, its stream is done. It MUST
+  opening waits, and it counts no conversation ([*Limits*](#limits)). It MUST
   close the session then. It MUST end its half of its
   own control stream and let the peer's go. A conversation the peer opened
   before it learned of this side's close still runs to its end.

@@ -215,11 +215,14 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
     );
     assert!(!b.wants(peers(2)));
 
-    // Once one has ended and its journal is taken, the waiting one is taken in.
+    // Once one has ended, its journal is taken, and its stream is done, the waiting one is
+    // taken in.
     journal(&mut b, peers(0));
     b.send(peers(0), "Done", vec![]).expect("Done");
     journal(&mut b, peers(0));
     while b.transmit().is_some() {}
+    assert!(!b.is_open(peers(2)), "its stream is not yet done");
+    b.done(peers(0));
     assert!(b.is_open(peers(2)));
     assert_eq!(
         journal(&mut b, peers(2)),

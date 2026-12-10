@@ -62,8 +62,8 @@ struct Pipe {
     told_reset: [bool; 2],
     /// The side that did not open it has read its first frame.
     first_read: bool,
-    /// The opener has been told the stream is done.
-    done: bool,
+    /// Each side has been told the stream is done.
+    done: [bool; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +81,8 @@ struct App {
     taken: BTreeMap<ConversationId, Vec<Entry>>,
     /// Each conversation's kind, noted when its first entry is taken.
     kinds: BTreeMap<ConversationId, String>,
+    /// The conversations it learned have settled.
+    settled: Vec<ConversationId>,
 }
 
 #[derive(Clone, Debug)]
@@ -99,7 +101,8 @@ struct World {
 enum Event {
     Transmit(S),
     Deliver(S, Key),
-    Done(Key),
+    Done(S, Key),
+    Settled(S),
     Control(S),
     Open(S, String),
     Send(S, ConversationId, String),
@@ -227,6 +230,9 @@ impl World {
             for id in engine.journaled() {
                 out.push(Event::Take(s, id));
             }
+            if engine.clone().settled().is_some() {
+                out.push(Event::Settled(s));
+            }
             if !app.closed && !self.lost {
                 out.push(Event::Close(s));
             }
@@ -243,8 +249,10 @@ impl World {
                 }
                 // Ending a half acknowledges, and discards, what the peer still sends on it.
                 let both_ended = pipe.ended[0] && pipe.ended[1];
-                if !pipe.done && (both_ended || pipe.reset.is_some()) {
-                    out.push(Event::Done(*key));
+                for s in [S::A, S::B] {
+                    if !pipe.done[s.i()] && (both_ended || pipe.reset.is_some()) {
+                        out.push(Event::Done(s, *key));
+                    }
                 }
             }
             if self.may_lose {
@@ -338,10 +346,46 @@ impl World {
                     }
                 }
             }
-            Event::Done(key) => {
+            Event::Done(s, key) => {
                 let pipe = self.pipes.get_mut(key).expect("pipe");
-                pipe.done = true;
-                self.engines[key.0.i()].done(id_for(key.0, *key));
+                pipe.done[s.i()] = true;
+                let id = id_for(*s, *key);
+                // Portal says how the stream ended: a reset by the peer is reported as one, even
+                // to a side that had let the stream go.
+                if pipe.reset == Some(s.other()) {
+                    pipe.told_reset[s.i()] = true;
+                    self.engines[s.i()].peer_reset(id).map_err(|v| {
+                        format!("a violation of the session between honest sides: {v}")
+                    })?;
+                } else {
+                    self.engines[s.i()].done(id);
+                }
+            }
+            Event::Settled(s) => {
+                let id = self.engines[s.i()].settled().expect("settled");
+                let key = key_of(*s, id);
+                let pipe = &self.pipes[&key];
+                if pipe.reset.is_some() {
+                    return Err(format!("{s:?} learns a reset conversation settled"));
+                }
+                // Settling means the peer has taken the conversation's end from its journal.
+                let peer = s.other();
+                let theirs = id_for(peer, key);
+                let app = &self.apps[peer.i()];
+                let ended = app.taken.get(&theirs).is_some_and(|entries| {
+                    entries
+                        .last()
+                        .is_some_and(|e| is_end(&self.engines[peer.i()], &app.kinds[&theirs], e))
+                });
+                if !ended {
+                    return Err(format!(
+                        "{s:?} learns a conversation settled before the peer took its end"
+                    ));
+                }
+                if self.apps[s.i()].settled.contains(&id) {
+                    return Err(format!("{s:?} learns a conversation settled twice"));
+                }
+                self.apps[s.i()].settled.push(id);
             }
             Event::Open(s, label) => {
                 let kind = self.scenario_kind(*s).expect("kind");
@@ -428,6 +472,18 @@ impl World {
                     problems.push(format!(
                         "{s:?} records a violation between honest sides: {entries:?}"
                     ));
+                }
+            }
+        }
+        // A conversation whose stream ended both ways without a reset settles on each side.
+        if !self.lost {
+            for (key, pipe) in &self.pipes {
+                if pipe.reset.is_none() && pipe.ended[0] && pipe.ended[1] {
+                    for s in [S::A, S::B] {
+                        if !self.apps[s.i()].settled.contains(&id_for(s, *key)) {
+                            problems.push(format!("{s:?} never learns {key:?} settled"));
+                        }
+                    }
                 }
             }
         }
@@ -550,12 +606,19 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         closed: false,
         taken: BTreeMap::new(),
         kinds: BTreeMap::new(),
+        settled: Vec::new(),
     };
+    let mut engines = [
+        Engine::new(contract.clone(), a),
+        Engine::new(contract.clone(), a.other()),
+    ];
+    for engine in &mut engines {
+        for kind in contract.kinds() {
+            engine.learn_settled(kind.name()).expect("a kind");
+        }
+    }
     let world = World {
-        engines: [
-            Engine::new(contract.clone(), a),
-            Engine::new(contract, a.other()),
-        ],
+        engines,
         pipes: BTreeMap::new(),
         control: Default::default(),
         apps: [app(0), app(1)],
