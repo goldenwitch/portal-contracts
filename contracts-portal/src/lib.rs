@@ -450,8 +450,8 @@ async fn drive<S: Session>(
             () = &mut ended => break,
         }
     }
-    // The session has ended: each conversation takes the whole messages that reached it, and
-    // what is still open ends as lost.
+    // Lost takes what the library already holds and reads nothing past the reading rule, so the
+    // bound holds to the end of the session.
     let mut state = shared.lock();
     let streams: Vec<Named> = state.decoders.keys().copied().collect();
     for stream in streams {
@@ -487,7 +487,8 @@ fn dispatch<S: Session>(
                     None => return,
                 },
             };
-            // Counted until the writer has written them, or let them go.
+            // Bytes handed to a writer are unacknowledged as far as precedence is concerned, until
+            // they are written or dropped.
             state.queued += bytes.len() as u64;
             if let Err(unsent) = writer.send(Command::Write(bytes))
                 && let Command::Write(bytes) = unsent.0
@@ -609,7 +610,7 @@ async fn write<T: Stream>(
             }
         }
     }
-    // Bytes still queued for a stream that will not take them.
+    // Bytes that will never be written must not hold room in the session's window.
     while let Ok(Command::Write(bytes)) = commands.try_recv() {
         shared.lock().queued -= bytes.len() as u64;
     }
@@ -636,8 +637,6 @@ async fn read<T: Stream>(
         // Changes from here on are seen by the wait below, so none made after the engine is
         // looked at is missed.
         changes.borrow_and_update();
-        // Give the engine what it wants of the frames already read, and decide whether to
-        // read more.
         let (fed, want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);

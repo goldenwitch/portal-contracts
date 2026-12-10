@@ -156,7 +156,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         return refuse("bytes follow the contract");
     }
 
-    // Messages.
     if messages.is_empty() {
         return refuse("there is no message");
     }
@@ -171,7 +170,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
     }
     let mut used = vec![false; m];
 
-    // Kinds.
     if raw.is_empty() {
         return refuse("there is no kind");
     }

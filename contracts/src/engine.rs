@@ -1011,7 +1011,7 @@ impl Engine {
             if id.opener == Who::Peer && !self.given(id) {
                 return self.arrive(id, frame);
             }
-            // A frame for a conversation the engine has let go of.
+            // The conversation has been let go here; a frame that crossed its end changes nothing.
             return Ok(());
         };
         if conversation.ended {

@@ -499,7 +499,7 @@ impl<'g> Rules<'g> {
             return Err(errors);
         }
 
-        // An end must be reachable from each state; walk back from the ends.
+        // An end must be reachable from each state.
         let mut back: Vec<Vec<usize>> = alloc::vec![Vec::new(); states.len()];
         for (from, state) in states.iter().enumerate() {
             for (_, to) in &state.moves {
