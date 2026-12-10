@@ -44,11 +44,27 @@ struct Conversation<C> {
     /// Counts the sources the conversation has had, so that an answer from one since dropped
     /// is not taken for the current one's.
     generation: u64,
+    /// The behaviors of a conversation taken in order that have not yet finished.
+    running: usize,
+}
+
+impl<C> Conversation<C> {
+    fn new(kind: String, context: C) -> Self {
+        Self {
+            kind,
+            context: Arc::new(context),
+            slot: None,
+            generation: 0,
+            running: 0,
+        }
+    }
 }
 
 struct Driver<C> {
     bindings: Bindings<C>,
     conversations: HashMap<ConversationId, Conversation<C>>,
+    /// Told of each behavior of a conversation taken in order that finishes.
+    finished: mpsc::UnboundedSender<ConversationId>,
 }
 
 impl<C: Default + Send + Sync + 'static> Driver<C> {
@@ -65,7 +81,9 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         answers: &mpsc::UnboundedSender<Returned>,
     ) {
         for id in side.journaled() {
-            while let Some(entry) = side.journal(id) {
+            while !self.holds_back(side, id)
+                && let Some(entry) = side.journal(id)
+            {
                 self.entry(side, id, entry);
             }
         }
@@ -81,6 +99,30 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
     }
 
+    /// Whether a conversation taken in order is still busy with its previous entry: its
+    /// behaviors running, or its source being asked. Where its journal ends with an end the
+    /// library records (cancelled, a violation, or lost), the rest is taken at once: nothing
+    /// more is owed in the conversation.
+    fn holds_back<S: Session>(&self, side: &Contracted<S>, id: ConversationId) -> bool {
+        let Some(conversation) = self.conversations.get(&id) else {
+            return false;
+        };
+        let asking = conversation
+            .slot
+            .as_ref()
+            .is_some_and(|slot| slot.asking.is_some());
+        self.kind(&conversation.kind).in_order
+            && (conversation.running > 0 || asking)
+            && !side.ends_without_message(id)
+    }
+
+    /// A behavior of a conversation taken in order finished.
+    fn behavior_finished(&mut self, id: ConversationId) {
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.running = conversation.running.saturating_sub(1);
+        }
+    }
+
     fn entry<S: Session>(&mut self, side: &Arc<Contracted<S>>, id: ConversationId, entry: Entry) {
         let message = entry
             .message
@@ -92,20 +134,16 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                 (Some(derive), Some((_, opening))) => derive(opening),
                 _ => C::default(),
             };
-            self.conversations.insert(
-                id,
-                Conversation {
-                    kind,
-                    context: Arc::new(context),
-                    slot: None,
-                    generation: 0,
-                },
-            );
+            self.conversations
+                .insert(id, Conversation::new(kind, context));
         }
         let conversation = &self.conversations[&id];
         let (kind_name, context) = (conversation.kind.clone(), conversation.context.clone());
         if let Some((Who::Peer, message)) = &message {
-            self.received(side, id, &kind_name, &context, message);
+            let started = self.received(side, id, &kind_name, &context, message);
+            if let Some(conversation) = self.conversations.get_mut(&id) {
+                conversation.running += started;
+            }
         }
         let machine = self
             .bindings
@@ -157,7 +195,8 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
     }
 
     /// Starts the behaviors bound to a message of the peer's, and returns its credit: as they
-    /// start, or, for those that return it, once they have all finished.
+    /// start, or, for those that return it, once they have all finished. Returns how many it
+    /// started that the conversation waits for, where it is taken in order.
     fn received<S: Session>(
         &self,
         side: &Arc<Contracted<S>>,
@@ -165,7 +204,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         kind_name: &str,
         context: &Arc<C>,
         message: &Message,
-    ) {
+    ) -> usize {
         let kind = self.kind(kind_name);
         let behaviors = kind
             .on
@@ -174,17 +213,28 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             .unwrap_or_default();
         let mut returning = Vec::new();
         for (behavior, returns) in behaviors {
-            let task = tokio::spawn(behavior(context.clone(), message.clone()));
+            let run = behavior(context.clone(), message.clone());
+            let task = if kind.in_order {
+                let finished = self.finished.clone();
+                tokio::spawn(async move {
+                    // A behavior that failed has finished too.
+                    let _ = tokio::spawn(run).await;
+                    let _ = finished.send(id);
+                })
+            } else {
+                tokio::spawn(run)
+            };
             if *returns {
                 returning.push(task);
             }
         }
+        let waited = if kind.in_order { behaviors.len() } else { 0 };
         if !kind.returns_credit() {
-            return;
+            return waited;
         }
         if returning.is_empty() {
             let _ = side.grant(id, 1);
-            return;
+            return waited;
         }
         let side = side.clone();
         tokio::spawn(async move {
@@ -195,6 +245,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             // Credit is settled once the conversation has ended; nothing is owed then.
             let _ = side.grant(id, 1);
         });
+        waited
     }
 
     /// Asks a conversation's source for its next message, unless it is being asked already.
@@ -313,12 +364,19 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
             }
         }
         let side = Arc::new(side);
+        let (behavior_finished, behaviors_finished) = mpsc::unbounded_channel();
         let driver = Arc::new(Mutex::new(Driver {
             bindings,
             conversations: HashMap::new(),
+            finished: behavior_finished,
         }));
         let (done, finished) = watch::channel(false);
-        tokio::spawn(drive(side.clone(), driver.clone(), done));
+        tokio::spawn(drive(
+            side.clone(),
+            driver.clone(),
+            done,
+            behaviors_finished,
+        ));
         Self {
             side,
             driver,
@@ -341,15 +399,9 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         // The driver does not see the conversation's first entry before it has its context.
         let mut driver = lock(&self.driver);
         let id = self.side.open(kind, &message.label, message.values)?;
-        driver.conversations.insert(
-            id,
-            Conversation {
-                kind: kind.to_owned(),
-                context: Arc::new(context),
-                slot: None,
-                generation: 0,
-            },
-        );
+        driver
+            .conversations
+            .insert(id, Conversation::new(kind.to_owned(), context));
         Ok(id)
     }
 
@@ -384,6 +436,7 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
     side: Arc<Contracted<S>>,
     driver: Arc<Mutex<Driver<C>>>,
     done: watch::Sender<bool>,
+    mut behaviors_finished: mpsc::UnboundedReceiver<ConversationId>,
 ) {
     let mut changes = side.subscribe();
     let (answers, mut returned) = mpsc::unbounded_channel();
@@ -397,6 +450,7 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { return },
             Some(back) = returned.recv() => lock(&driver).returned(back),
+            Some(id) = behaviors_finished.recv() => lock(&driver).behavior_finished(id),
         }
     }
 }

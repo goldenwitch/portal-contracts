@@ -32,7 +32,8 @@ changes state.
 Where the effects of behaviors must happen in an order, or must be put
 together, that order lives with the developer and the protocol, such as in a
 message that carries its offset in a file. The library starts behaviors in the
-order of the journal, and promises nothing about the order they finish in.
+order of the journal, and promises nothing about the order they finish in,
+except in a kind the application takes in order (*Fired and forgotten*).
 
 The protocols of [the protocol layer's proposal](contracts.md#what-it-is-for),
 remote control and remote screen, are written as behaviors and sources on this
@@ -129,15 +130,30 @@ and a source bound to the loop's state is created once.
 
 The behavior layer starts the behaviors bound to an entry in the order of the
 journal, and does not wait for them, except where a window's trigger is its
-previous run finishing. A behavior that is slow, does not return, or fails,
+previous run finishing, and in a kind taken in order, below. A behavior that is slow, does not return, or fails,
 does not change the protocol's state: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
 meta-action, as for other changes in the world.
 
+A kind can instead be taken *in order*, chosen in the application's bindings
+and not in the contract, since it changes when this side takes its entries
+and not what the protocol does. A conversation of such a kind has its next
+journal entry taken once the behaviors its previous entry started, and the
+source it led to, have finished, so each binding sees what the ones before it
+did. Until then the peer's messages wait in Portal's stream window, as for any
+entry not yet taken, and the credit they would return waits with them. A
+behavior that does not finish then holds back its own conversation, and no
+other. An end the library records (cancelled, violation, or lost) is taken at
+once, with whatever entries are still before it: nothing more is owed in the
+conversation.
+
 *Shown by:* in conversations whose credit the library grants, a behavior that
 does not return, and one that fails, leave their conversations to reach the
-ends they would have reached otherwise.
+ends they would have reached otherwise. In a kind taken in order, slow
+behaviors finish in the order of their messages; a behavior that does not
+finish holds its peer to the credit already returned; and the conversation can
+still be cancelled.
 
 ### Asked, not pushed
 

@@ -1611,6 +1611,12 @@ impl Engine {
         entry
     }
 
+    /// The last entry in a conversation's journal, without taking any.
+    #[must_use]
+    pub fn peek_last(&self, id: ConversationId) -> Option<&Entry> {
+        self.conversations.get(&id)?.journal.back()
+    }
+
     /// The conversations whose journals have entries waiting.
     #[must_use]
     pub fn journaled(&self) -> Vec<ConversationId> {

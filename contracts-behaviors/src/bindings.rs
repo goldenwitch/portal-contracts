@@ -71,6 +71,8 @@ pub(crate) struct Kind<C> {
     /// Sources, each with the states it is bound to.
     pub(crate) sources: Vec<(BTreeSet<usize>, MakeSource<C>)>,
     pub(crate) context: Option<MakeContext<C>>,
+    /// Each conversation's next entry is taken once what the previous started has finished.
+    pub(crate) in_order: bool,
 }
 
 impl<C> Default for Kind<C> {
@@ -81,6 +83,7 @@ impl<C> Default for Kind<C> {
             on_settled: Vec::new(),
             sources: Vec::new(),
             context: None,
+            in_order: false,
         }
     }
 }
@@ -260,6 +263,20 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
                 states.iter().copied().collect(),
                 Arc::new(move |context, message| Box::new(make(context, message))),
             ));
+        }
+        self
+    }
+
+    /// Takes each conversation of `kind` in order: its next journal entry is taken once the
+    /// behaviors the previous one started, and the source it led to, have finished, so that each
+    /// binding of the conversation sees what the ones before it did. Until then the peer's
+    /// messages wait in the session's stream window, and, where this side paces the peer, its
+    /// credit. An end the library records (cancelled, a violation, or lost) is taken at once:
+    /// it carries no message, and nothing more is owed in the conversation. Without this, each
+    /// entry is taken as it arrives, and its behaviors are not waited for.
+    pub fn in_order(&mut self, kind: &str) -> &mut Self {
+        if let Some(bound) = self.kind(kind) {
+            bound.in_order = true;
         }
         self
     }

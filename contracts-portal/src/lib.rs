@@ -429,6 +429,17 @@ impl<S: Session> Contracted<S> {
         self.with(|engine| engine.journal(id))
     }
 
+    /// Whether a conversation's journal ends with an end the library records, with no message:
+    /// cancelled, a violation, or lost.
+    #[must_use]
+    pub fn ends_without_message(&self, id: ConversationId) -> bool {
+        self.shared
+            .lock()
+            .engine
+            .peek_last(id)
+            .is_some_and(|entry| entry.message.is_none())
+    }
+
     /// The conversations whose journals have entries waiting.
     #[must_use]
     pub fn journaled(&self) -> Vec<ConversationId> {

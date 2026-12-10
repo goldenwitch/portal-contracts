@@ -449,3 +449,94 @@ async fn each_binding_of_a_conversation_reads_its_context() {
     assert_eq!(within(first_items.recv()).await, Some(0));
     assert_eq!(within(second_items.recv()).await, Some(0));
 }
+
+/// Binds the asker's `Item` and `Done` to record what they see, each `Item` taking longer the
+/// earlier it comes, so that behaviors not taken in order finish out of order.
+fn records(
+    in_order: bool,
+    events: mpsc::UnboundedSender<String>,
+) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    move |bindings, _| {
+        if in_order {
+            bindings.in_order("feed");
+        }
+        let (on_item, on_done) = (events.clone(), events);
+        bindings
+            .on("feed", "Item", move |_, m| {
+                let on_item = on_item.clone();
+                async move {
+                    let left = m.values[0][0];
+                    tokio::time::sleep(Duration::from_millis(30 * u64::from(left))).await;
+                    let _ = on_item.send(format!("Item {left}"));
+                }
+            })
+            .on("feed", "Done", move |_, _| {
+                let _ = on_done.send("Done".to_owned());
+                async {}
+            });
+    }
+}
+
+async fn seen_until_done(seen: &mut mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    let mut got = Vec::new();
+    while got.len() < 4 {
+        got.push(within(seen.recv()).await.expect("an event"));
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kind_taken_in_order_runs_each_entry_after_the_last_finished() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(FEED, records(true, events), feeds(&made, &asked)).await;
+    asker.open("feed", start(3), ()).expect("open");
+    assert_eq!(
+        seen_until_done(&mut seen).await,
+        ["Item 2", "Item 1", "Item 0", "Done"]
+    );
+
+    // The same bindings, taken as entries arrive: the earliest item, the slowest, finishes
+    // last.
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(FEED, records(false, events), feeds(&made, &asked)).await;
+    asker.open("feed", start(3), ()).expect("open");
+    let got = seen_until_done(&mut seen).await;
+    assert_eq!(got.last().map(String::as_str), Some("Item 2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kind_taken_in_order_holds_the_peer_while_a_behavior_runs() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            bindings
+                .in_order("feed")
+                .on("feed", "Item", |_, _| std::future::pending::<()>())
+                .on_end("feed", move |_, end| {
+                    let _ = ends.send(end);
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    let id = asker.open("feed", start(10), ()).expect("open");
+    // The first item's behavior never finishes, so the second is not taken. Taking the first
+    // returned its credit, so the feeder is asked for one beyond its window of two, and no more.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+    // A conversation held back can still end.
+    asker.cancel(id, b"stop".to_vec()).expect("cancel");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Cancelled {
+            by: Who::Me,
+            reason: b"stop".to_vec()
+        })
+    );
+}
