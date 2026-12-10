@@ -29,7 +29,7 @@ pub(crate) fn reaches_end(states: &[Moves]) -> Vec<bool> {
     live
 }
 
-/// The class of each state, where two states share a class exactly when the same sequences of
+/// The class of each state, where two states share a class if and only if the same sequences of
 /// messages lead each of them to an end, and the number of classes. Classes are numbered in the
 /// order of the first state in each. Each state is assumed to reach an end.
 pub(crate) fn classes(states: &[Moves]) -> (Vec<usize>, usize) {

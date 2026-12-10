@@ -309,8 +309,8 @@ fn opt(out: &mut Vec<u8>, value: Option<u32>) {
     }
 }
 
-/// Writes messages and machines in the encoding. They are assumed to be in canonical form
-/// already; reading the result checks that they are.
+/// Writes messages and machines in the encoding. They are assumed to be in canonical form;
+/// reading the result checks that they are.
 pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&u32_of(messages.len()));

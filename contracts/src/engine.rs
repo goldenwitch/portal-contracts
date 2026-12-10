@@ -59,7 +59,7 @@ pub enum Stream {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// The start of a message of the stream's conversation. Its values follow, concatenated, in
-    /// [`Frame::Part`]s; a message whose values are all empty has none. The first frame on a
+    /// [`Frame::Part`]s; a message whose values total 0 bytes has none. The first frame on a
     /// conversation's stream is the message that opens it, which names its kind.
     Message {
         /// The kind of conversation this message opens, on the conversation's first message.
@@ -102,7 +102,7 @@ pub enum Out {
     /// Write a frame on a stream. The first frame for a conversation this side opened is the
     /// one that opens its stream.
     Frame(Stream, Frame),
-    /// End this side's half of a conversation's stream, and let the stream go: whatever of the
+    /// End this side's half of a conversation's stream, and let the stream go: what of the
     /// peer's half still arrives is discarded.
     Finish(ConversationId),
     /// Reset a conversation's stream with the code the specification gives violations, 1.
@@ -364,8 +364,8 @@ pub struct Engine {
     parked: VecDeque<Parked>,
     /// Frames for this side's control stream not yet written.
     control: VecDeque<Frame>,
-    /// What this side does once the session has ended as a violation: all of it is done before
-    /// anything else.
+    /// What this side does once the session has ended as a violation, done before anything
+    /// else.
     last: VecDeque<Out>,
     /// Conversations whose credit has grown past what the peer has been told.
     credit_due: BTreeSet<ConversationId>,
@@ -415,8 +415,8 @@ impl Engine {
     }
 
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
-    /// contract's precedence asks for: it writes a part of a message of a kind below others only
-    /// while what this side holds unacknowledged, with the part, leaves that room in the
+    /// contract's precedence asks for: it holds back a part of a message of a kind below others
+    /// until what this side holds unacknowledged, with the part, leaves that room in the
     /// session's window. Until it is given them, it keeps no room.
     pub fn set_session(&mut self, session: &Session) {
         self.window = session.session_window_bytes;
@@ -748,7 +748,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Closes this side: it opens no more conversations, those already open go on to their
+    /// Closes this side: it opens no more conversations, those open go on to their
     /// ends, and the peer is told.
     pub fn close(&mut self) {
         if self.closed || self.over {
@@ -918,8 +918,8 @@ impl Engine {
     /// Whether to give the engine the next frame of a conversation's stream: the stream's
     /// conversation has not ended here, and its journal holds no entry for a message of the
     /// peer's, or a message of the peer's is in progress; or it has ended, and what still
-    /// arrives is discarded. An opening that waits for its kind's count to fall reads nothing
-    /// more until it is taken.
+    /// arrives is discarded. An opening that waits for its kind's count to fall is read no
+    /// further until it is taken.
     #[must_use]
     pub fn wants(&self, id: ConversationId) -> bool {
         match self.conversations.get(&id) {
@@ -937,8 +937,8 @@ impl Engine {
     }
 
     /// Whether the engine still holds anything for a conversation's stream: the conversation,
-    /// until it has been let go here, or an opening that waits. Once it does not, nothing more
-    /// is read from the stream, and what was read of it ahead can be let go.
+    /// until it has been let go here, or an opening that waits. Once it does not, the stream is
+    /// read no further, and what was read of it ahead can be let go.
     #[must_use]
     pub fn holds(&self, id: ConversationId) -> bool {
         self.conversations.get(&id).is_some_and(|c| !c.released)

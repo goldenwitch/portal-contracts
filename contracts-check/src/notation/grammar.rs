@@ -282,7 +282,7 @@ fn reach<'g>(
     seen
 }
 
-/// Which rules can match no messages at all, as the least fixed point over the rules.
+/// Which rules can match an empty sequence of messages, as the least fixed point over the rules.
 fn nullable<'g>(bodies: &BTreeMap<&'g str, &'g Expr>) -> BTreeMap<&'g str, bool> {
     let mut known: BTreeMap<&str, bool> = bodies.keys().map(|name| (*name, false)).collect();
     loop {

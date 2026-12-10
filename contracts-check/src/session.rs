@@ -42,8 +42,8 @@ pub struct Unfit {
 
 impl Contract {
     /// The bytes a side keeps free in the session's window when it writes a part of a message
-    /// in a conversation of `kind`: room for each conversation of each kind above it, through
-    /// any chain of `precede` lines, to hold a stream's window, as their limits allow. A kind
+    /// in a conversation of `kind`: room for each conversation of each kind above it, directly
+    /// or through a chain of kinds, to hold a stream's window, as their limits allow. A kind
     /// with nothing above it keeps none, and so does a kind the contract does not have.
     #[must_use]
     pub fn reserve(&self, kind: &str, session: &Session) -> u64 {

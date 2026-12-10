@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! From a description of machines in any form to the one contract it means, as
+//! From a description of machines, which need not be canonical, to the one contract it means, as
 //! `spec/encoding.md` describes under *Producing a contract*.
 
 use alloc::{
@@ -13,8 +13,9 @@ use crate::{
     Contract, Error, Machine, Message, Move, Problem, Side, State, encoding, graph, is_name,
 };
 
-/// Machines in any form: states in any order and with any names, sides by any names, messages
-/// in any order and including some no state uses, and precedence with redundant lines.
+/// Machines as their producer describes them: states in its order and with its names, sides by
+/// name, messages in its order and including ones no state uses, and precedence that need not be
+/// reduced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     /// The messages, by label.
@@ -30,7 +31,7 @@ pub struct DraftMessage {
     pub label: String,
     /// The name of the side that sends it.
     pub side: String,
-    /// Each field's size, in order. A contract needs every one.
+    /// Each field's size, in order. A contract needs a size for each field.
     pub fields: Vec<Option<u32>>,
 }
 

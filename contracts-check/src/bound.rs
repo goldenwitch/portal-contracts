@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The bound on what the library holds for a member, as `spec/bounds.md` gives it. The library
-//! holds the peer's bytes only for a slot: a conversation counted against its kind's limit, which
-//! holds at most one of the peer's messages or reasons and a frame read ahead of it; an opening
-//! that waits for its kind's count to fall, which holds its first frame; or the control stream,
-//! which holds a frame read ahead.
+//! holds each of the peer's bytes for a slot: a conversation counted against its kind's limit,
+//! which holds at most one of the peer's messages or reasons and a frame read ahead of it; an
+//! opening that waits for its kind's count to fall, which holds its first frame; or the control
+//! stream, which holds a frame read ahead.
 
 use crate::{Contract, Session, Side};
 

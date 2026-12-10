@@ -7,8 +7,8 @@
 //! the conversation's journal is taken, and ends the conversations still open as lost once the
 //! session ends.
 //!
-//! The adapter needs only what [`Session`] and [`Stream`] describe, which Portal provides; a
-//! test can provide them in memory.
+//! The adapter reaches Portal through [`Session`] and [`Stream`], which Portal provides and a
+//! test can provide in memory.
 #![forbid(unsafe_code)]
 
 mod portal_session;
@@ -419,7 +419,7 @@ impl<S: Session> Contracted<S> {
 
 impl<S: Session> Drop for Contracted<S> {
     /// Closes the session, as dropping a portal does: the adapter's tasks hold it, so it would
-    /// otherwise stay open. Conversations already open carry on until their streams are done or
+    /// otherwise stay open. Conversations open carry on until their streams are done or
     /// the session ends.
     fn drop(&mut self) {
         self.session.close();
@@ -616,7 +616,7 @@ async fn write<T: Stream>(
 }
 
 /// Reads a stream's frames into the engine, as the engine wants them. The first frame of a
-/// stream of the peer's is read whatever the engine says, since it opens the conversation. It
+/// stream of the peer's is read without asking the engine, since it opens the conversation. It
 /// holds no more of the stream's bytes than the contract's longest frame, and stops, letting
 /// what it holds go, once the engine no longer holds anything for the stream.
 async fn read<T: Stream>(

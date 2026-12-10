@@ -119,7 +119,7 @@ pub struct Decoder {
 
 impl Decoder {
     /// A decoder that refuses frames longer than `most` bytes, their length included, so that a
-    /// reader that holds `most` bytes of a stream always holds a whole frame.
+    /// reader that holds `most` bytes of a stream holds a whole frame.
     #[must_use]
     pub fn new(most: u64) -> Self {
         Self {

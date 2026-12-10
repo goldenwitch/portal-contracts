@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The checker: reads a contract in its one encoding, which `spec/encoding.md` defines, and
-//! refuses any input that is not that encoding. It is a library of its own, with no I/O and no
+//! refuses input that is not that encoding. It is a library of its own, with no I/O and no
 //! async, so a minter, a build, or a member loading its key can use it without a runtime.
 //!
 //! - [`read`] takes a contract's bytes and returns the [`Contract`], with the state machine of
 //!   each kind of conversation it defines, or the first rule the bytes break.
-//! - [`Draft`] describes machines in any form, and [`Draft::canonical`] turns it into the one
-//!   contract it means: it drops unreachable states, merges equivalent ones, numbers them, and
-//!   orders everything as the encoding asks.
+//! - [`Draft`] describes machines that need not be canonical, and [`Draft::canonical`] turns it
+//!   into the one contract it means: it drops unreachable states, merges equivalent ones, numbers
+//!   them, and orders everything as the encoding asks.
 //! - [`notation`] is a grammar for writing drafts by hand, for tests and tools. It is not part
 //!   of the contract: two writings of one contract read as the same bytes.
 #![no_std]
@@ -35,7 +35,7 @@ pub use session::{Session, Unfit};
 pub enum Side {
     /// Side 0: the side that sends the message whose label comes first.
     Zero,
-    /// Side 1, which may send nothing.
+    /// Side 1, the other side, which need not send a message.
     One,
 }
 
@@ -111,7 +111,7 @@ impl Contract {
         bound::bound(self, side, session)
     }
 
-    /// The contract's encoding: two contracts are the same exactly when their encodings are.
+    /// The contract's encoding: two contracts are the same if and only if their encodings are.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
