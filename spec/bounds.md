@@ -24,10 +24,11 @@ a slot than this:
 - **A control stream** holds at most `F` bytes read ahead of what has been
   given to the session.
 
-Anything else the library keeps for the session, such as a conversation's
+Anything else the library keeps for the peer, such as a conversation's
 position or the credit it counts, has a size fixed by the contract, and is
 held for a slot and let go with it. When a slot is let go, so is everything
-held for it.
+held for it. What this side's own application sends, and the entries for its
+own messages, are the application's, and are outside the bound.
 
 ## The numbers
 

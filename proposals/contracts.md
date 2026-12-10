@@ -250,13 +250,13 @@ receiver has not read what it was sent, makes every conversation's messages
 wait for room. Precedence keeps room for the kinds that take precedence: the
 kinds below them may fill the window only up to what leaves each conversation
 of the kinds above a stream's window, `stream_window_bytes`. So a backlog in
-kinds below does not make the kinds above wait for room. This needs a limit on
-each kind that takes precedence, and room for them that fits within the
-window; a contract whose precedence does not fit its community is reported,
-naming the kinds, and is not run in it, since the kinds below would wait for
-room that cannot be left. Precedence has no cycles, and kinds at one level
-share what is left. Precedence orders what may be sent: a message waiting for
-credit waits for credit first.
+kinds below does not make the kinds above wait for room. This needs room for
+them that fits within the window, counted from their limits; a contract whose
+precedence does not fit its community is reported, naming the kinds, and is
+not run in it, since the kinds below would wait for room that cannot be left.
+Precedence has no cycles, and kinds at one level share what is left.
+Precedence orders what may be sent: a message waiting for credit waits for
+credit first.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
@@ -267,12 +267,11 @@ in the second, the same backlog makes every conversation wait for room.
 
 A protocol says how large each value it carries may be, and how many
 conversations of each kind may be open at once. It cannot leave either open:
-together they bound what the library holds for a member (*Foundation*). The
-side that receives a
-conversation counts it against its kind's limit until it has taken what was
-sent in it, and an opening past that count waits on its stream until one has
-been taken, so a peer that keeps opening and ending conversations cannot make a
-member hold more than the limit of them unread.
+together they bound what the library holds for a member (*Foundation*). Each
+side counts a conversation against its kind's limit until it has taken what
+was sent in it, and an opening past that count waits on its stream until one
+has been taken, so a peer that keeps opening and ending conversations cannot
+make a member hold more than the limit of them unread.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.

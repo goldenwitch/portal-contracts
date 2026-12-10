@@ -477,7 +477,7 @@ impl fmt::Display for Problem {
                 declaration, kind, ..
             } => write!(f, "`{declaration}` is declared twice for `{kind}`"),
             Self::Zero { declaration, kind } => {
-                write!(f, "`{declaration}` for `{kind}` is at least 1")
+                write!(f, "`{declaration}` for `{kind}` must be at least 1")
             }
             Self::PrecedenceCycle(kinds) => write!(
                 f,

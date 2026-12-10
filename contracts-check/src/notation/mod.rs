@@ -6,10 +6,11 @@
 //!
 //! ```text
 //! # A comment runs to the end of its line.
-//! kind run_command = desk:Run(argv) running
+//! kind run_command = desk:Run(argv 4096) running
 //! running = output running / outcome
-//! output  = rescue:Stdout(bytes) / rescue:Stderr(bytes)
-//! outcome = rescue:Exited(code) / rescue:Failed(reason)
+//! output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
+//! outcome = rescue:Exited(code 4) / rescue:Failed(reason 256)
+//! limit run_command 8
 //! ```
 //!
 //! A rule starts at the beginning of a line, and a line that starts with white space continues
@@ -34,9 +35,8 @@
 //! - `limit kind most`: at most `most` conversations of `kind` are open at once.
 //! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
 //!   takes precedence over. A side keeps room in the session's window for each conversation of
-//!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). A kind
-//!   that takes precedence needs a limit, and no kind takes precedence over itself through any
-//!   chain of these lines.
+//!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). No kind
+//!   takes precedence over itself through any chain of these lines.
 //! - `pace kind side window`, below.
 //!
 //! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:

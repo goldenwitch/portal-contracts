@@ -9,10 +9,10 @@
 //!
 //! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
 //! whether to give it the stream's next frame. A conversation counts against its kind's limit
-//! on the side that opened it until its stream is done, which [`Engine::done`] reports, and on
-//! the other side until it has ended there and its journal has been taken. An opening that
-//! arrives while the other side counts its kind at the limit waits, unread past its first frame,
-//! until one of them has been taken.
+//! until it has ended here, its journal has been taken, and its half of the stream has been
+//! ended or reset, and on the side that opened it also until its stream is done, which
+//! [`Engine::done`] reports. An opening that arrives while this side counts its kind at the limit
+//! waits, unread past its first frame, until one of them has been let go.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -1399,8 +1399,8 @@ impl Engine {
     }
 
     /// The bytes of the peer's values, and of its reasons for cancelling, in the journals'
-    /// entries not yet taken, with those of its messages in progress: what the contract's
-    /// *Capped* bound, where it has one, counts of the engine's.
+    /// entries not yet taken, with those of its messages in progress: the engine's part of what
+    /// [`Contract::bound`](contracts_check::Contract::bound) counts.
     #[must_use]
     pub fn held(&self) -> u64 {
         let bytes = |entry: &Entry| -> usize {

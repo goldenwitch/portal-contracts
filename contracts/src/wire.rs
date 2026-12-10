@@ -118,7 +118,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// A decoder that refuses frames whose bodies are longer than `most` bytes.
+    /// A decoder that refuses frames longer than `most` bytes, their length included, so that a
+    /// reader that holds `most` bytes of a stream always holds a whole frame.
     #[must_use]
     pub fn new(most: u64) -> Self {
         Self {
@@ -151,7 +152,7 @@ impl Decoder {
         let Some(length) = reader.number_if_whole()? else {
             return Ok(None);
         };
-        if length > self.most {
+        if (reader.at as u64).saturating_add(length) > self.most {
             return Err(WireError::TooLong(length));
         }
         let start = reader.at;

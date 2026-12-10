@@ -19,7 +19,8 @@ conversation's journal records.
 - A contract has two sides, 0 and 1. Each member holds one, as its
   application chooses, and the two members MUST hold different sides. Two
   members that hold the same side are found out when one of them opens a
-  conversation ([*Violations of the session*](#violations-of-the-session)).
+  conversation ([*Violations of the session*](#violations-of-the-session)),
+  and, where neither can open any, not at all: the session idles.
 - "This side" is the member following these rules, and "the peer" is the
   other. A side's *move* is a state whose sender is that side.
 

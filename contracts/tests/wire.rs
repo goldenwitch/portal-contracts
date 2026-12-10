@@ -209,3 +209,18 @@ fn two_engines_hold_a_conversation_over_bytes() {
     ));
     assert!(link.violations.is_empty());
 }
+
+#[test]
+fn the_limit_counts_a_frames_length_too() {
+    // A reader that holds at most `most` bytes of a stream must always be able to hold a
+    // whole frame: a frame whose length and body together pass `most` is refused.
+    let mut frame = Vec::new();
+    encode(&Frame::Part(vec![0; 300]), &mut frame);
+    let whole = frame.len() as u64;
+    let mut fits = Decoder::new(whole);
+    fits.push(&frame);
+    assert!(matches!(fits.next_frame(), Ok(Some(Frame::Part(_)))));
+    let mut past = Decoder::new(whole - 1);
+    past.push(&frame[..2]);
+    assert!(matches!(past.next_frame(), Err(WireError::TooLong(_))));
+}
