@@ -8,8 +8,8 @@ outcomes, and is judged by them.
 
 The behavior layer is where developers connect their application to the
 conversations a protocol defines. It sits on the protocol layer, which
-[its own proposal](contracts.md) describes: the protocol layer manages the
-complexity of each conversation and holds both sides to the protocol, and the
+[its own proposal](contracts.md) describes: the protocol layer tracks each
+conversation's position and holds both sides to the protocol, and the
 behavior layer connects what the protocol does to what the application does.
 
 It does so through two bindings, one for each direction:
@@ -82,8 +82,8 @@ for a side: this side's move, or the peer's. The bindings follow that split.
 The ends of a conversation are the protocol's own and the library's,
 cancelled, violation, and lost.
 An end starts the behaviors bound to it and drops the conversation's source;
-behaviors already started run on, since the library does not stop a behavior
-it has started.
+behaviors started before it run on, since the library does not stop a
+behavior it has started.
 
 Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
@@ -122,7 +122,7 @@ previous run finishing. A behavior that is slow, does not return, or fails,
 does not change the protocol's state: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
-meta-action, as for any other change in the world.
+meta-action, as for other changes in the world.
 
 *Shown by:* in conversations whose credit the library grants, a behavior that
 does not return, and one that fails, leave their conversations to reach the
@@ -241,13 +241,13 @@ session types. Where the work below is cited in detail, it is from the
 - **Actors and supervision,** where a failing piece of work ends without
   taking down the rest, such as Erlang/OTP.
 - **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
-  make a conversation finish, because Rust's types are affine. Each Rust
-  session-type library had to decide what a dropped endpoint means. `sesh` and
-  MultiCrusty make it a cancellation the peer observes (Kokke 2019;
-  Lagaillardie et al. 2022); `session_types` and `par` panic, and `dialectic`
-  records it at run time. Rumpsteak instead requires an end token on the
-  success path at compile time, and Ferrite enforces linearity through its
-  embedding, up to a panic.
+  make a conversation finish, because Rust's types are affine. The Rust
+  session-type libraries the survey covers each had to decide what a dropped
+  endpoint means. `sesh` and MultiCrusty make it a cancellation the peer
+  observes (Kokke 2019; Lagaillardie et al. 2022); `session_types` and `par`
+  panic, and `dialectic` records it at run time. Rumpsteak instead requires an
+  end token on the success path at compile time, and Ferrite enforces
+  linearity through its embedding, up to a panic.
 
 The outcomes build on this work. One goes beyond it, and owes its own
 argument: the survey found no library or paper that analyses an async task

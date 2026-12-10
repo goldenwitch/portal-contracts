@@ -99,9 +99,9 @@ stated result, it says so.
   is equivalent to fair termination (Padovani and Zavattaro, ECOOP 2025, Theorem
   4). That checking it on the shared machine gives it for the two running sides,
   through Deniélou and Yoshida's Theorem 4.1, is an inference: no paper the
-  survey read states the check as a theorem. It is checked on the machine without the library's
-  *lost* end, which is reachable from each state and would make the check pass
-  for any machine.
+  survey read states the check as a theorem. It is checked on the machine
+  without the library's *lost* end, which is reachable from each state and
+  would make the check pass for any machine.
 - **Lost is declared, not observed.** A delayed message cannot be told from a
   lost one, so the end of a connection is decided by a timeout policy (Le Brun
   and Dardha, MAGπ, ESOP 2023), and a side that reaches lost cannot know whether
@@ -116,7 +116,7 @@ stated result, it says so.
   signal ends it (van den Heuvel, Pérez, Dobre 2023). Contracts take the second.
 - **Machines are finite.** Each result above is about finite state machines.
   Letting values index a protocol's structure, such as a loop counted by a
-  number a message carries, makes even the equality of two protocols undecidable
+  number a message carries, makes the equality of two protocols undecidable
   (Das and Pfenning, CONCUR 2020, Theorem 14), so a message's values do not
   shape the machine.
 - **One machine for each set of conversations.** Among deterministic finite
@@ -143,7 +143,7 @@ stated result, it says so.
   another, synchronous subtyping is decidable in O(n²) and precise for safety
   (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping keeps
   liveness (Ciccone and Padovani 2022); asynchronous subtyping is undecidable
-  even for two parties, and contracts do not use it.
+  for two parties, and contracts do not use it.
 - **Safety composes; liveness is checked on the whole.** Conversations that are
   each safe are safe together, but conversations that each make progress can
   deadlock together (Coppo, Dezani-Ciancaglini, Yoshida, Padovani, MSCS 2016),
@@ -177,7 +177,7 @@ where its community has a ceiling.
 
 The design problem lies between the two parts. The more a contract can say,
 the harder it is to keep B true for each thing it says. Prior art draws much
-of that line already: part A is shaped so that what a contract says stays
+of that line: part A is shaped so that what a contract says stays
 within the results above, and what goes past them is listed under *Beyond
 prior art*.
 
@@ -217,8 +217,7 @@ a protocol can distinguish a request its peer did not act on from one its
 peer may have acted on, as RSocket's `REJECTED` and `CANCELED` do.
 
 A side can cancel while it is part-way through sending a large message: the
-cancellation follows the part already sent, and the other side discards that
-part.
+cancellation follows the part sent, and the other side discards that part.
 
 *Shown by:* a conversation either side may cancel and one neither may; an
 attempt to cancel the second is refused before anything is sent, and a
@@ -270,8 +269,8 @@ conversations of each kind may be open at once. It cannot leave either open:
 together they bound what the library holds for a member (*Foundation*). Each
 side counts a conversation against its kind's limit until it has taken what
 was sent in it, and an opening past that count waits on its stream until one
-has been taken, so a peer that keeps opening and ending conversations cannot
-make a member hold more than the limit of them unread.
+has been taken, so a member holds at most the limit of them unread, including
+while the peer keeps opening and ending conversations.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.
@@ -312,9 +311,9 @@ So the states a conversation can be in are bounded, and known from the
 contract alone.
 
 What the library holds for a member is bounded by what the contract declares,
-whatever the peer sends and however slowly the application takes what it is
-given, and the bound is known before the session starts. Every value has a
-largest size and every kind of conversation a limit. The library holds a
+independent of what the peer sends and of how fast the application takes what
+it is given, and the bound is known before the session starts. Every value
+has a largest size and every kind of conversation a limit. The library holds a
 peer's bytes only for a conversation it counts against its kind's limit, or
 for an opening that waits for that count to fall, of which there are at most
 as many as the community lets the peer hold streams open. It reads a
@@ -324,8 +323,8 @@ reason for cancelling, and the frame being read. From the contract and its
 community's `[session]` settings, a member computes before the session the
 largest message it can receive, the most conversations the library holds,
 and the most of the peer's bytes the library holds. What the application has
-taken is the application's, and nothing in the library waits on a behavior;
-what Portal holds for the session's streams is Portal's.
+taken is the application's, and the library does not wait on a behavior; what
+Portal holds for the session's streams is Portal's.
 
 Each side tracks its own position in that machine from what it has itself sent
 and received, and the two positions may differ while messages are in flight.
@@ -346,13 +345,12 @@ each state that is not an end, for when the session ends, as Portal declares
 once the peer has been gone for its community's `rejoin_budget_seconds`:
 neither side can then know whether the other acted on what it last sent, and
 lost says so rather than guessing. Before a conversation ends as lost, a side
-takes the whole messages it already holds. So on each
-side, each conversation ends once, at an end its machine defines, as
-cancelled, as a violation, or as lost. Reaching an end is possible from each
-state, and a conversation that keeps choosing to continue may continue; a
-protocol that needs its conversations to end writes machines without cycles.
-A member that closes starts no new conversations and lets those already open
-on its side end.
+takes the whole messages it holds. So on each side, each conversation ends
+once, at an end its machine defines, as cancelled, as a violation, or as lost.
+Reaching an end is possible from each state, and a conversation that keeps
+choosing to continue may continue; a protocol that needs its conversations to
+end writes machines without cycles. A member that closes starts no new
+conversations and lets those open on its side end.
 
 The runtime carries what the contract says: its cancellation, pacing, and
 precedence. Within a conversation, messages arrive in the order they were
@@ -420,7 +418,7 @@ and not behind another conversation's bytes; an opening is refused, or waits,
 while its kind is at its limit, by *Sizes and limits*, before the conversation
 exists. The results under *One sender per state* are stated for asynchronous
 machines, in which a send can be taken late and a message can stay in flight, so
-such a delay is a schedule they already cover; they then hold for each
+such a delay is a schedule they cover; they then hold for each
 conversation, provided it sees an ordered channel of messages in each direction
 and each message that may be sent is sent once there is room. That these two are
 enough is an inference. The first rests on Portal's streams and on contracts'
@@ -447,13 +445,14 @@ conversations, and builds on this from the protocol layer:
   of this side's machine, the protocol layer appends an entry to its journal:
   the state, and the message that led there. Entries come in the order the
   machine passes through its states, once for each state entered. The
-  library's ends, cancelled, violation, and lost, are entries like any other.
+  library's ends, cancelled, violation, and lost, are entries, as the
+  protocol's states are.
   The behavior layer consumes each entry when it starts the behaviors bound to
   it, and does not wait for them.
 - **Asking for moves.** In a state where this side moves, once the protocol's
   pacing allows a message, the protocol layer asks the behavior layer's source
   for the next one. It checks that the state allows the message, sends it, and
-  journals the transition like any other.
+  journals the transition.
 - **Granting credit.** Where the protocol paces a conversation this side
   receives, the behavior layer grants the peer credit. Unless the application
   grants it itself, the library grants it as entries are consumed.
@@ -467,7 +466,7 @@ that code takes does not hold back the session. Entries are consumed as their
 behaviors start, so a journal holds the entries whose behaviors have yet to
 start, with pacing or without it. Without pacing, the peer is not held back
 by how far the application's behaviors have got: what those behaviors cost is
-the application's, and nothing in the protocol layer depends on them. An
+the application's, and the protocol layer does not depend on them. An
 application that grants credit itself, such as when a write it started
 completes, makes the peer's pace follow what it has done in the world. The
 protocol layer journals each message it receives; an application that wants
@@ -484,15 +483,14 @@ serves.
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding, and it holds nothing that has no effect:
 two contracts with different encodings differ in what a side may send, what it
-must accept, or when it may write. How a contract is produced, such as from a grammar or from code, is a
-tool's, outside the contract.
+must accept, or when it may write. How a contract is produced, such as from a
+grammar or from code, is a tool's, outside the contract.
 
 - **Machines.** Each kind is a deterministic finite machine: its states, and
   for each state the messages it allows, each with the state it leads to. The
   side that may send in a state is the side of the messages it allows, and
-  they all belong to one side. A state allows each label once. So each state
-  has one sender and distinct labels, and *Machines are finite* holds by
-  construction.
+  they belong to one side. A state allows each label once. So each state has
+  one sender and distinct labels, and *Machines are finite* holds.
 - **One end.** A state no message leaves is the kind's end, and a kind has
   one, since every end has the same future. An end can be reached from each
   state; this is the end-reachability check, made on the machine without the
@@ -513,8 +511,9 @@ tool's, outside the contract.
   send nothing. A member holds a side by its number.
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).
-  Cancellation, pacing, and limits are as declared. Precedence is held as its transitive reduction, since a kind takes
-  precedence over every kind it reaches through a chain.
+  Cancellation, pacing, and limits are as declared. Precedence is held as
+  its transitive reduction, since a kind takes precedence over every kind it
+  reaches through a chain.
 - **Nothing unreached.** Each state can be reached from the initial state, and
   each message is allowed by some state.
 - **Accepted only in canonical form.** A reader checks each of these, and
@@ -540,15 +539,15 @@ the behavior layer's windows.
 
 A conversation travels on a stream of Portal's session, opened by the side
 that opens the conversation, and its id is the stream's. Portal carries each
-stream in order and resumes it after a rejoin, so contracts need only frame
-one conversation's messages on each stream. The rules are the specification's
-([conversations](../spec/conversations.md)); these are the decisions they rest
-on:
+stream in order and resumes it after a rejoin, so what contracts add is the
+framing of one conversation's messages on each stream. The rules are the
+specification's ([conversations](../spec/conversations.md)); these are the
+decisions they rest on:
 
 - **A stream for each conversation,** so that no conversation's messages wait
   behind another's bytes on the way.
 - **The first frame names the kind** and carries the first message, so that
-  opening a conversation takes nothing more.
+  opening a conversation takes no frame of its own.
 - **Messages travel in parts,** so that a cancellation can follow part of a
   message.
 - **Cancellation and credit are frames on the conversation's stream,** beside

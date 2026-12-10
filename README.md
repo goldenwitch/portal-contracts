@@ -20,7 +20,7 @@ built against them. Start with
 ## Repository map
 
 - Proposals: the intentions and outcomes contracts are to meet, grounded in
-  prior art, before any mechanism. [Contracts](proposals/contracts.md) is the
+  prior art, before the mechanism. [Contracts](proposals/contracts.md) is the
   protocol layer, which writes protocols down, judges them, and holds both
   sides to them; [behaviors](proposals/behaviors.md) is the layer where
   developers connect their application to it, in both directions.
@@ -32,9 +32,9 @@ built against them. Start with
   the one the protocol layer's proposal cites.
 - [`contracts-check`](contracts-check/src/lib.rs): the checker, a library of
   its own with no I/O, which reads a contract in its one
-  [encoding](spec/encoding.md) and refuses anything else, and produces that
-  encoding from machines in any form, including a notation for tests and
-  tools.
+  [encoding](spec/encoding.md) and refuses input that is not that encoding,
+  and produces that encoding from machines not in canonical form, including
+  ones written in a notation for tests and tools.
 - [`contracts`](contracts/src/lib.rs): the runtime, which holds a session to a
   contract; its engine holds one side, with no I/O, and its wire module puts
   frames on a conversation's stream.
