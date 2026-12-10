@@ -527,9 +527,7 @@ impl Explorer {
     }
 }
 
-/// `on_written`: for each side, whether its position moves when a message's last frame is
-/// written rather than when the message is handed over.
-fn explore_one(scenario: &Scenario, on_written: [bool; 2]) -> Explorer {
+fn explore_one(scenario: &Scenario) -> Explorer {
     let compiled = support::compile(scenario.contract);
     let a = compiled.side("a").unwrap_or(contracts::Side::Zero);
     let contract = compiled.into_contract();
@@ -553,17 +551,11 @@ fn explore_one(scenario: &Scenario, on_written: [bool; 2]) -> Explorer {
         taken: BTreeMap::new(),
         kinds: BTreeMap::new(),
     };
-    let mut engines = [
-        Engine::new(contract.clone(), a),
-        Engine::new(contract, a.other()),
-    ];
-    for (engine, on) in engines.iter_mut().zip(on_written) {
-        if on {
-            engine.move_on_written();
-        }
-    }
     let world = World {
-        engines,
+        engines: [
+            Engine::new(contract.clone(), a),
+            Engine::new(contract, a.other()),
+        ],
         pipes: BTreeMap::new(),
         control: Default::default(),
         apps: [app(0), app(1)],
@@ -676,25 +668,9 @@ fn explore() {
     ];
     let mut failed = false;
     for (name, scenario) in &runs {
-        let explorer = explore_one(scenario, [false, false]);
+        let explorer = explore_one(scenario);
         report(name, &explorer);
         failed |= !explorer.findings.is_empty();
-        // The same, with either side or both moving positions when the last frame is written.
-        for on_written in [[true, false], [false, true], [true, true]] {
-            let other = explore_one(scenario, on_written);
-            let label = format!("{name}, moving on written {on_written:?}");
-            if !other.findings.is_empty() {
-                report(&label, &other);
-                failed = true;
-            }
-            println!("== {label}: {} states", other.states);
-            for gone in explorer.outcomes.difference(&other.outcomes) {
-                println!("   only on hand-over: {gone}");
-            }
-            for new in other.outcomes.difference(&explorer.outcomes) {
-                println!("   only on written: {new}");
-            }
-        }
     }
     assert!(!failed, "an invariant failed; see above");
 }

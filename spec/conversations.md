@@ -92,10 +92,11 @@ values total 0 bytes has no `Part`s.
 A side MUST NOT send a message in a conversation unless the conversation is
 open, its state is a sending state of this side, the state allows the
 message's label, and the message has a value for each of its fields, each
-within the field's size. A conversation's position changes when a message is
-sent: the conversation enters the state the message leads to, and the side's
-journal records it ([*Journals*](#journals)). The two sides' positions can
-differ while messages are in flight.
+within the field's size. A message is sent when the runtime accepts it from
+its application, before its frames are written. A conversation's position
+changes then: the conversation enters the state the message leads to, and
+the side's journal records it ([*Journals*](#journals)). The two sides'
+positions can differ while messages are in flight.
 
 Between a message's first frame and its last `Part`, a side MUST NOT write
 on that conversation's stream a frame other than that message's `Part`s, a

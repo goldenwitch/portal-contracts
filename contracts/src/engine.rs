@@ -190,8 +190,6 @@ pub enum Refusal {
     ReasonTooLong(ConversationId),
     /// The values do not fit the message's fields, in number or in size; nothing was sent.
     ValuesDoNotFit(ConversationId),
-    /// This side's previous message in the conversation is still being written; nothing was sent.
-    Waiting(ConversationId),
     /// As many conversations of this kind are open as the contract allows; none was opened.
     AtLimit(String),
 }
@@ -223,12 +221,6 @@ impl fmt::Display for Refusal {
                 write!(
                     f,
                     "the reason is too long to cancel conversation {id:?} with"
-                )
-            }
-            Self::Waiting(id) => {
-                write!(
-                    f,
-                    "the previous message in conversation {id:?} is still being written"
                 )
             }
             Self::ValuesDoNotFit(id) => {
@@ -338,9 +330,6 @@ struct Conversation {
     reset: bool,
     /// This side found a violation, and has yet to reset the stream.
     reset_due: bool,
-    /// Where positions move when a message's last frame is written: this side's message whose
-    /// frames are still being written, the state it leads to, and how many frames remain.
-    pending: Option<(usize, Sent, usize)>,
     /// This side has ended its half of the stream, or reset it.
     released: bool,
     /// The stream is done for this side, as the caller reported.
@@ -413,9 +402,6 @@ pub struct Engine {
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
-    /// Whether this side's position moves when a message's last frame is written, rather than
-    /// when the application hands the message over.
-    on_written: bool,
 }
 
 impl Engine {
@@ -442,17 +428,7 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
-            on_written: false,
         }
-    }
-
-    /// Moves this side's position in a conversation when a message's last frame is written,
-    /// rather than when the application hands it over, and asks for no further message until
-    /// then. Not part of the stable interface: it exists so that the two choices can be
-    /// compared.
-    #[doc(hidden)]
-    pub fn move_on_written(&mut self) {
-        self.on_written = true;
     }
 
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
@@ -547,7 +523,6 @@ impl Engine {
             partial: None,
             reset: false,
             reset_due: false,
-            pending: None,
             released: false,
             done: false,
         }
@@ -661,14 +636,14 @@ impl Engine {
         if let Some(paced) = &mut conversation.paced {
             paced.sent = 1;
         }
-        let frames = push_message(
+        push_message(
             &mut conversation.outgoing,
             Some(kind.to_owned()),
             label,
             &values,
         );
         self.conversations.insert(id, conversation);
-        self.moved(
+        self.advance(
             id,
             to,
             Sent {
@@ -676,7 +651,6 @@ impl Engine {
                 label: label.to_owned(),
                 values,
             },
-            frames,
         );
         Ok(id)
     }
@@ -727,9 +701,6 @@ impl Engine {
             return Err(Refusal::SessionOver);
         }
         let conversation = self.live(id)?;
-        if conversation.pending.is_some() {
-            return Err(Refusal::Waiting(id));
-        }
         let machine = self.machine(conversation);
         let state = &machine.states()[conversation.state];
         let mine = state.sender().map(|side| self.who(side)) == Some(Who::Me);
@@ -753,8 +724,8 @@ impl Engine {
             }
             paced.sent += 1;
         }
-        let frames = push_message(&mut conversation.outgoing, None, label, &values);
-        self.moved(
+        push_message(&mut conversation.outgoing, None, label, &values);
+        self.advance(
             id,
             to,
             Sent {
@@ -762,7 +733,6 @@ impl Engine {
                 label: label.to_owned(),
                 values,
             },
-            frames,
         );
         Ok(())
     }
@@ -1285,34 +1255,6 @@ impl Engine {
         }
     }
 
-    /// This side sent a message of `frames` frames: its position moves now, or when the last of
-    /// them is written.
-    fn moved(&mut self, id: ConversationId, to: usize, sent: Sent, frames: usize) {
-        if self.on_written {
-            self.conversations
-                .get_mut(&id)
-                .expect("conversation")
-                .pending = Some((to, sent, frames));
-        } else {
-            self.advance(id, to, sent);
-        }
-    }
-
-    /// A frame of a conversation's was written.
-    fn wrote(&mut self, id: ConversationId) {
-        let conversation = self.conversations.get_mut(&id).expect("conversation");
-        let Some((_, _, frames)) = &mut conversation.pending else {
-            return;
-        };
-        *frames -= 1;
-        if *frames == 0 {
-            let (to, sent, _) = conversation.pending.take().expect("pending");
-            if !conversation.ended {
-                self.advance(id, to, sent);
-            }
-        }
-    }
-
     fn advance(&mut self, id: ConversationId, to: usize, sent: Sent) {
         let kind = self.conversations[&id].kind;
         let end = self.contract.kinds()[kind].states()[to].is_end();
@@ -1330,8 +1272,6 @@ impl Engine {
         self.credit_due.remove(&id);
         let conversation = self.conversations.get_mut(&id).expect("conversation");
         conversation.ended = true;
-        // A message whose frames were not all written was not sent.
-        conversation.pending = None;
         conversation.journal.push_back(Entry { to, message: None });
     }
 
@@ -1484,7 +1424,6 @@ impl Engine {
         }
         let frame = conversation.outgoing.pop_front()?;
         self.cursor = Some(id);
-        self.wrote(id);
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1504,9 +1443,6 @@ impl Engine {
         conversation.written = true;
         if let Frame::Part(part) = &frame {
             self.unacked = self.unacked.saturating_add(PART_COST + part.len() as u64);
-        }
-        if !matches!(frame, Frame::Cancel { .. } | Frame::Credit { .. }) {
-            self.wrote(id);
         }
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
@@ -1554,7 +1490,7 @@ impl Engine {
     pub fn awaiting_me(&self) -> Vec<(ConversationId, usize)> {
         self.conversations
             .iter()
-            .filter(|(_, c)| !c.ended && c.pending.is_none())
+            .filter(|(_, c)| !c.ended)
             .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.total))
             .filter_map(|(id, c)| {
                 let state = &self.machine(c).states()[c.state];
@@ -1619,24 +1555,21 @@ fn lengths(values: &[Vec<u8>]) -> Vec<u64> {
 }
 
 /// Puts a message's frames on a conversation's queue: its start, then its values in parts.
-/// Returns how many frames it put.
 fn push_message(
     outgoing: &mut VecDeque<Frame>,
     opens: Option<String>,
     label: &str,
     values: &[Vec<u8>],
-) -> usize {
+) {
     outgoing.push_back(Frame::Message {
         opens,
         label: label.to_owned(),
         lengths: lengths(values),
     });
     let bytes: Vec<u8> = values.concat();
-    let before = outgoing.len();
     outgoing.extend(
         bytes
             .chunks(FRAGMENT)
             .map(|part| Frame::Part(part.to_vec())),
     );
-    1 + outgoing.len() - before
 }
