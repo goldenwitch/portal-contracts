@@ -292,6 +292,7 @@ pub enum Granting {
 }
 
 /// A message of the peer's whose values are still arriving.
+#[derive(Clone, Debug)]
 struct Partial {
     to: usize,
     label: String,
@@ -300,6 +301,7 @@ struct Partial {
     total: u64,
 }
 
+#[derive(Clone, Debug)]
 struct Conversation {
     kind: usize,
     state: usize,
@@ -324,6 +326,7 @@ struct Conversation {
 }
 
 /// This side's messages, paced by the peer.
+#[derive(Clone, Debug)]
 struct Paced {
     window: u64,
     sent: u64,
@@ -332,6 +335,7 @@ struct Paced {
 }
 
 /// The peer's messages, paced by this side.
+#[derive(Clone, Debug)]
 struct Pacing {
     window: u64,
     received: u64,
@@ -343,6 +347,7 @@ struct Pacing {
 
 /// An opening of the peer's that waits while this side counts its kind at the limit, and the
 /// frames of its stream given to the engine since.
+#[derive(Clone, Debug)]
 struct Parked {
     id: ConversationId,
     kind: usize,
@@ -350,6 +355,7 @@ struct Parked {
 }
 
 /// One member's side of a session.
+#[derive(Clone, Debug)]
 pub struct Engine {
     contract: Contract,
     me: Side,
