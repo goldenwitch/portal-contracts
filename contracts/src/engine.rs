@@ -1035,18 +1035,20 @@ impl Engine {
         if found_by == Who::Me {
             self.last
                 .push_back(Out::Frame(Stream::Control, Frame::Fatal));
-            let streams: Vec<ConversationId> = self
-                .conversations
-                .iter()
-                .filter(|(id, c)| {
-                    let reset_already = c.reset && !c.reset_due;
-                    !c.released && !reset_already && (id.opener == Who::Peer || c.written)
-                })
-                .map(|(id, _)| *id)
-                .chain(self.parked.iter().map(|p| p.id))
-                .collect();
-            self.last.extend(streams.into_iter().map(Out::Reset));
         }
+        // Portal's close lets open streams carry on, so each side resets what it holds: a stream
+        // left open would keep the session from ending.
+        let streams: Vec<ConversationId> = self
+            .conversations
+            .iter()
+            .filter(|(id, c)| {
+                let reset_already = c.reset && !c.reset_due;
+                !c.released && !reset_already && (id.opener == Who::Peer || c.written)
+            })
+            .map(|(id, _)| *id)
+            .chain(self.parked.iter().map(|p| p.id))
+            .collect();
+        self.last.extend(streams.into_iter().map(Out::Reset));
         if !self.session_closed {
             self.session_closed = true;
             self.last.push_back(Out::CloseSession);

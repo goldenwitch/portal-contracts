@@ -556,6 +556,11 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
         link.b.send(peer(open), "Exited", vec![b"0".to_vec()]),
         Err(Refusal::SessionOver)
     );
+    // The side told resets its streams too, so none keeps the session from ending.
+    assert_eq!(
+        outs(&mut link.b),
+        [Out::Reset(peer(open)), Out::CloseSession]
+    );
 }
 
 #[test]

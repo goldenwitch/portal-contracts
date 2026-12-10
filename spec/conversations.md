@@ -367,8 +367,10 @@ as a violation this side found, send `Fatal` on its control stream, reset
 each conversation's stream it has not yet ended or reset, and each stream of
 a waiting opening, with code 1, and close Portal's session. A side that
 receives `Fatal` MUST end each open conversation as a violation the peer
-found, and close Portal's session. After either, it MUST NOT send or take
-anything more.
+found, reset each stream as a side that finds one does, and close Portal's
+session: Portal's close lets open streams carry on, and a stream neither side
+ends or resets keeps the session from ending. After either, it MUST NOT send
+or take anything more.
 
 ## Lost
 
