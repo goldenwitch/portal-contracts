@@ -247,7 +247,9 @@ fn a_move_this_side_may_not_make_ends_the_conversation_and_the_peer_learns_of_it
         [ended(Position::Violation { found_by: Who::Me })]
     );
     assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
-    link.b.peer_reset(peer(id));
+    link.b
+        .peer_reset(peer(id))
+        .expect("no violation of the session");
     assert_eq!(
         journal(&mut link.b, peer(id)),
         [ended(Position::Violation {
@@ -261,7 +263,7 @@ fn a_move_this_side_may_not_make_ends_the_conversation_and_the_peer_learns_of_it
 }
 
 #[test]
-fn a_stream_is_reset_once_the_journal_of_its_violation_is_taken() {
+fn a_stream_is_reset_as_soon_as_its_violation_is_found() {
     let mut link = link();
     let id = link
         .a
@@ -271,9 +273,10 @@ fn a_stream_is_reset_once_the_journal_of_its_violation_is_taken() {
     link.a
         .send(id, "Stdout", vec![])
         .expect_err("not the desk's");
-    assert_eq!(link.a.transmit(), None, "the journal is not yet taken");
-    journal(&mut link.a, id);
+    // A reset needs nothing of the peer, so it does not wait for the journal to be taken.
     assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
+    journal(&mut link.a, id);
+    assert_eq!(link.a.transmit(), None, "the stream ends once");
 }
 
 #[test]
@@ -623,7 +626,7 @@ fn a_peer_that_ends_its_half_early_ends_the_conversation() {
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
     link.flow(Side::A);
-    link.a.peer_ended(id);
+    link.a.peer_ended(id).expect("no violation of the session");
     assert_eq!(
         journal(&mut link.a, id).last(),
         Some(&ended(Position::Violation { found_by: Who::Me }))
@@ -808,54 +811,39 @@ fn opening_after_closing_is_a_violation_of_the_session() {
 }
 
 #[test]
-fn a_violation_before_the_opening_is_written_still_opens_its_stream() {
+fn a_violation_before_the_opening_is_written_resets_its_stream_and_the_peer_counts_it() {
     let mut desk = engine("desk");
     let id = desk
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
-    // Not desk's move: the conversation ends before any of its frames is written.
+    // Not desk's turn to send: the conversation ends before any of its frames is written.
     assert_eq!(
         desk.send(id, "Run", vec![b"ls".to_vec()]),
         Err(Refusal::Violated(id))
     );
-    journal(&mut desk, id);
     desk.close();
-    // The opening goes out without its values, so the peer learns of the end, and the close
-    // counts a conversation the peer will see.
-    let out = outs(&mut desk);
-    assert!(out.contains(&Out::Frame(Stream::Control, Frame::Close { opened: 1 })));
-    let opening = out
-        .iter()
-        .position(|o| matches!(o, Out::Frame(Stream::Conversation(c), Frame::Message { opens: Some(_), .. }) if *c == id))
-        .expect("the opening is written");
-    let reset = out
-        .iter()
-        .position(|o| *o == Out::Reset(id))
-        .expect("then its stream is reset");
-    assert!(opening < reset);
-    assert!(
-        !out.iter()
-            .any(|o| matches!(o, Out::Frame(_, Frame::Part(_))))
+    // The stream is opened and reset, with no frame on it, so the close counts what the peer
+    // will see.
+    assert_eq!(
+        outs(&mut desk),
+        [
+            Out::Frame(Stream::Control, Frame::Close { opened: 1 }),
+            Out::Reset(id),
+        ]
     );
 
+    // The peer sees a stream reset before its first frame: it has arrived, with no entry.
     let mut rescue = engine("rescue");
-    let theirs = peer(id);
     rescue
-        .receive(
-            Stream::Conversation(theirs),
-            Frame::Message {
-                opens: Some("run_command".into()),
-                label: "Run".into(),
-                lengths: vec![2],
-            },
-        )
-        .expect("an opening");
-    rescue.peer_reset(theirs);
-    assert_eq!(
-        journal(&mut rescue, theirs),
-        [ended(Position::Violation {
-            found_by: Who::Peer
-        })]
+        .receive(Stream::Control, Frame::Close { opened: 1 })
+        .expect("a close");
+    rescue.peer_reset(peer(id)).expect("not past the close");
+    assert!(rescue.journaled().is_empty());
+    rescue.close();
+    while rescue.transmit().is_some() {}
+    assert!(
+        rescue.is_finished(),
+        "the stream the close counts has arrived"
     );
 }
 

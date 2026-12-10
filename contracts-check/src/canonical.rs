@@ -10,7 +10,7 @@ use alloc::{
 };
 
 use crate::{
-    Contract, Error, Machine, Message, Move, Problem, Side, State, encoding, graph, is_name,
+    Contract, Error, Machine, Message, Problem, Side, State, Transition, encoding, graph, is_name,
 };
 
 /// Machines as their producer describes them: states in its order and with its names, sides by
@@ -58,7 +58,7 @@ pub struct DraftState {
     /// A name for it, for problems found with it.
     pub name: String,
     /// The messages it allows, by label, each with the index of the state it leads to.
-    pub moves: Vec<(String, usize)>,
+    pub transitions: Vec<(String, usize)>,
 }
 
 /// The contract a [`Draft`] means, with where the draft's names went.
@@ -195,9 +195,9 @@ impl Draft {
                         sender: moves
                             .first()
                             .map(|&(m, _)| side_of(&by_label[labels[m]].side)),
-                        moves: moves
+                        transitions: moves
                             .iter()
-                            .map(|&(m, to)| Move {
+                            .map(|&(m, to)| Transition {
                                 label: labels[m].to_string(),
                                 to,
                             })
@@ -239,10 +239,9 @@ impl Draft {
                             );
                         }
                         let end = machine.end;
-                        let leaves_open = machine
-                            .states
-                            .iter()
-                            .any(|s| s.sender == Some(side) && s.moves.iter().any(|m| m.to != end));
+                        let leaves_open = machine.states.iter().any(|s| {
+                            s.sender == Some(side) && s.transitions.iter().any(|t| t.to != end)
+                        });
                         if !leaves_open {
                             problem(
                                 &mut errors,
@@ -305,8 +304,8 @@ fn machine(
     let name = |state: usize| kind.states[state].name.clone();
     let mut states: Vec<graph::Moves> = Vec::with_capacity(kind.states.len());
     for (at, state) in kind.states.iter().enumerate() {
-        let mut moves = Vec::with_capacity(state.moves.len());
-        for (label, to) in &state.moves {
+        let mut moves = Vec::with_capacity(state.transitions.len());
+        for (label, to) in &state.transitions {
             let Ok(m) = labels.binary_search(&label.as_str()) else {
                 errors.push(Error::anywhere(Problem::UndefinedMessage(label.clone())));
                 continue;

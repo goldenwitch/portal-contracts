@@ -29,16 +29,16 @@ kind     = Text(name) U32(n) state{n}
            U32(most)                           ; the kind's limit
            U32(b) U32(below){b}                ; kinds directly below this one
 
-state    = U32(c) move{c}
-move     = U32(message) U32(to)
+state      = U32(c) transition{c}
+transition = U32(message) U32(to)
 
 Opt(x)   = U8(0) / U8(1) x
 ```
 
-`x{n}` is `n` encodings of `x`, one after another. A `message` in a `move`
-is an index into the contract's messages, `to` is an index into its kind's
-states, and `below` is an index into the contract's kinds, each counted from
-0.
+`x{n}` is `n` encodings of `x`, one after another. A `message` in a
+`transition` is an index into the contract's messages, `to` is an index into
+its kind's states, and `below` is an index into the contract's kinds, each
+counted from 0.
 
 - A reader MUST consume the whole input, and MUST refuse an input that ends
   early, has bytes after the contract, or has an index out of range, a `U8`
@@ -67,7 +67,8 @@ kind and a message may share a name.
 - A field is its size: the most bytes its value may take. Values travel by
   position, so fields have no names. Every field has a size, so that every
   message has a largest size ([bounds](bounds.md)).
-- Each message is the message of at least one move. A message no move uses
+- Each message is the message of at least one transition. A message no
+  transition uses
   would have no effect.
 
 ## Kinds
@@ -78,35 +79,41 @@ kind and a message may share a name.
 - A kind's states are numbered by their place in its list. A conversation of
   the kind starts in state 0.
 
-### States and moves
+### States and transitions
 
-- A state's moves are in strictly ascending order of their messages' indices,
-  so a state allows a label at most once.
-- A state's moves are messages of one side, the state's *sender*
+- A state's transitions are in strictly ascending order of their messages'
+  indices, so a state allows a label at most once.
+- A state's transitions are messages of one side, the state's *sender*. A
+  state is a *sending state* for its sender and a *receiving state* for the
+  other side
   ([*One sender per state*](../proposals/contracts.md#building-on-prior-art)).
-- A state with no moves is the kind's *end*. Every state MUST be able to reach
-  an end through moves
+- A state with no transitions is the kind's *end*. From every state, a
+  sequence of transitions MUST lead to a state with no transitions
   ([*End reachability*](../proposals/contracts.md#building-on-prior-art)).
   State 0 MUST NOT be an end: a conversation is opened by sending its first
   message.
 
+The library's ends (cancelled, violation, and lost) are not states, and take
+no part in these rules or the ones below.
+
 ### One machine for each kind
 
 Two states are *equivalent* when the same sequences of messages lead each of
-them to an end. Under the rules below, a kind's conversations have one
-machine, and that machine one numbering
+them to a state with no transitions. Under the rules below, a kind's
+conversations have one machine, and that machine one numbering
 ([*One machine for each set of conversations*](../proposals/contracts.md#building-on-prior-art)):
 
 - **Minimal.** No two states of a kind are equivalent. So a kind has one end,
   since two ends are equivalent to each other. A reader can check this by
   refining a partition: start from the end and the other states as two
-  classes, split each class by the class of the state each of its states'
-  messages leads to, until no class splits; the kind is minimal if and only if
-  each class holds one state.
+  classes, and split each class by the pairs (message, class of the state it
+  leads to) of each of its states' transitions, which also separates states
+  that allow different labels, until no class splits; the kind is minimal if
+  and only if each class holds one state.
 - **Numbered by structure.** A breadth-first walk from state 0, which takes a
-  state's moves in their order and numbers each state the first time it meets
-  it, numbers each state with its own index. So each state can be reached
-  from state 0, and a kind's states have one order.
+  state's transitions in their order and numbers each state the first time it
+  meets it, numbers each state with its own index. So each state can be
+  reached from state 0, and a kind's states have one order.
 
 ### Declarations
 
@@ -115,7 +122,8 @@ machine, and that machine one numbering
   ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
   this window ([conversations](conversations.md#credit)). A window is at least
-  1, and a side that is paced has a move of its own that leads to a state
+  1, and a side that is paced sends, in some state, a message whose
+  transition leads to a state
   other than the end. A side's first message does not wait for credit, and
   the peer cannot raise its grant before it has taken one of the side's
   messages, so pacing a side each of whose messages ends the conversation
@@ -153,7 +161,7 @@ an end can be reached from each state, such as a grammar, by:
 1. dropping the states state 0 cannot reach;
 2. merging equivalent states, by the refinement above;
 3. numbering the states by the breadth-first walk;
-4. dropping the messages no move uses;
+4. dropping the messages no transition uses;
 5. naming side 0 the sender of the message, among those left, whose label
    comes first;
 6. reducing precedence to its transitive reduction.
@@ -176,7 +184,7 @@ of 2. `Done` comes first among the labels, so the answering side is side 0.
 | 2 | `Refuse` | 0 | none |
 | 3 | `Request` | 1 | one, of at most 64 bytes |
 
-| Kind `ask` | Sender | Moves |
+| Kind `ask` | Sender | Transitions |
 | --- | --- | --- |
 | state 0 | side 1 | `Request` → 1 |
 | state 1 | side 0 | `Done` → 2, `Part` → 1, `Refuse` → 2 |

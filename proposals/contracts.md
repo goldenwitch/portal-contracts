@@ -200,7 +200,7 @@ states, which side may send in each state, which messages it may send there
 and the state each leads to, and its end, the state no message leaves. Each
 state that is not the end has one side that may send, and the messages leaving
 a state have distinct labels. A conversation is opened by sending its first
-message, so the side that moves in its initial state is the side that opens
+message, so the sender of its initial state is the side that opens
 it. A protocol that fails a conversation says so with a message of its own,
 after which the conversation ends.
 
@@ -453,10 +453,10 @@ conversations, and builds on this from the protocol layer:
   protocol's states are.
   The behavior layer consumes each entry when it starts the behaviors bound to
   it, and does not wait for them.
-- **Asking for moves.** In a state where this side moves, once the protocol's
-  pacing allows a message, the protocol layer asks the behavior layer's source
-  for the next one. It checks that the state allows the message, sends it, and
-  journals the transition.
+- **Asking for messages.** In a sending state of this side, once the
+  protocol's pacing allows a message, the protocol layer asks the behavior
+  layer's source for the next one. It checks that the state allows the
+  message, sends it, and journals the transition.
 - **Granting credit.** Where the protocol paces a conversation this side
   receives, the behavior layer grants the peer credit. Unless the application
   grants it itself, the library grants it as entries are consumed.

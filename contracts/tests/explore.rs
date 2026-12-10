@@ -4,9 +4,10 @@
 //! explorer reports the shortest trace it found that leads there.
 //!
 //! The model of Portal: each conversation's stream carries each side's frames in order, then
-//! that side's end; a reset drops what is still in flight both ways; a side learns of what
-//! arrives on a stream as the adapter would, reading a conversation's stream while the engine
-//! wants its frames, and a stream of the peer's first frame whatever the engine says. A stream is
+//! that side's end; a reset drops what is still in flight both ways, and reaches the peer's
+//! engine whether or not it is reading; a side learns of the frames and the end that arrive on a
+//! stream as the adapter would, reading a conversation's stream while the engine wants its
+//! frames, and a stream of the peer's first frame whatever the engine says. A stream is
 //! done for its opener once both halves have ended, or once it has been reset. The session can
 //! be lost at any moment, once.
 
@@ -172,7 +173,7 @@ impl World {
                 let kind = self.scenario_kind(s);
                 if let Some(kind) = kind {
                     let machine = engine.contract().kind(kind).expect("kind");
-                    for m in machine.states()[0].moves() {
+                    for m in machine.states()[0].transitions() {
                         out.push(Event::Open(s, m.label.clone()));
                     }
                 }
@@ -182,7 +183,7 @@ impl World {
                     let kind = engine.kind_of(id).expect("kind");
                     let machine = engine.contract().kind(kind).expect("kind");
                     if app.sends > 0 {
-                        for m in machine.states()[state].moves() {
+                        for m in machine.states()[state].transitions() {
                             out.push(Event::Send(s, id, m.label.clone()));
                         }
                     }
@@ -229,9 +230,9 @@ impl World {
             for (key, pipe) in &self.pipes {
                 for reader in [S::A, S::B] {
                     let writer = reader.other();
-                    let pending = !pipe.flight[writer.i()].is_empty()
-                        || (pipe.reset == Some(writer) && !pipe.told_reset[reader.i()]);
-                    if pending && self.reads(reader, *key) {
+                    let reset = pipe.reset == Some(writer) && !pipe.told_reset[reader.i()];
+                    let frames = !pipe.flight[writer.i()].is_empty() && self.reads(reader, *key);
+                    if reset || frames {
                         out.push(Event::Deliver(reader, *key));
                     }
                 }
@@ -321,10 +322,14 @@ impl World {
                         .map_err(|v| {
                             format!("a violation of the session between honest sides: {v}")
                         })?,
-                    Some(Item::End) => engine.peer_ended(id),
+                    Some(Item::End) => engine.peer_ended(id).map_err(|v| {
+                        format!("a violation of the session between honest sides: {v}")
+                    })?,
                     None => {
                         pipe.told_reset[reader.i()] = true;
-                        engine.peer_reset(id);
+                        engine.peer_reset(id).map_err(|v| {
+                            format!("a violation of the session between honest sides: {v}")
+                        })?;
                     }
                 }
             }
@@ -354,7 +359,7 @@ impl World {
                 let engine = &mut self.engines[s.i()];
                 let kind = engine.kind_of(*id).expect("kind").to_owned();
                 let machine = engine.contract().kind(&kind).expect("kind");
-                let label = machine.states()[0].moves()[0].label.clone();
+                let label = machine.states()[0].transitions()[0].label.clone();
                 let v = values(engine, &label);
                 let _ = engine.send(*id, &label, v);
                 self.apps[s.i()].missteps -= 1;
@@ -523,8 +528,11 @@ fn explore_one(scenario: &Scenario) -> Explorer {
     let contract = compiled.into_contract();
     let session = Session::default();
     let bound = [
-        contract.bound(a, &session).most_held,
-        contract.bound(a.other(), &session).most_held,
+        contract.bound(a, &session).expect("bounded").most_held,
+        contract
+            .bound(a.other(), &session)
+            .expect("bounded")
+            .most_held,
     ];
     SCENARIO_KINDS.with(|k| *k.borrow_mut() = [scenario.opens[0].0, scenario.opens[1].0]);
     BOUND.with(|b| *b.borrow_mut() = bound);

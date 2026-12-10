@@ -484,13 +484,16 @@ impl<'g> Rules<'g> {
                     at + 1,
                     DraftState {
                         name: String::new(),
-                        moves: Vec::new(),
+                        transitions: Vec::new(),
                     },
                 );
                 ends.resize(at + 1, false);
             }
             ends[at] = moves.is_empty();
-            states[at] = DraftState { name, moves };
+            states[at] = DraftState {
+                name,
+                transitions: moves,
+            };
         }
 
         // A machine with a problem in its states is not what the grammar meant, so whether its
@@ -503,7 +506,7 @@ impl<'g> Rules<'g> {
         // which the encoding refuses; finding it here names the state in the writing.
         let mut back: Vec<Vec<usize>> = alloc::vec![Vec::new(); states.len()];
         for (from, state) in states.iter().enumerate() {
-            for (_, to) in &state.moves {
+            for (_, to) in &state.transitions {
                 back[*to].push(from);
             }
         }

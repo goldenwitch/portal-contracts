@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use contracts::check::{Session as Settings, Unfit};
+use contracts::check::{Session as Settings, Unbounded, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
     Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
@@ -83,6 +83,9 @@ pub enum StartError {
     /// for the kinds above it leaves no stream's window, and the room. Run, those kinds would
     /// wait for room that cannot be left.
     Unfit(Vec<Unfit>),
+    /// The contract's bound on what the library holds does not fit in 64 bits under the
+    /// community's settings.
+    Unbounded(Unbounded),
     /// The control stream could not be opened.
     Io(io::Error),
 }
@@ -90,6 +93,7 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unbounded(unbounded) => unbounded.fmt(f),
             Self::Unfit(kinds) => {
                 let names: Vec<&str> = kinds.iter().map(|u| u.kind.as_str()).collect();
                 write!(
@@ -247,8 +251,8 @@ impl<S: Session> Contracted<S> {
     ///
     /// # Errors
     ///
-    /// Refuses a contract whose precedence does not fit `settings`, and fails when the control
-    /// stream cannot be opened.
+    /// Refuses a contract whose precedence does not fit `settings`, or whose bound does not fit in
+    /// 64 bits under them, and fails when the control stream cannot be opened.
     pub async fn start(
         session: S,
         contract: Contract,
@@ -256,6 +260,9 @@ impl<S: Session> Contracted<S> {
         settings: &Settings,
     ) -> Result<Self, StartError> {
         contract.fits(settings).map_err(StartError::Unfit)?;
+        contract
+            .bound(side, settings)
+            .map_err(StartError::Unbounded)?;
         let longest = longest_frame(&contract);
         let mut engine = Engine::new(contract, side);
         engine.set_session(settings);
@@ -281,8 +288,10 @@ impl<S: Session> Contracted<S> {
             Shareable(Arc::new(Mutex::new(Some(control)))),
             control_rx,
         ));
+        let (open_tx, open_rx) = mpsc::unbounded_channel();
+        tokio::spawn(opener(shared.clone(), session.clone(), open_rx));
         tokio::spawn(accept(shared.clone(), session.clone()));
-        tokio::spawn(drive(shared.clone(), session.clone(), control_tx));
+        tokio::spawn(drive(shared.clone(), session.clone(), control_tx, open_tx));
         Ok(Self { shared, session })
     }
 
@@ -431,6 +440,7 @@ async fn drive<S: Session>(
     shared: Arc<Shared>,
     session: Arc<S>,
     control: mpsc::UnboundedSender<Command>,
+    open: Opener,
 ) {
     let mut changes = shared.changed.subscribe();
     let ended = session.ended();
@@ -443,7 +453,7 @@ async fn drive<S: Session>(
             std::iter::from_fn(|| state.engine.transmit()).collect()
         };
         for out in outs {
-            dispatch(&shared, &session, &control, out);
+            dispatch(&shared, &session, &control, &open, out);
         }
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { return },
@@ -464,10 +474,33 @@ async fn drive<S: Session>(
     shared.bump();
 }
 
+/// Streams of this side's conversations, to be opened in the order they are sent.
+type Opener = mpsc::UnboundedSender<(ConversationId, mpsc::UnboundedReceiver<Command>)>;
+
+/// The writer of a conversation's stream; for a conversation of this side's whose stream is not
+/// open yet, its stream is opened, after those of the conversations before it.
+fn writer_of(
+    state: &mut State,
+    open: &Opener,
+    id: ConversationId,
+) -> Option<mpsc::UnboundedSender<Command>> {
+    if let Some(writer) = state.writers.get(&id) {
+        return Some(writer.clone());
+    }
+    if id.opener != Who::Me {
+        return None;
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    state.writers.insert(id, tx.clone());
+    let _ = open.send((id, rx));
+    Some(tx)
+}
+
 fn dispatch<S: Session>(
     shared: &Arc<Shared>,
     session: &Arc<S>,
     control: &mpsc::UnboundedSender<Command>,
+    open: &Opener,
     out: Out,
 ) {
     match out {
@@ -477,14 +510,8 @@ fn dispatch<S: Session>(
             let mut state = shared.lock();
             let writer = match stream {
                 Named::Control => control.clone(),
-                Named::Conversation(id) => match state.writers.get(&id) {
-                    Some(writer) => writer.clone(),
-                    None if id.opener == Who::Me => {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        state.writers.insert(id, tx.clone());
-                        tokio::spawn(open(shared.clone(), session.clone(), id, rx));
-                        tx
-                    }
+                Named::Conversation(id) => match writer_of(&mut state, open, id) {
+                    Some(writer) => writer,
                     None => return,
                 },
             };
@@ -503,7 +530,12 @@ fn dispatch<S: Session>(
             } else {
                 Command::Reset
             };
-            if let Some(writer) = shared.lock().writers.remove(&id) {
+            let mut state = shared.lock();
+            // A reset can be the first thing on a stream of this side's: it is opened, then reset.
+            if matches!(out, Out::Reset(_)) {
+                let _ = writer_of(&mut state, open, id);
+            }
+            if let Some(writer) = state.writers.remove(&id) {
                 let _ = writer.send(command);
             }
         }
@@ -520,25 +552,28 @@ fn dispatch<S: Session>(
     }
 }
 
-/// Opens the stream of a conversation this side opened, then reads and writes it.
-async fn open<S: Session>(
+/// Opens the streams of this side's conversations one at a time, in the order the engine sent
+/// them, so that a conversation's number is its stream's on both sides; then reads and writes
+/// each.
+async fn opener<S: Session>(
     shared: Arc<Shared>,
     session: Arc<S>,
-    id: ConversationId,
-    commands: mpsc::UnboundedReceiver<Command>,
+    mut streams: mpsc::UnboundedReceiver<(ConversationId, mpsc::UnboundedReceiver<Command>)>,
 ) {
-    let Ok(stream) = session.open_stream().await else {
-        // The session refuses streams: it is closed or has ended, which ends the conversation.
-        return;
-    };
-    let stream = Shareable(Arc::new(Mutex::new(Some(stream))));
-    tokio::spawn(read(
-        shared.clone(),
-        Named::Conversation(id),
-        stream.clone(),
-        false,
-    ));
-    write(shared, Some(id), stream, commands).await;
+    while let Some((id, commands)) = streams.recv().await {
+        let Ok(stream) = session.open_stream().await else {
+            // The session refuses streams: it is closed or has ended, which ends the conversation.
+            return;
+        };
+        let stream = Shareable(Arc::new(Mutex::new(Some(stream))));
+        tokio::spawn(read(
+            shared.clone(),
+            Named::Conversation(id),
+            stream.clone(),
+            false,
+        ));
+        tokio::spawn(write(shared.clone(), Some(id), stream, commands));
+    }
 }
 
 /// Takes the streams the peer opens: its control stream first, then its conversations'.
@@ -629,6 +664,12 @@ async fn read<T: Stream>(
 ) {
     let mut changes = shared.changed.subscribe();
     let mut buffer = vec![0u8; READ];
+    // A peer's reset ends the conversation at once, so it is watched for while the stream is not
+    // being read, too.
+    let mut ending = {
+        let held = stream.lock();
+        held.as_ref().map(|s| Box::pin(s.done()))
+    };
     {
         let mut state = shared.lock();
         let longest = state.longest;
@@ -671,8 +712,28 @@ async fn read<T: Stream>(
             shared.bump();
         }
         if !want_more || room == 0 {
-            if changes.changed().await.is_err() {
-                return;
+            let ended = async {
+                match ending.as_mut() {
+                    Some(ended) => ended.await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                () = ended => {
+                    ending = None;
+                    let reset = stream.lock().as_ref().and_then(Stream::reset_by_peer);
+                    if let (Named::Conversation(id), Some(_)) = (named, reset) {
+                        let mut state = shared.lock();
+                        if let Err(problem) = state.engine.peer_reset(id) {
+                            state.violations.push(problem);
+                        }
+                        state.decoders.remove(&named);
+                        drop(state);
+                        shared.bump();
+                        return;
+                    }
+                }
             }
             continue;
         }
@@ -680,8 +741,10 @@ async fn read<T: Stream>(
             read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
-                    if let Named::Conversation(id) = named {
-                        state.engine.peer_ended(id);
+                    if let Named::Conversation(id) = named
+                        && let Err(problem) = state.engine.peer_ended(id)
+                    {
+                        state.violations.push(problem);
                     }
                     state.decoders.remove(&named);
                     drop(state);
@@ -699,8 +762,10 @@ async fn read<T: Stream>(
                         (held.as_ref().and_then(Stream::reset_by_peer), held.is_none())
                     };
                     let mut state = shared.lock();
-                    if let (Named::Conversation(id), Some(_)) = (named, reset) {
-                        state.engine.peer_reset(id);
+                    if let (Named::Conversation(id), Some(_)) = (named, reset)
+                        && let Err(problem) = state.engine.peer_reset(id)
+                    {
+                        state.violations.push(problem);
                     }
                     // A stream reset, or let go here, has nothing more to give. Otherwise the
                     // session has ended, and its frames already read are taken as it ends.

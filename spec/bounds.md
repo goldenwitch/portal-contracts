@@ -26,25 +26,26 @@ NOT hold more for a slot than this:
   given to the session.
 
 Other state the library keeps for the peer, such as a conversation's position
-or the credit it counts, MUST have a size fixed by the contract, and MUST be
-held for a slot and let go with it. When the library lets go of a slot, it
-MUST let go of what it holds for it. What this side's own application sends,
-and the entries for its own messages, are the application's, and are outside
-the bound.
+or the credit it counts, MUST have a size bounded by a number computed from
+the contract, and MUST be held for a slot and let go with it. When the library
+lets go of a slot, it MUST let go of what it holds for it. What this side's
+own application sends, and the entries for its own messages, are the
+application's, and are outside the bound.
 
 ## The numbers
 
 For a member holding side `x` of a contract, whose peer `p` holds the other,
 with its community's `stream_limit`:
 
-- $`F`$ is the longest frame either side may send, its length included, at
-  most:
+- $`F`$ is this bound on the longest frame either side may send, its length
+  included, computed from the contract so that every implementation computes
+  the same number:
 
   ```math
   10 + \max\big(16385,\ \max_m (31 + K + |m| + 10 f_m),\ \max_r (11 + r)\big)
   ```
 
-  where $`K`$ is the length of the longest kind's name, $`m`$ ranges over the
+  where $`K`$ is the length of the longest name of a kind, $`m`$ ranges over the
   messages, with $`|m|`$ the length of the label and $`f_m`$ the number of
   fields, and $`r`$ over the reasons a kind lets either side give.
 - A message's *weight* is the sum of its fields' sizes. For each kind $`k`$,
@@ -61,6 +62,10 @@ with its community's `stream_limit`:
 ```
 
 `most_held` is the most bytes of `p`'s the library holds for `x` at once. An
-implementation adds to it a fixed cost for each of `slots`, and SHOULD state
-that cost. The numbers are finite for every contract, since every field has a
-size and every kind a limit ([encoding](encoding.md#declarations)).
+implementation adds to it a cost for each of `slots`, computed from the
+contract, and SHOULD state how it computes that cost. The numbers are finite
+for every contract, since every field has a size and every kind a limit
+([encoding](encoding.md#declarations)). They are exact integers. A member
+MUST NOT run a contract whose numbers, under its community's settings, are
+past $`2^{64}-1`$, and MUST report that it does not: a bound that large bounds
+nothing a member could hold.

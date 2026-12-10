@@ -26,7 +26,8 @@ It does so through two bindings, one for each direction:
 
 Both are disjoint from the state machine. The protocol layer decides each
 transition. Behaviors do not act on the protocol, and sources act on it by
-supplying messages, which the protocol layer checks before it moves.
+supplying messages, which the protocol layer checks before the conversation
+changes state.
 
 Where the effects of behaviors must happen in an order, or must be put
 together, that order lives with the developer and the protocol, such as in a
@@ -39,19 +40,20 @@ layer.
 
 ## What it builds on
 
-The behavior layer builds on what
-[the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
-a journal for each conversation of the transitions it makes, asking a source
-for a message where this side moves, granting credit, and opening, cancelling,
-and closing. It does not depend on how the protocol layer reads, frames,
-paces, or checks. A conversation's states are those of its kind's machine,
-numbered by their place in it
+The behavior layer builds on what [the protocol layer offers
+it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer): a journal
+for each conversation of the transitions it makes, asking a source for a
+message in this side's sending states, granting credit, and opening,
+cancelling, and closing. It does not depend on how the protocol layer reads,
+frames, paces, or checks. A conversation's states are those of its kind's
+machine, numbered by their place in it
 ([*Decisions*](contracts.md#contracts-are-their-machines-in-one-encoding)).
 
 ## The model
 
 Because each state has one side that may send, each state is one of two kinds
-for a side: this side's move, or the peer's. The bindings follow that split.
+for a side: a sending state, where this side sends, or a receiving state,
+where the peer does. The bindings follow that split.
 
 - **A behavior** is bound to a message a kind of conversation receives, or to
   one of its ends, and is started when the conversation receives that message
@@ -60,15 +62,15 @@ for a side: this side's move, or the peer's. The bindings follow that split.
   again for each message on the loop, whichever message it was. The library
   gives behaviors no state to share: what a behavior needs comes in its
   message, or is in the world.
-- **A source** is bound to states of a kind of conversation where this side
-  moves. It is created when the conversation enters the first of them, from
-  the message that led there, or, where that is the conversation's initial
-  state, from what the application gave when it opened the conversation, such
-  as the command a user typed. It is asked for the next message while the
-  conversation is in them and its pacing allows one; it answers with a message
-  the state allows. It is dropped when the conversation leaves those states or
-  ends. A source is where state that lasts across messages lives, such as the
-  program whose output it reads.
+- **A source** is bound to sending states of a kind of conversation: states
+  where this side sends. It is created when the conversation enters the first
+  of them, from the message that led there, or, where that is the
+  conversation's initial state, from what the application gave when it opened
+  the conversation, such as the command a user typed. It is asked for the next
+  message while the conversation is in them and its pacing allows one; it
+  answers with a message the state allows. It is dropped when the conversation
+  leaves those states or ends. A source is where state that lasts across
+  messages lives, such as the program whose output it reads.
 - **A window** is a behavior bound to a selection over a conversation's
   journal, such as the newest entry for a message, rather than to each
   message, together with a trigger that says when the selection fires next:
@@ -88,7 +90,7 @@ behavior it has started.
 
 Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
-outside the states it moves in:
+outside its sending states:
 
 - **open** a conversation of a kind, with what the application gives it to
   begin with, which enters its initial state;
@@ -106,7 +108,7 @@ demonstration that shows it. An outcome is met when its demonstration passes.
 
 Behaviors attach to the messages a kind of conversation receives and to its
 ends, and are started when the conversation receives or reaches them. Sources
-attach to the states where this side moves, and are asked for a message
+attach to this side's sending states, and are asked for a message
 there.
 
 *Shown by:* a protocol whose application is written as behaviors, sources,
@@ -132,7 +134,7 @@ ends they would have reached otherwise.
 ### Asked, not pushed
 
 The protocol layer asks a source for a message when its conversation is in a
-state where this side moves and its pacing allows a message, and not before.
+sending state of this side and its pacing allows a message, and not before.
 So a source is asked for no more than its peer's credit allows, and on this
 side, at most one message per conversation waits to be sent.
 
@@ -168,8 +170,8 @@ a run for each.
 
 ### Complete before running
 
-Before a session starts, the library checks that each state where this side
-moves has a source bound to it, and reports each that does not, naming the
+Before a session starts, the library checks that each of this side's sending
+states has a source bound to it, and reports each that does not, naming the
 state: without one, the conversation would stop there. Each message a source
 supplies is checked against its state: for typed sources this is checked
 before the session, from their types; for untyped sources the protocol layer

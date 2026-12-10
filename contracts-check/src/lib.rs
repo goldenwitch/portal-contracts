@@ -25,7 +25,7 @@ mod session;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-pub use bound::{Bound, FRAGMENT, longest_frame};
+pub use bound::{Bound, FRAGMENT, Unbounded, longest_frame};
 pub use canonical::{Canonical, Draft, DraftKind, DraftMessage, DraftState};
 pub use encoding::read;
 pub use session::{Session, Unfit};
@@ -106,8 +106,11 @@ impl Contract {
 
     /// The bound on what the library holds for a member holding `side`, under a community's
     /// settings, as `spec/bounds.md` gives it.
-    #[must_use]
-    pub fn bound(&self, side: Side, session: &Session) -> Bound {
+    ///
+    /// # Errors
+    ///
+    /// Refuses a contract whose numbers do not fit in 64 bits under these settings.
+    pub fn bound(&self, side: Side, session: &Session) -> Result<Bound, Unbounded> {
         bound::bound(self, side, session)
     }
 
@@ -194,10 +197,10 @@ impl Machine {
     pub fn step(&self, from: usize, label: &str) -> Option<usize> {
         self.states
             .get(from)?
-            .moves
+            .transitions
             .iter()
-            .find(|m| m.label == label)
-            .map(|m| m.to)
+            .find(|t| t.label == label)
+            .map(|t| t.to)
     }
 }
 
@@ -205,32 +208,34 @@ impl Machine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     sender: Option<Side>,
-    moves: Vec<Move>,
+    transitions: Vec<Transition>,
 }
 
 impl State {
-    /// The side that may send in this state, or none for the end.
+    /// The side that sends in this state, or none for the end. For that side it is a sending
+    /// state, and for the other a receiving state.
     #[must_use]
     pub fn sender(&self) -> Option<Side> {
         self.sender
     }
 
-    /// The messages the state allows, in order of label, each with the state it leads to.
+    /// The state's transitions: the messages it allows, in order of label, each with the state it
+    /// leads to.
     #[must_use]
-    pub fn moves(&self) -> &[Move] {
-        &self.moves
+    pub fn transitions(&self) -> &[Transition] {
+        &self.transitions
     }
 
     /// Whether the state is the end: no message leaves it.
     #[must_use]
     pub fn is_end(&self) -> bool {
-        self.moves.is_empty()
+        self.transitions.is_empty()
     }
 }
 
-/// A message a state allows, and the state it leads to.
+/// A transition: a message a state allows, and the state it leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Move {
+pub struct Transition {
     /// The message's label.
     pub label: String,
     /// The number of the state it leads to.

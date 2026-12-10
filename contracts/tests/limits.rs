@@ -253,7 +253,7 @@ fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken()
             },
         )
         .expect("no violation of the session");
-        a.peer_reset(id);
+        a.peer_reset(id).expect("no violation of the session");
         a.done(id);
         ids.push(id);
     }
@@ -265,4 +265,28 @@ fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken()
     while a.transmit().is_some() {}
     a.open("job", "Start", vec![b"go".to_vec()])
         .expect("room, once an answer is taken");
+}
+
+#[test]
+fn values_that_do_not_fit_are_refused_with_nothing_sent() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("job", "Start", vec![b"go".to_vec()])
+        .expect("open");
+    link.run();
+    let theirs = support::flip(id);
+    journal(&mut link.b, theirs);
+    // `Done` has no fields: a value for it does not fit, which is the application's mistake.
+    assert_eq!(
+        link.b.send(theirs, "Done", vec![b"x".to_vec()]),
+        Err(Refusal::ValuesDoNotFit(theirs))
+    );
+    assert!(
+        link.b.is_open(theirs),
+        "nothing was sent, and nothing ended"
+    );
+    link.b
+        .send(theirs, "Done", vec![])
+        .expect("the message that fits");
 }

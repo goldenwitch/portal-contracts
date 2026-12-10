@@ -203,7 +203,9 @@ impl Link {
                         pipe.from_opener.items.clear();
                         pipe.from_other.items.clear();
                         let id = Self::id(to, key);
-                        self.engine(to).peer_reset(id);
+                        if let Err(problem) = self.engine(to).peer_reset(id) {
+                            self.violations.push((to, problem));
+                        }
                     }
                 }
                 Out::CloseSession => self.closed.push(from),
@@ -262,7 +264,11 @@ impl Link {
                             self.violations.push((to, problem));
                         }
                     }
-                    Item::End => self.engine(to).peer_ended(id),
+                    Item::End => {
+                        if let Err(problem) = self.engine(to).peer_ended(id) {
+                            self.violations.push((to, problem));
+                        }
+                    }
                 }
             }
         }

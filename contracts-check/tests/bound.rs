@@ -24,15 +24,30 @@ fn the_bound_is_the_slots_times_what_each_may_hold() {
 
     // b's peer is a: in `put`, a sends at most 100 at once, or a reason of 50; in `note`,
     // nothing. Without pacing, the loop of `More` is still bounded: one message at a time.
-    let bound = contract.bound(b, &session);
+    let bound = contract.bound(b, &session).expect("bounded");
     assert_eq!(bound.largest_message, 100);
     assert_eq!(bound.slots, 2 + 3 + 5 + 1);
     assert_eq!(bound.most_held, 2 * (100 + frame) + 3 * frame + 6 * frame);
 
-    let bound = contract.bound(a, &session);
+    let bound = contract.bound(a, &session).expect("bounded");
     assert_eq!(bound.largest_message, 7);
     assert_eq!(
         bound.most_held,
         2 * (4 + frame) + 3 * (7 + frame) + 6 * frame
+    );
+}
+
+#[test]
+fn a_contract_whose_bound_does_not_fit_in_64_bits_is_refused() {
+    let compiled =
+        notation::compile("kind ping = a:Ping(n 4) b:Pong(n 4)\nlimit ping 1\n").expect("contract");
+    let a = compiled.side("a").expect("a");
+    let huge = Session {
+        stream_limit: u64::MAX,
+        ..Session::default()
+    };
+    assert_eq!(
+        compiled.contract().bound(a, &huge),
+        Err(contracts_check::Unbounded)
     );
 }
