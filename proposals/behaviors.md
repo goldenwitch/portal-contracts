@@ -60,8 +60,8 @@ where the peer does. The bindings follow that split.
   or ends that way, with the message. It binds to the message rather than to
   the state the message leads to, because a state a loop returns to is entered
   again for each message on the loop, whichever message it was. The library
-  gives behaviors no state to share: what a behavior needs comes in its
-  message, or is in the world.
+  gives behaviors no state to share that changes: what a behavior needs comes
+  in its message, in its conversation's context, or is in the world.
 - **A source** is bound to sending states of a kind of conversation: states
   where this side sends. It is created when the conversation enters the first
   of them, from the message that led there, or, where that is the
@@ -69,8 +69,16 @@ where the peer does. The bindings follow that split.
   the conversation, such as the command a user typed. It is asked for the next
   message while the conversation is in them and its pacing allows one; it
   answers with a message the state allows. It is dropped when the conversation
-  leaves those states or ends. A source is where state that lasts across
+  enters a state of the peer's, or ends, and a source is created again, from
+  the message that led back, when the conversation returns to this side's
+  sending states. A source is where state that lasts across this side's
   messages lives, such as the program whose output it reads.
+- **A context** is a conversation's own data, which does not change: what the
+  application gave when it opened the conversation, on the side that opens it,
+  or what the application derived from the opening message, on the side that
+  takes it, such as the disk a write names. Every binding of the conversation
+  can read it. It is what lasts across the peer's states, and since it does
+  not change, it adds no order between behaviors.
 - **A window** is a behavior bound to a selection over a conversation's
   journal, such as the newest entry for a message, rather than to each
   message, together with a trigger that says when the selection fires next:
@@ -144,13 +152,17 @@ queues no message it was not asked for.
 
 ### Paced by the world
 
-Where the protocol paces a conversation, the application can grant credit
-itself, so that the peer's pace follows what the application has done in the
-world. Unless it does, the library grants credit as it starts behaviors.
+Where the protocol paces a conversation, a behavior bound to a message of the
+kind can return that message's credit when the behavior finishes, so that the
+peer's pace follows what the application has done in the world. The binding
+chooses this, for the kind. Unless it does, the library grants credit as it
+starts behaviors. A behavior that returns credit when it finishes is, with a
+window whose trigger is its previous run, one whose finish the behavior layer
+watches; the protocol layer does not wait for it.
 
-*Shown by:* a receiver that grants credit as slow work it started completes
-paces its sender to that work; the same receiver, leaving credit to the
-library, is sent messages as fast as it starts behaviors.
+*Shown by:* a receiver whose behaviors return credit as the slow work they do
+finishes paces its sender to that work; the same receiver, leaving credit to
+the library, is sent messages as fast as it starts behaviors.
 
 ### Windows
 
@@ -204,23 +216,34 @@ violation.
 
 Each way a conversation ends, the library's ends included, is a point a
 behavior can be bound to, so an application acts on a cancellation, a
-violation, or a lost peer where it acts on a finish.
+violation, or a lost peer where it acts on a finish. A conversation that
+*settles*, whose stream ended without a reset so that the peer took its end
+([spec](../spec/conversations.md#settling)), is a further point, after its
+end, for what must wait until the peer has the end, such as rebooting after
+saying so.
 
 *Shown by:* behaviors bound to each end are started when their conversations
 end that way, in each of the demonstrations of
-[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine).
+[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine);
+a behavior bound to settling is started after the peer has taken the end, and
+not for a conversation whose stream was reset or that was lost.
 
 ### Typed
 
 Opted into by an application, for the bindings it makes. Behaviors receive
 values of the application language's own types, sources supply them, and a
 mismatch between those types and the contract is reported when they are bound,
-before the session carries a message for them. An application that does not
-opt in works with the contract's values directly.
+before the session carries a message for them. A value of the peer's that does
+not decode as its type, such as 3 bytes for a `u64`, is a violation this side
+found, found when the message is received
+([spec](../spec/conversations.md#checking-values)). An application that does
+not opt in works with the contract's values directly.
 
 *Shown by:* typed behaviors and sources whose types match the contract are
 accepted and run; ones whose types do not match are refused when they are
-bound; untyped behaviors receive the same messages as values.
+bound; a message whose value does not decode ends its conversation as a
+violation this side found, and starts no behavior for the message; untyped
+behaviors receive the same messages as values.
 
 ## Building on prior art
 
