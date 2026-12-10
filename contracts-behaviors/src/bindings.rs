@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! What the application binds, and the check that the set is complete before it runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::future::Future;
+use std::sync::Arc;
+
+use contracts::check::Machine;
+use contracts::{Contract, Side};
+use contracts_portal::{Contracted, Session};
+
+use crate::{BoxFuture, End, Message, Running, Source};
+
+pub(crate) type Behavior<C> = Arc<dyn Fn(Arc<C>, Message) -> BoxFuture<()> + Send + Sync>;
+pub(crate) type EndBehavior<C> = Arc<dyn Fn(Arc<C>, End) -> BoxFuture<()> + Send + Sync>;
+pub(crate) type SettledBehavior<C> = Arc<dyn Fn(Arc<C>) -> BoxFuture<()> + Send + Sync>;
+pub(crate) type MakeSource<C> = Arc<dyn Fn(Arc<C>, Message) -> Box<dyn Source> + Send + Sync>;
+pub(crate) type MakeContext<C> = Arc<dyn Fn(&Message) -> C + Send + Sync>;
+
+/// A binding that cannot be run, as [`Bindings::run`] reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unbound {
+    /// The contract has no such kind.
+    UnknownKind(String),
+    /// A behavior is bound to a message the peer does not send in the kind.
+    NotThePeers { kind: String, label: String },
+    /// A behavior returns credit in a kind where this side does not pace the peer.
+    NotPaced { kind: String },
+    /// A source is bound to a state that is not a sending state of this side's.
+    NotMine { kind: String, state: usize },
+    /// A sending state of this side's has no source: the conversation would stop there.
+    NoSource { kind: String, state: usize },
+    /// A sending state of this side's has more than one source.
+    TwoSources { kind: String, state: usize },
+}
+
+impl fmt::Display for Unbound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownKind(kind) => write!(f, "the contract has no kind `{kind}`"),
+            Self::NotThePeers { kind, label } => {
+                write!(f, "the peer does not send `{label}` in `{kind}`")
+            }
+            Self::NotPaced { kind } => write!(f, "this side does not pace the peer in `{kind}`"),
+            Self::NotMine { kind, state } => {
+                write!(
+                    f,
+                    "state {state} of `{kind}` is not a sending state of this side"
+                )
+            }
+            Self::NoSource { kind, state } => {
+                write!(f, "state {state} of `{kind}` has no source")
+            }
+            Self::TwoSources { kind, state } => {
+                write!(f, "state {state} of `{kind}` has more than one source")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Unbound {}
+
+/// What is bound for one kind of conversation.
+pub(crate) struct Kind<C> {
+    /// Behaviors bound to each message of the peer's, each with whether its message's credit
+    /// returns when it finishes.
+    pub(crate) on: BTreeMap<String, Vec<(Behavior<C>, bool)>>,
+    pub(crate) on_end: Vec<EndBehavior<C>>,
+    pub(crate) on_settled: Vec<SettledBehavior<C>>,
+    /// Sources, each with the states it is bound to.
+    pub(crate) sources: Vec<(BTreeSet<usize>, MakeSource<C>)>,
+    pub(crate) context: Option<MakeContext<C>>,
+}
+
+impl<C> Default for Kind<C> {
+    fn default() -> Self {
+        Self {
+            on: BTreeMap::new(),
+            on_end: Vec::new(),
+            on_settled: Vec::new(),
+            sources: Vec::new(),
+            context: None,
+        }
+    }
+}
+
+impl<C> Kind<C> {
+    /// Whether some behavior in the kind returns its message's credit, so that the application,
+    /// and not the library, grants the kind's credit.
+    pub(crate) fn returns_credit(&self) -> bool {
+        self.on
+            .values()
+            .any(|behaviors| behaviors.iter().any(|(_, returns)| *returns))
+    }
+
+    /// The source bound to a state, by its place among the kind's sources.
+    pub(crate) fn source_of(&self, state: usize) -> Option<usize> {
+        self.sources
+            .iter()
+            .position(|(states, _)| states.contains(&state))
+    }
+}
+
+/// The behaviors, sources, and contexts of one side of a contract, with `C` the type of each
+/// conversation's context.
+pub struct Bindings<C> {
+    pub(crate) contract: Contract,
+    pub(crate) side: Side,
+    pub(crate) kinds: BTreeMap<String, Kind<C>>,
+    problems: Vec<Unbound>,
+}
+
+impl<C: Default + Send + Sync + 'static> Bindings<C> {
+    /// No bindings yet, for side `side` of `contract`.
+    #[must_use]
+    pub fn new(contract: &Contract, side: Side) -> Self {
+        Self {
+            contract: contract.clone(),
+            side,
+            kinds: contract
+                .kinds()
+                .iter()
+                .map(|kind| (kind.name().to_owned(), Kind::default()))
+                .collect(),
+            problems: Vec::new(),
+        }
+    }
+
+    fn machine(&self, kind: &str) -> Option<&Machine> {
+        self.contract.kind(kind)
+    }
+
+    /// The kind's bindings, or none, noting a kind the contract does not have.
+    fn kind(&mut self, kind: &str) -> Option<&mut Kind<C>> {
+        if !self.kinds.contains_key(kind) {
+            self.problems.push(Unbound::UnknownKind(kind.to_owned()));
+        }
+        self.kinds.get_mut(kind)
+    }
+
+    /// Whether the peer sends `label` in `kind`.
+    fn peers(&self, kind: &str, label: &str) -> bool {
+        let peer = self.side.other();
+        self.machine(kind).is_some_and(|machine| {
+            machine.states().iter().any(|state| {
+                state.sender() == Some(peer) && state.transitions().iter().any(|t| t.label == label)
+            })
+        })
+    }
+
+    fn on_with(&mut self, kind: &str, label: &str, behavior: Behavior<C>, returns: bool) {
+        if self.machine(kind).is_some() && !self.peers(kind, label) {
+            self.problems.push(Unbound::NotThePeers {
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+            });
+        }
+        let paced = self
+            .machine(kind)
+            .is_some_and(|machine| machine.pace(self.side.other()).is_some());
+        if returns && self.machine(kind).is_some() && !paced {
+            self.problems.push(Unbound::NotPaced {
+                kind: kind.to_owned(),
+            });
+        }
+        if let Some(bound) = self.kind(kind) {
+            bound
+                .on
+                .entry(label.to_owned())
+                .or_default()
+                .push((behavior, returns));
+        }
+    }
+
+    /// Starts `behavior` each time a conversation of `kind` receives `label` from the peer, with
+    /// the conversation's context and the message. The library grants the message's credit as it
+    /// starts the behavior, unless a behavior in the kind returns credit when it finishes.
+    pub fn on<F, Fut>(&mut self, kind: &str, label: &str, behavior: F) -> &mut Self
+    where
+        F: Fn(Arc<C>, Message) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let behavior: Behavior<C> =
+            Arc::new(move |context, message| Box::pin(behavior(context, message)) as BoxFuture<()>);
+        self.on_with(kind, label, behavior, false);
+        self
+    }
+
+    /// As [`Bindings::on`], and the message's credit returns to the peer when `behavior`
+    /// finishes, so that the peer's pace follows the work it does. The kind's other messages
+    /// return their credit as their behaviors start.
+    pub fn on_returning_credit<F, Fut>(&mut self, kind: &str, label: &str, behavior: F) -> &mut Self
+    where
+        F: Fn(Arc<C>, Message) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let behavior: Behavior<C> =
+            Arc::new(move |context, message| Box::pin(behavior(context, message)) as BoxFuture<()>);
+        self.on_with(kind, label, behavior, true);
+        self
+    }
+
+    /// Starts `behavior` when a conversation of `kind` ends, however it ends.
+    pub fn on_end<F, Fut>(&mut self, kind: &str, behavior: F) -> &mut Self
+    where
+        F: Fn(Arc<C>, End) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(bound) = self.kind(kind) {
+            bound.on_end.push(Arc::new(move |context, end| {
+                Box::pin(behavior(context, end))
+            }));
+        }
+        self
+    }
+
+    /// Starts `behavior` when a conversation of `kind` settles: its stream ended without a
+    /// reset, so the peer has taken the conversation's end.
+    pub fn on_settled<F, Fut>(&mut self, kind: &str, behavior: F) -> &mut Self
+    where
+        F: Fn(Arc<C>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(bound) = self.kind(kind) {
+            bound
+                .on_settled
+                .push(Arc::new(move |context| Box::pin(behavior(context))));
+        }
+        self
+    }
+
+    /// Binds a source to `states`, sending states of this side's in `kind`. A source is created
+    /// with `make` when the conversation enters one of them from outside them, from the
+    /// conversation's context and the message that led there, and is dropped when the
+    /// conversation leaves them or ends.
+    pub fn source<F, S>(&mut self, kind: &str, states: &[usize], make: F) -> &mut Self
+    where
+        F: Fn(Arc<C>, Message) -> S + Send + Sync + 'static,
+        S: Source,
+    {
+        let me = self.side;
+        if let Some(machine) = self.contract.kind(kind) {
+            let not_mine = states.iter().copied().filter(|&state| {
+                machine
+                    .states()
+                    .get(state)
+                    .is_none_or(|s| s.sender() != Some(me))
+            });
+            let problems: Vec<Unbound> = not_mine
+                .map(|state| Unbound::NotMine {
+                    kind: kind.to_owned(),
+                    state,
+                })
+                .collect();
+            self.problems.extend(problems);
+        }
+        if let Some(bound) = self.kind(kind) {
+            bound.sources.push((
+                states.iter().copied().collect(),
+                Arc::new(move |context, message| Box::new(make(context, message))),
+            ));
+        }
+        self
+    }
+
+    /// Derives the context of a conversation of `kind` the peer opens, from its opening message.
+    /// Without one, such a conversation's context is `C`'s default.
+    pub fn context<F>(&mut self, kind: &str, derive: F) -> &mut Self
+    where
+        F: Fn(&Message) -> C + Send + Sync + 'static,
+    {
+        if let Some(bound) = self.kind(kind) {
+            bound.context = Some(Arc::new(derive));
+        }
+        self
+    }
+
+    /// What keeps the bindings from running: each binding the contract does not allow, and each
+    /// sending state of this side's without exactly one source. A conversation's initial state
+    /// needs none unless a transition returns to it, since opening supplies its first message.
+    fn problems(&self) -> Vec<Unbound> {
+        let mut problems = self.problems.clone();
+        for machine in self.contract.kinds() {
+            let kind = &self.kinds[machine.name()];
+            let returns_to_start = machine
+                .states()
+                .iter()
+                .any(|s| s.transitions().iter().any(|t| t.to == 0));
+            for (state, s) in machine.states().iter().enumerate() {
+                if s.sender() != Some(self.side) || (state == 0 && !returns_to_start) {
+                    continue;
+                }
+                let bound = kind
+                    .sources
+                    .iter()
+                    .filter(|(states, _)| states.contains(&state))
+                    .count();
+                let name = machine.name().to_owned();
+                match bound {
+                    0 => problems.push(Unbound::NoSource { kind: name, state }),
+                    1 => {}
+                    _ => problems.push(Unbound::TwoSources { kind: name, state }),
+                }
+            }
+        }
+        problems
+    }
+
+    /// Runs the bindings over `side`, a side the Portal adapter started with the same contract.
+    ///
+    /// # Errors
+    ///
+    /// Refuses, before anything runs, bindings that leave a sending state of this side's without
+    /// exactly one source, or that the contract does not allow, reporting each.
+    pub fn run<S: Session>(self, side: Contracted<S>) -> Result<Running<S, C>, Vec<Unbound>> {
+        let problems = self.problems();
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Running::start(side, self))
+    }
+}

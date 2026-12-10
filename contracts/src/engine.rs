@@ -812,6 +812,23 @@ impl Engine {
         Ok(())
     }
 
+    /// Abandons an open conversation this side cannot keep to: it ends as a violation this
+    /// side found, and its stream is reset, as for a message its state does not allow. An
+    /// application that may cancel the conversation cancels it instead, which tells the peer
+    /// why.
+    ///
+    /// # Errors
+    ///
+    /// Refuses when the session is over, or the conversation is unknown or has ended.
+    pub fn abandon(&mut self, id: ConversationId) -> Result<(), Refusal> {
+        if self.over {
+            return Err(Refusal::SessionOver);
+        }
+        self.live(id)?;
+        self.violate(id);
+        Ok(())
+    }
+
     /// Cancels an open conversation, and tells the peer why. A message of this side's whose
     /// frames have not all been written when it cancels is cut after its last part written,
     /// which the peer then discards; a message none of whose frames was written is not sent,

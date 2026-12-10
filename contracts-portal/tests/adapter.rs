@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Two sides of a contract, each run by the adapter over one session in memory.
 
-mod support;
-
 use std::time::Duration;
 
 use contracts::check::Session as Settings;
 use contracts::{ConversationId, Entry, Position, Who};
 use contracts_portal::Contracted;
-use support::{Memory, lose, pair};
+use contracts_portal::memory::{Memory, lose, pair};
 
 const CONTRACT: &str = "\
 kind run_command = desk:Run(argv 4096) running

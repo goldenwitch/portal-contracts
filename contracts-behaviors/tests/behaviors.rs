@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! The behavior proposal's demonstrations: two sides, each bound and run over one session in
+//! memory.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use contracts::check::Session as Settings;
+use contracts::check::notation::{self, Compiled};
+use contracts_behaviors::{Answer, Bindings, End, Failed, Message, Running, Source, Unbound, Who};
+use contracts_portal::Contracted;
+use contracts_portal::memory::{Memory, lose, pair};
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::timeout;
+
+/// A feed the asker starts with how many items it wants, which the feeder sends, paced.
+const FEED: &str = "\
+kind feed = asker:Start(count 1) items
+items = feeder:Item(x 4) items / feeder:Done
+limit feed 2
+pace feed feeder 2
+cancel feed asker 16
+";
+
+/// As `FEED`, where the feeder may cancel and the asker may not.
+const FEED_FEEDER_CANCELS: &str = "\
+kind feed = asker:Start(count 1) items
+items = feeder:Item(x 4) items / feeder:Done
+limit feed 2
+cancel feed feeder 16
+";
+
+fn compile(text: &str) -> Compiled {
+    notation::compile(text).expect("contract")
+}
+
+/// Starts the asker and the feeder over one session, each with its bindings.
+async fn run<A, F>(
+    text: &str,
+    bind_asker: impl FnOnce(&mut Bindings<A>, &Compiled),
+    bind_feeder: impl FnOnce(&mut Bindings<F>, &Compiled),
+) -> (Running<Memory, A>, Running<Memory, F>, Memory)
+where
+    A: Default + Send + Sync + 'static,
+    F: Default + Send + Sync + 'static,
+{
+    let compiled = compile(text);
+    let contract = compiled.contract().clone();
+    let (asker_side, feeder_side) = (
+        compiled.side("asker").expect("asker"),
+        compiled.side("feeder").expect("feeder"),
+    );
+    let mut asker = Bindings::new(&contract, asker_side);
+    bind_asker(&mut asker, &compiled);
+    let mut feeder = Bindings::new(&contract, feeder_side);
+    bind_feeder(&mut feeder, &compiled);
+    let (a, b) = pair();
+    let observer = a.handle();
+    let settings = Settings::default();
+    let a = Contracted::start(a, contract.clone(), asker_side, &settings)
+        .await
+        .expect("asker");
+    let b = Contracted::start(b, contract, feeder_side, &settings)
+        .await
+        .expect("feeder");
+    (
+        asker.run(a).expect("complete"),
+        feeder.run(b).expect("complete"),
+        observer,
+    )
+}
+
+/// Sends the items the conversation's start asked for, then `Done`, counting how often it is
+/// asked; a count of 0 is never answered.
+struct Feeder {
+    left: u8,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Source for Feeder {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.left == 0 {
+                return Ok(Message::new("Done", vec![]));
+            }
+            self.left -= 1;
+            Ok(Message::new("Item", vec![vec![self.left]]))
+        })
+    }
+}
+
+fn start(count: u8) -> Message {
+    Message::new("Start", vec![vec![count]])
+}
+
+/// Binds the feeder's source, counting the sources made and the times they are asked.
+fn feeds(
+    made: &Arc<AtomicUsize>,
+    asked: &Arc<AtomicUsize>,
+) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    let (made, asked) = (made.clone(), asked.clone());
+    move |bindings, compiled| {
+        let items = compiled.state("feed", "items").expect("items");
+        bindings.source("feed", &[items], move |_, start: Message| {
+            made.fetch_add(1, Ordering::SeqCst);
+            Feeder {
+                left: start.values[0][0],
+                asked: asked.clone(),
+            }
+        });
+    }
+}
+
+async fn within<T>(what: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(5), what)
+        .await
+        .expect("in time")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn behaviors_start_for_each_message_and_a_source_is_made_once_for_its_states() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (on_item, on_done) = (events.clone(), events.clone());
+            bindings
+                .on("feed", "Item", move |_, m| {
+                    let _ = on_item.send(format!("Item {}", m.values[0][0]));
+                    async {}
+                })
+                .on("feed", "Done", move |_, _| {
+                    let _ = on_done.send("Done".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(3), ()).expect("open");
+    let mut got = Vec::new();
+    while got.last().is_none_or(|last| last != "Done") {
+        got.push(within(seen.recv()).await.expect("an event"));
+    }
+    assert_eq!(got, ["Item 2", "Item 1", "Item 0", "Done"]);
+    assert_eq!(made.load(Ordering::SeqCst), 1, "one source for the loop");
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_behavior_that_does_not_return_or_fails_leaves_its_conversation_to_its_end() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            bindings
+                .on("feed", "Item", |_, m| async move {
+                    if m.values[0][0] == 1 {
+                        panic!("a behavior that fails");
+                    }
+                    std::future::pending::<()>().await;
+                })
+                .on_end("feed", move |_, end| {
+                    let _ = ends.send(end);
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(3), ()).expect("open");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Finished(Message::new("Done", vec![])))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_is_asked_as_credit_returns_when_the_peers_work_finishes() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let work = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let work = work.clone();
+            bindings.on_returning_credit("feed", "Item", move |_, _| {
+                let work = work.clone();
+                async move {
+                    work.acquire().await.expect("open").forget();
+                }
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(5), ()).expect("open");
+    // The window is two messages: the feeder is asked for two, and then waits.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    work.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        3,
+        "one more, for the work done"
+    );
+    work.add_permits(10);
+    within(async {
+        while asked.load(Ordering::SeqCst) < 6 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bindings_missing_a_source_are_refused_naming_the_state() {
+    let compiled = compile(FEED);
+    let items = compiled.state("feed", "items").expect("items");
+    let feeder = Bindings::<()>::new(
+        compiled.contract(),
+        compiled.side("feeder").expect("feeder"),
+    );
+    let (_, b) = pair();
+    let side = Contracted::start(
+        b,
+        compiled.contract().clone(),
+        compiled.side("feeder").expect("feeder"),
+        &Settings::default(),
+    )
+    .await
+    .expect("feeder");
+    assert_eq!(
+        feeder.run(side).err(),
+        Some(vec![Unbound::NoSource {
+            kind: "feed".into(),
+            state: items
+        }])
+    );
+
+    let mut asker =
+        Bindings::<()>::new(compiled.contract(), compiled.side("asker").expect("asker"));
+    asker.on("feed", "Start", |_, _| async {});
+    let (a, _) = pair();
+    let side = Contracted::start(
+        a,
+        compiled.contract().clone(),
+        compiled.side("asker").expect("asker"),
+        &Settings::default(),
+    )
+    .await
+    .expect("asker");
+    assert_eq!(
+        asker.run(side).err(),
+        Some(vec![Unbound::NotThePeers {
+            kind: "feed".into(),
+            label: "Start".into()
+        },])
+    );
+}
+
+/// A source that fails at once.
+struct Failing;
+
+impl Source for Failing {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async {
+            Err(Failed {
+                reason: b"disk gone".to_vec(),
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_fails_ends_its_conversation_as_a_cancellation_or_a_violation() {
+    for (text, expected) in [
+        (
+            FEED_FEEDER_CANCELS,
+            End::Cancelled {
+                by: Who::Peer,
+                reason: b"disk gone".to_vec(),
+            },
+        ),
+        (
+            FEED,
+            End::Violation {
+                found_by: Who::Peer,
+            },
+        ),
+    ] {
+        let (ends, mut ended) = mpsc::unbounded_channel();
+        let (asker, _feeder, _) = run(
+            text,
+            |bindings: &mut Bindings<()>, _| {
+                bindings.on_end("feed", move |_, end| {
+                    let _ = ends.send(end);
+                    async {}
+                });
+            },
+            |bindings: &mut Bindings<()>, compiled| {
+                let items = compiled.state("feed", "items").expect("items");
+                bindings.source("feed", &[items], |_, _| Failing);
+            },
+        )
+        .await;
+        asker.open("feed", start(1), ()).expect("open");
+        assert_eq!(within(ended.recv()).await, Some(expected));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_does_not_answer_holds_back_its_own_conversation_only() {
+    struct Silent;
+    impl Source for Silent {
+        fn next(&mut self, _state: usize) -> Answer<'_> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<u8>, _| {
+            bindings.on_end("feed", move |which, end| {
+                let _ = ends.send((*which, end));
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            let asked = asked.clone();
+            bindings.source(
+                "feed",
+                &[items],
+                move |_, start: Message| -> Box<dyn Source> {
+                    match start.values[0][0] {
+                        0 => Box::new(Silent),
+                        left => Box::new(Feeder {
+                            left,
+                            asked: asked.clone(),
+                        }),
+                    }
+                },
+            );
+        },
+    )
+    .await;
+    asker
+        .open("feed", start(0), 0)
+        .expect("open the silent one");
+    asker.open("feed", start(2), 1).expect("open the other");
+    let (which, end) = within(ended.recv()).await.expect("an end");
+    assert_eq!(which, 1);
+    assert!(matches!(end, End::Finished(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ends_and_settling_start_what_is_bound_to_them() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, observer) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let ends = events.clone();
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(format!("asker {end:?}"));
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            feeds(&made, &asked)(bindings, compiled);
+            let settled = events.clone();
+            bindings.on_settled("feed", move |_| {
+                let _ = settled.send("feeder settled".to_owned());
+                async {}
+            });
+        },
+    )
+    .await;
+    // Finished, then settled once the asker has taken the end.
+    asker.open("feed", start(1), ()).expect("open");
+    assert!(
+        within(seen.recv())
+            .await
+            .expect("an end")
+            .starts_with("asker Finished")
+    );
+    assert_eq!(within(seen.recv()).await.as_deref(), Some("feeder settled"));
+
+    // Cancelled by the asker: its stream ends without a reset, so it settles too.
+    let id = asker.open("feed", start(100), ()).expect("open");
+    asker.cancel(id, b"enough".to_vec()).expect("cancel");
+    let mut got = vec![
+        within(seen.recv()).await.expect("an event"),
+        within(seen.recv()).await.expect("an event"),
+    ];
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "asker Cancelled { by: Me, reason: [101, 110, 111, 117, 103, 104] }",
+            "feeder settled"
+        ]
+    );
+
+    // Lost: it ends as lost, and does not settle.
+    asker.open("feed", start(100), ()).expect("open");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lose(&observer);
+    assert_eq!(within(seen.recv()).await.as_deref(), Some("asker Lost"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.try_recv().is_err(), "nothing settles");
+}
+
+/// What the asker keeps for a conversation: where its items go.
+#[derive(Default)]
+struct Destination(Option<mpsc::UnboundedSender<u8>>);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_binding_of_a_conversation_reads_its_context() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<Destination>, _| {
+            bindings.on("feed", "Item", |to: Arc<Destination>, m| {
+                if let Some(to) = &to.0 {
+                    let _ = to.send(m.values[0][0]);
+                }
+                async {}
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    let (first, mut first_items) = mpsc::unbounded_channel();
+    let (second, mut second_items) = mpsc::unbounded_channel();
+    asker
+        .open("feed", start(2), Destination(Some(first)))
+        .expect("open");
+    asker
+        .open("feed", start(1), Destination(Some(second)))
+        .expect("open");
+    assert_eq!(within(first_items.recv()).await, Some(1));
+    assert_eq!(within(first_items.recv()).await, Some(0));
+    assert_eq!(within(second_items.recv()).await, Some(0));
+}

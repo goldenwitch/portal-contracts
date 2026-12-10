@@ -255,6 +255,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "contracts-behaviors"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "contracts-portal",
+ "tokio",
+]
+
+[[package]]
 name = "contracts-check"
 version = "0.1.0"
 

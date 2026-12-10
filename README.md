@@ -41,7 +41,12 @@ built against them. Start with
 - [`contracts-portal`](contracts-portal/src/lib.rs): the Portal adapter, the
   one crate that knows Portal: it runs the side the application chooses of
   its group's contract over a portal's session, a stream for each
-  conversation.
+  conversation. Its `memory` module is a session in memory, for tests.
+- [`contracts-behaviors`](contracts-behaviors/src/lib.rs): the behavior
+  layer, untyped so far: behaviors bound to messages, ends, and settling,
+  sources bound to sending states, and a context for each conversation, run
+  over a side the adapter started
+  ([proposal](proposals/behaviors.md)).
 
 ## Development
 

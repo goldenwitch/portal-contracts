@@ -108,7 +108,8 @@ credit does not allow ([*Credit*](#credit)); whether to keep such a message
 and try again is the application's. A runtime MUST end the conversation as a
 violation this side found when its application asks for a message in a state
 that is not a sending state of this side, or with a label the state does not
-allow ([*Violations*](#violations)).
+allow, or abandons the conversation as one it cannot keep to
+([*Violations*](#violations)).
 
 ### Checking values
 

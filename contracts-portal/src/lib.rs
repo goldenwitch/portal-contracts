@@ -11,6 +11,7 @@
 //! test can provide in memory.
 #![forbid(unsafe_code)]
 
+pub mod memory;
 mod portal_session;
 
 use std::collections::HashMap;
@@ -387,6 +388,27 @@ impl<S: Session> Contracted<S> {
     /// does.
     pub fn set_check(&self, check: Check) {
         self.with(|engine| engine.set_check(check));
+    }
+
+    /// Abandons a conversation this side cannot keep to, as [`Engine::abandon`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::abandon`].
+    pub fn abandon(&self, id: ConversationId) -> Result<(), Refusal> {
+        self.with(|engine| engine.abandon(id))
+    }
+
+    /// The kind of a conversation the engine holds.
+    #[must_use]
+    pub fn kind_of(&self, id: ConversationId) -> Option<String> {
+        self.shared.lock().engine.kind_of(id).map(str::to_owned)
+    }
+
+    /// The contract this side runs.
+    #[must_use]
+    pub fn contract(&self) -> Contract {
+        self.shared.lock().engine.contract().clone()
     }
 
     /// Closes this side: it opens no more conversations, and lets those open end. The session

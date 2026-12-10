@@ -3,8 +3,7 @@
 //! streams are numbered from 1 in the order it opens them; a stream is done once each side has
 //! let its half go, or once it is reset, which the peer answers at once; closing the session
 //! lets the peer take no more streams once those it opened are taken; and losing it makes
-//! reads and writes fail.
-#![allow(dead_code)]
+//! reads and writes fail. For tests of the adapter, and of what is built on it.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -13,7 +12,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
-use contracts_portal::{Ended, Session, Stream};
+use crate::{Ended, Session, Stream};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 
