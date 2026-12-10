@@ -255,6 +255,8 @@ pub enum SessionViolation {
     SecondClose,
     /// The peer's control stream carried bytes that do not read as frames.
     UnreadableControl,
+    /// The peer ended its control stream before sending its close.
+    ControlEndedBeforeClose,
 }
 
 impl fmt::Display for SessionViolation {
@@ -283,6 +285,9 @@ impl fmt::Display for SessionViolation {
                 f.write_str("the peer's control stream carried a conversation's frame")
             }
             Self::UnreadableControl => f.write_str("the peer's control stream was unreadable"),
+            Self::ControlEndedBeforeClose => {
+                f.write_str("the peer's control stream ended before its close")
+            }
         }
     }
 }
@@ -899,6 +904,22 @@ impl Engine {
         Err(problem)
     }
 
+    /// The peer ended its half of its control stream. A peer that has closed has nothing more to
+    /// say on it.
+    ///
+    /// # Errors
+    ///
+    /// Ending it before the peer's close leaves this side unable to learn how many conversations
+    /// the peer opened, so it is a violation of the session, which ends as [`Engine::receive`]
+    /// says.
+    pub fn control_ended(&mut self) -> Result<(), SessionViolation> {
+        if self.over || self.peer_closed.is_some() {
+            return Ok(());
+        }
+        self.fatal(Who::Me);
+        Err(SessionViolation::ControlEndedBeforeClose)
+    }
+
     /// The peer ended its half of a conversation's stream. A conversation that is open here
     /// then cannot go on, so it ends as a violation this side found. A stream of the peer's
     /// ended before its first frame has arrived, and holds no conversation.
@@ -1091,7 +1112,10 @@ impl Engine {
             Frame::Cancel { reason } => {
                 let most = self.machine(conversation).cancel(self.peer_side());
                 if most.is_some_and(|most| reason.len() <= most as usize) {
-                    self.conversations.get_mut(&id).expect("open").partial = None;
+                    // The peer will read nothing more of the conversation's.
+                    let conversation = self.conversations.get_mut(&id).expect("open");
+                    conversation.partial = None;
+                    conversation.outgoing.clear();
                     self.end(
                         id,
                         Position::Cancelled {

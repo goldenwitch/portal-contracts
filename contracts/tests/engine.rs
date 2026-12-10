@@ -881,3 +881,51 @@ fn losing_the_session_lets_go_of_a_message_still_arriving() {
     desk.lose();
     assert_eq!(desk.held(), 0);
 }
+
+#[test]
+fn a_cancellation_from_the_peer_drops_what_was_not_yet_written() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"yes".to_vec()])
+        .expect("open");
+    link.flow(Side::A);
+    journal(&mut link.a, id);
+    journal(&mut link.b, peer(id));
+
+    link.b
+        .send(peer(id), "Stdout", vec![b"y\n".to_vec()])
+        .expect("Stdout");
+    link.b
+        .receive(
+            Stream::Conversation(peer(id)),
+            Frame::Cancel {
+                reason: b"enough".to_vec(),
+            },
+        )
+        .expect("a cancel");
+    journal(&mut link.b, peer(id));
+    let written = outs(&mut link.b);
+    assert!(
+        !written
+            .iter()
+            .any(|out| matches!(out, Out::Frame(_, Frame::Message { .. } | Frame::Part(_)))),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn a_control_stream_that_ends_before_its_close_is_a_violation_of_the_session() {
+    let mut rescue = engine("rescue");
+    assert_eq!(
+        rescue.control_ended(),
+        Err(SessionViolation::ControlEndedBeforeClose)
+    );
+    assert!(rescue.is_finished());
+
+    let mut rescue = engine("rescue");
+    rescue
+        .receive(Stream::Control, Frame::Close { opened: 0 })
+        .expect("a close");
+    assert_eq!(rescue.control_ended(), Ok(()));
+}

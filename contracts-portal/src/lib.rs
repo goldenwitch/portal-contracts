@@ -741,9 +741,11 @@ async fn read<T: Stream>(
             read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
-                    if let Named::Conversation(id) = named
-                        && let Err(problem) = state.engine.peer_ended(id)
-                    {
+                    let ended = match named {
+                        Named::Conversation(id) => state.engine.peer_ended(id),
+                        Named::Control => state.engine.control_ended(),
+                    };
+                    if let Err(problem) = ended {
                         state.violations.push(problem);
                     }
                     state.decoders.remove(&named);

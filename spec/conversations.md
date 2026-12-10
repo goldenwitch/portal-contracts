@@ -172,8 +172,8 @@ has decided to grant. Both start at `w`.
   entry is taken ([*Journals*](#journals)). The peer MAY raise its granted
   total at any time, and MUST NOT raise it past the messages it has consumed
   plus `w`. After raising it, the peer MUST send `Credit(total)` with its
-  granted total on the conversation's stream; one `Credit` MAY announce
-  several raises.
+  granted total on the conversation's stream, ahead of the conversation's
+  frames not yet written; one `Credit` MAY announce several raises.
 - Unless its application grants credit for the kind, a side MUST raise its
   granted total to the messages it has consumed plus `w` each time it
   consumes one.
@@ -205,7 +205,8 @@ of at most `r` bytes
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
   reason within its size, ends the conversation as cancelled by the peer,
-  with its reason, and the part of a message in progress is discarded. A
+  with its reason, and the part of a message in progress is discarded. The
+  side MUST drop what it has not yet written of the conversation's frames. A
   `Cancel` that does not meet these conditions is a violation.
 
 A cancellation can cross messages in flight, and the two sides can then
@@ -267,9 +268,10 @@ the entries in order.
 
 ## Ending a stream
 
-Once a conversation has ended on this side, its journal has been taken, and
-its frames have all been written, the side MUST end its half of the
-conversation's stream and discard what of the peer's half still arrives. A
+A side MUST NOT end its half of a conversation's stream until the
+conversation has ended on this side, its journal has been taken, and its
+frames have all been written, and MUST end it then. It then discards what of
+the peer's half still arrives. A
 stream that either side has reset has ended both ways
 ([*Violations*](#violations)), and the side ends nothing more on it.
 
@@ -358,7 +360,7 @@ take each of these as a violation of the session:
 - a stream of the peer's is numbered past what its `Close` allows, or the
   peer sends a second `Close`;
 - the peer's control stream carries a frame other than `Close` or `Fatal`,
-  or is unreadable.
+  is unreadable, or ends before its `Close`.
 
 A side that finds a violation of the session MUST end each open conversation
 as a violation this side found, send `Fatal` on its control stream, reset
