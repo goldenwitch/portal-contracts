@@ -294,14 +294,14 @@ against a peer written to break the contract.
 
 ### Foundation: locally bounded to an agreed-upon state machine
 
-Each conversation follows a state machine its protocol defines, fixed when
-the community and group were minted, so both members hold the same one. A
-contract has one canonical form, and two contracts with different canonical
-forms have different effects: one lets a side send, or requires it to accept,
-what the other does not. So a contract holds only what has an effect. Its
-kinds of conversation and its messages are named, since their names cross the
-wire and behaviors bind to them; its states are numbered by their place in
-its machines, and its fields and sides carry no names
+Each conversation follows a state machine its protocol defines, fixed when the
+community and group were minted, so both members hold the same one. A contract
+has one canonical form, and two contracts with different canonical forms have
+different effects: they differ in what a side may send, what it must accept,
+or when it may write. So a contract holds only what has an effect. Its kinds
+of conversation and its messages are named, since their names cross the wire
+and behaviors bind to them; its states are numbered by their place in its
+machines, and its fields and sides carry no names
 ([*Decisions*](#contracts-are-their-machines-in-one-encoding)).
 
 Each machine has a finite set of states, numbered in the contract, and a
@@ -483,8 +483,8 @@ serves.
 
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding, and it holds nothing that has no effect:
-two contracts with different encodings differ in what a side may send or must
-accept. How a contract is produced, such as from a grammar or from code, is a
+two contracts with different encodings differ in what a side may send, what it
+must accept, or when it may write. How a contract is produced, such as from a grammar or from code, is a
 tool's, outside the contract.
 
 - **Machines.** Each kind is a deterministic finite machine: its states, and
@@ -539,65 +539,30 @@ the behavior layer's windows.
 ### Each conversation is a Portal stream
 
 A conversation travels on a stream of Portal's session, opened by the side
-that opens the conversation, and its id is the stream's: who opened it, and
-its number. Portal carries each stream in order and resumes it after a
-rejoin, so contracts frame one conversation's messages on each stream.
+that opens the conversation, and its id is the stream's. Portal carries each
+stream in order and resumes it after a rejoin, so contracts need only frame
+one conversation's messages on each stream. The rules are the specification's
+([conversations](../spec/conversations.md)); these are the decisions they rest
+on:
 
-- **Opening.** A conversation's stream starts with a frame that names its kind
-  and carries its first message.
-- **Fragments.** A message travels as fragments, each carrying at most 16384
-  bytes of its values, so that a frame other than the message's fragments can
-  follow the last whole fragment.
-- **Cancellation.** A cancellation is a frame on the conversation's stream,
-  with its reason. A side that cancels while part-way through a message sends
-  it after the last whole fragment, and the other side discards the part it
-  holds. After a cancellation, each side discards what still arrives on the
-  stream and ends its half.
-- **Credit.** Credit is a frame the receiver sends on the conversation's
-  stream. Portal's own per-stream window counts bytes the receiver has not
-  read; credit counts messages, as *Pacing* says.
-- **Violations.** A side that finds a violation in a conversation resets its
-  stream with the code the specification gives violations, and a reset with
-  that code ends the conversation on the other side as a violation the peer
-  found. A side that finds one in a conversation it opened, before the
-  conversation's opening is written, first writes the opening without its
-  values, as for a cancellation, so that the conversation has its stream and
-  the peer learns of its end. A frame a conversation's stream cannot read is a
-  violation of that conversation.
-- **Limits.** A conversation counts against its kind's limit on each side
-  until it has ended there and its journal has been taken, and on its opener's
-  side also until Portal reports its stream done. A side reads a
-  conversation's stream only as its journal is taken, holds no more of the
-  stream's bytes ahead of its journal than its longest frame, and ends or
-  resets its half only once the conversation has ended there and its journal
-  has been taken. An opening that arrives while the receiving side counts its
-  kind at the limit waits, read no further than its first frame, until that
-  count falls. An opening that ends while it waits, by a reset or by the
-  session ending, was never taken, and leaves nothing on that side, which
-  never acted on it. Portal answers a reset on its own, so a reset can make a
-  stream done for the opener while the other side still counts it; the wait
-  keeps the other side within the limit then too.
-- **Precedence.** A side writes a fragment of a kind below others only while
-  the bytes it holds unacknowledged across the session, with the fragment,
-  leave room for each conversation of the kinds above to hold
-  `stream_window_bytes`, as their limits allow.
-- **The control stream.** Each side opens a control stream before any
-  conversation, so it is that side's stream 1. It carries the session's own
-  frames: the side's close, and a violation of the session.
-- **Closing.** A side that closes sends its close on its control stream,
-  once, saying how many conversations it opened, and opens no more; a second
-  close is a violation of the session. Streams are not
-  ordered with one another, so an opening can arrive after the close that
-  counts it, and one past that count is a violation of the session. A side
-  closes Portal's session once it has sent its close, holds the peer's, every
-  conversation the peer's close counts has arrived, and it holds no
-  conversation, so a conversation the peer opened before it learned of the
-  close still runs to its end.
-- **A violation of the session.** A side that finds one says so on its control
-  stream, resets every conversation's stream with the violation code, and
-  closes the session.
-- **Lost.** When Portal's session ends, each conversation still open takes the
-  whole messages it already holds, then ends as lost.
+- **A stream for each conversation,** so that no conversation's messages wait
+  behind another's bytes on the way.
+- **The first frame names the kind** and carries the first message, so that
+  opening a conversation takes nothing more.
+- **Messages travel in parts,** so that a cancellation can follow part of a
+  message.
+- **Cancellation and credit are frames on the conversation's stream,** beside
+  its messages and outside its machine (*Signals the other side may send from
+  any state stay outside the conversation machine*).
+- **A violation resets the conversation's stream,** which Portal carries to
+  the peer without the conversation's help.
+- **A side reads a stream only as its journal is taken,** so that the peer's
+  bytes wait in Portal's window, not in the library (*Foundation*).
+- **Each side has a control stream,** its stream 1, for what belongs to the
+  session: its close, and a violation of the session.
+- **A close counts the conversations its side opened,** since streams are not
+  ordered with one another.
+- **Lost is Portal's session ending,** as Portal declares it.
 
 *Serves:* the foundation, *Cancellation*, *Pacing*, *Precedence*, and *Sizes
 and limits*.

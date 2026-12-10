@@ -82,7 +82,7 @@ pub enum Frame {
     /// receiver may send messages up to this total, counted from the conversation's first.
     Credit {
         /// The total number of messages the receiver may send in it.
-        limit: u64,
+        total: u64,
     },
     /// On a control stream: the sender has closed. It opens no more conversations, and lets
     /// those open end. Streams are not ordered with one another, so it says how many
@@ -327,7 +327,8 @@ struct Conversation {
 struct Paced {
     window: u64,
     sent: u64,
-    limit: u64,
+    /// The credit total: how many messages this side may send in all.
+    total: u64,
 }
 
 /// The peer's messages, paced by this side.
@@ -484,7 +485,7 @@ impl Engine {
         let paced = machine.pace(self.me).map(|window| Paced {
             window: window.into(),
             sent: 0,
-            limit: window.into(),
+            total: window.into(),
         });
         let pacing = machine.pace(self.peer_side()).map(|window| Pacing {
             window: window.into(),
@@ -688,7 +689,7 @@ impl Engine {
         };
         let conversation = self.conversations.get_mut(&id).expect("live");
         if let Some(paced) = &mut conversation.paced {
-            if paced.sent == paced.limit {
+            if paced.sent == paced.total {
                 return Err(Refusal::NoCredit(id));
             }
             paced.sent += 1;
@@ -1038,7 +1039,7 @@ impl Engine {
                     self.violate(id);
                 }
             }
-            Frame::Credit { limit } => self.take_credit(id, limit),
+            Frame::Credit { total } => self.take_credit(id, total),
             Frame::Message { .. } | Frame::Close { .. } | Frame::Fatal => self.violate(id),
         }
         Ok(())
@@ -1180,11 +1181,11 @@ impl Engine {
 
     /// Credit the peer grants must grow, and stay within what it could have granted: its window
     /// beyond each message this side has sent.
-    fn take_credit(&mut self, id: ConversationId, limit: u64) {
+    fn take_credit(&mut self, id: ConversationId, total: u64) {
         let conversation = self.conversations.get_mut(&id).expect("open");
         match &mut conversation.paced {
-            Some(paced) if limit > paced.limit && limit <= paced.sent + paced.window => {
-                paced.limit = limit;
+            Some(paced) if total > paced.total && total <= paced.sent + paced.window => {
+                paced.total = total;
             }
             _ => self.violate(id),
         }
@@ -1257,7 +1258,7 @@ impl Engine {
                 return Some(Out::Frame(
                     Stream::Conversation(id),
                     Frame::Credit {
-                        limit: pacing.granted,
+                        total: pacing.granted,
                     },
                 ));
             }
@@ -1389,7 +1390,7 @@ impl Engine {
         self.conversations
             .iter()
             .filter(|(_, c)| !c.ended)
-            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.limit))
+            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.total))
             .filter_map(|(id, c)| {
                 let state = &self.machine(c).states()[c.state];
                 (state.sender().map(|side| self.who(side)) == Some(Who::Me))

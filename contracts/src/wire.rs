@@ -9,7 +9,7 @@
 //! | 1   | opening message | kind, label, lengths                    |
 //! | 2   | part            | the rest of the body: 1 to 16384 bytes  |
 //! | 3   | cancel          | reason                                  |
-//! | 4   | credit          | limit                                   |
+//! | 4   | credit          | total                                   |
 //! | 5   | close           | opened                                  |
 //! | 6   | fatal           |                                         |
 //!
@@ -78,9 +78,9 @@ pub fn encode(frame: &Frame, out: &mut Vec<u8>) {
             body.push(CANCEL);
             bytes(&mut body, reason);
         }
-        Frame::Credit { limit } => {
+        Frame::Credit { total } => {
             body.push(CREDIT);
-            number(&mut body, *limit);
+            number(&mut body, *total);
         }
         Frame::Close { opened } => {
             body.push(CLOSE);
@@ -263,7 +263,7 @@ fn body(bytes: &[u8]) -> Result<Frame, WireError> {
             reason: reader.bytes()?,
         },
         CREDIT => Frame::Credit {
-            limit: reader.number()?,
+            total: reader.number()?,
         },
         _ => return Err(WireError::Malformed("an unknown tag")),
     };

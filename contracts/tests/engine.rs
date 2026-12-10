@@ -513,7 +513,7 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
 
     // The rescue's control stream carries a conversation's frame.
     assert_eq!(
-        link.a.receive(Stream::Control, Frame::Credit { limit: 1 }),
+        link.a.receive(Stream::Control, Frame::Credit { total: 1 }),
         Err(SessionViolation::ConversationFrameOnControl)
     );
     assert_eq!(
@@ -525,7 +525,7 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
         Err(Refusal::SessionOver)
     );
     assert_eq!(
-        link.a.receive(Stream::Control, Frame::Credit { limit: 1 }),
+        link.a.receive(Stream::Control, Frame::Credit { total: 1 }),
         Ok(())
     );
     assert!(link.a.is_finished());

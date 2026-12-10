@@ -8,7 +8,8 @@ check it makes. Each rule has one of two reasons, given with it: it keeps the
 machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with
-different encodings have different effects.
+different encodings have different effects: they differ in what a side may
+send, what it must accept, or when it may write.
 
 ## Encoding
 

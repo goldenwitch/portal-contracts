@@ -5,8 +5,10 @@ rules it is checked against, how conversations run on Portal streams, and the
 bound on what the library holds. They follow from the proposals, for
 [the protocol layer](../proposals/contracts.md) and
 [the behavior layer](../proposals/behaviors.md), and make their outcomes
-normative. Where a document and a proposal differ, the proposal says what is
-intended, and the document is corrected.
+normative. The proposals hold the intentions, the outcomes, and the decisions
+behind the mechanism; these documents hold its rules, and a proposal points
+here rather than restating them. Where a rule here fails an outcome there, the
+rule is corrected.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
 "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in these

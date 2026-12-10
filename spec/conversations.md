@@ -58,7 +58,7 @@ shortest form. `U8` is as in Portal's
 | 1 | `Opening` | conversation | `Str(kind) ‖ Str(label) ‖ Lengths(lengths)` |
 | 2 | `Part` | conversation | 1 to 16384 bytes, to the end of the body |
 | 3 | `Cancel` | conversation | `Str(reason)` |
-| 4 | `Credit` | conversation | `Num(limit)` |
+| 4 | `Credit` | conversation | `Num(total)` |
 | 5 | `Close` | control | `Num(opened)` |
 | 6 | `Fatal` | control | none |
 
@@ -147,20 +147,25 @@ Where a contract paces side `s` in conversations of kind `k`, with window
 ([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
 
 - `s`'s messages are numbered from 1 in the order it sends them, the
-  conversation's first message included. `s` holds a *limit*, which starts at
-  `w`, and MUST NOT send a message numbered past it. Since `w` is at least 1,
-  a first message never waits for credit.
+  conversation's first message included. Credit is a *total*: the number of
+  messages `s` may send in the conversation in all. `s` holds the total it
+  has been granted, which starts at `w`, and MUST NOT send a message numbered
+  past it. Since `w` is at least 1, a first message never waits for credit.
 - The peer of `s` *consumes* a message of `s` when the message's journal
-  entry is taken ([*Journals*](#journals)). It grants credit as a total, which
-  starts at `w`, and MAY raise it at any time up to the messages it has
-  consumed plus `w`, and no higher. When it raises the total it sends
-  `Credit(limit)` with the new total on the conversation's stream.
-- Unless its application grants credit for the kind, a side raises the total
-  to the messages it has consumed plus `w` each time it consumes one.
-- `s` takes a `Credit` as its new limit. A `Credit` that does not raise the
-  limit, that raises it past the messages `s` has sent plus `w`, or that
+  entry is taken ([*Journals*](#journals)). Its granted total starts at `w`,
+  and it MAY raise it at any time up to the messages it has consumed plus
+  `w`, and no higher. When it raises it, it sends `Credit(total)` with the new
+  total on the conversation's stream.
+- Unless its application grants credit for the kind, a side raises its
+  granted total to the messages it has consumed plus `w` each time it
+  consumes one.
+- `s` takes a `Credit` as its new total. A `Credit` that does not raise the
+  total, that raises it past the messages `s` has sent plus `w`, or that
   arrives in a conversation where `s` is not paced, is a violation.
-- A message of `s` numbered past the total granted is a violation.
+- A message of `s` numbered past the total its peer has granted is a
+  violation. A peer may raise its total before the `Credit` that says so has
+  been sent, so `s` keeps to the total it has received, and the peer checks
+  against the total it has granted, which is never smaller.
 - Credit is settled when the conversation ends on a side: that side grants
   no more, and sends no `Credit`.
 
