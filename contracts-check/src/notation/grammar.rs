@@ -499,7 +499,8 @@ impl<'g> Rules<'g> {
             return Err(errors);
         }
 
-        // An end must be reachable from each state.
+        // A state from which no end can be reached describes a conversation that cannot finish,
+        // which the encoding refuses; finding it here names the state in the writing.
         let mut back: Vec<Vec<usize>> = alloc::vec![Vec::new(); states.len()];
         for (from, state) in states.iter().enumerate() {
             for (_, to) in &state.moves {

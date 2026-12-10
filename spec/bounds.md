@@ -1,7 +1,7 @@
 # Bounds
 
 What the library holds for a member is bounded by what its contract
-declares. The bound does not depend on what the peer sends or on how slowly
+declares. The bound does not depend on what the peer sends or on how fast
 the member's application takes what it is given, and it is known before the
 session starts
 ([*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine)).
@@ -62,5 +62,5 @@ with its community's `stream_limit`:
 
 `most_held` is the most bytes of `p`'s the library holds for `x` at once. An
 implementation adds to it a fixed cost for each of `slots`, and SHOULD state
-that cost. The numbers are finite, since a field has a size and a kind has a
-limit ([encoding](encoding.md#declarations)).
+that cost. The numbers are finite for every contract, since every field has a
+size and every kind a limit ([encoding](encoding.md#declarations)).

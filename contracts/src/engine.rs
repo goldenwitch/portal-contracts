@@ -78,10 +78,10 @@ pub enum Frame {
         /// Why.
         reason: Vec<u8>,
     },
-    /// The sender grants credit for the receiver's messages in a conversation it paces: the
-    /// receiver may send messages up to this total, counted from the conversation's first.
+    /// The pacing side grants the paced side credit: the paced side may send messages up to
+    /// this total, counted from the conversation's first.
     Credit {
-        /// The total number of messages the receiver may send in it.
+        /// The total number of messages the paced side may send in the conversation.
         total: u64,
     },
     /// On a control stream: the sender has closed. It opens no more conversations, and lets

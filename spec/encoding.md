@@ -8,8 +8,8 @@ is a check it makes. Each rule has one of two reasons, given with it: it keeps
 the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
-encodings have different effects: they differ in what a side may send, what it
-must accept, or when it may write.
+encodings have different effects: they differ in what a side is allowed to
+send, what it is required to accept, or when it is allowed to write.
 
 ## Encoding
 
@@ -49,8 +49,8 @@ states, and `below` is an index into the contract's kinds, each counted from
 
 A label and a kind's name are one or more bytes, each an ASCII letter, digit,
 or `_`. Names travel on a conversation's stream
-([conversations](conversations.md#frames)), so they are part of the contract,
-and a contract has no other names. Kinds and messages are named separately: a
+([conversations](conversations.md#frames)), which is why a contract keeps
+them; it has no other names. Kinds and messages are named separately: a
 kind and a message may share a name.
 
 ## Messages and sides
@@ -65,8 +65,8 @@ kind and a message may share a name.
   even where side 1 sends no message. Without this rule, exchanging the two
   sides would give a second encoding of one contract.
 - A field is its size: the most bytes its value may take. Values travel by
-  position, so fields have no names. Since a field has a size, a message has
-  a largest size ([bounds](bounds.md)).
+  position, so fields have no names. Every field has a size, so that every
+  message has a largest size ([bounds](bounds.md)).
 - Each message is the message of at least one move. A message no move uses
   would have no effect.
 
@@ -111,7 +111,8 @@ machine, and that machine one numbering
 ### Declarations
 
 - `reason`: the side may cancel conversations of the kind, with a reason of at
-  most `reason` bytes. A side without one MUST NOT cancel them.
+  most `reason` bytes. A side without one may not cancel them
+  ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
   this window ([conversations](conversations.md#credit)). A window is at least
   1, and a side that is paced has a move of its own that leads to a state
@@ -120,8 +121,8 @@ machine, and that machine one numbering
   messages, so pacing a side each of whose messages ends the conversation
   would have no effect.
 - `most`: at most this many conversations of the kind are open at once
-  ([conversations](conversations.md#limits)). It is at least 1. Since a kind
-  has a limit, the conversations the library holds are bounded
+  ([conversations](conversations.md#limits)). It is at least 1. Every kind
+  has a limit, so that the conversations the library holds are bounded
   ([bounds](bounds.md)).
 - `below`: the kinds this kind takes precedence over directly
   ([conversations](conversations.md#precedence)). A kind takes precedence over

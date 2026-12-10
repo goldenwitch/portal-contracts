@@ -7,10 +7,11 @@ outcomes, and is judged by them.
 ## Purpose
 
 The behavior layer is where developers connect their application to the
-conversations a protocol defines. It sits on the protocol layer, which
-[its own proposal](contracts.md) describes: the protocol layer tracks each
-conversation's position and holds both sides to the protocol, and the
-behavior layer connects what the protocol does to what the application does.
+conversations a protocol defines. It sits on the protocol layer, which [its
+own proposal](contracts.md) describes: the protocol layer carries each
+conversation, its framing, pacing, cancellation, and precedence, and holds
+both sides to the protocol, and the behavior layer connects what the protocol
+does to what the application does.
 
 It does so through two bindings, one for each direction:
 
@@ -53,31 +54,31 @@ Because each state has one side that may send, each state is one of two kinds
 for a side: this side's move, or the peer's. The bindings follow that split.
 
 - **A behavior** is bound to a message a kind of conversation receives, or to
-  one of its ends, and is started when the conversation receives that message or
-  ends that way, with the message. It binds to the message rather than to the
-  state the message leads to, because a state a loop returns to is entered again
-  for each message on the loop, whichever message it was. The library gives
-  behaviors no state to share: what a behavior needs comes in its message, or is
-  in the world.
+  one of its ends, and is started when the conversation receives that message
+  or ends that way, with the message. It binds to the message rather than to
+  the state the message leads to, because a state a loop returns to is entered
+  again for each message on the loop, whichever message it was. The library
+  gives behaviors no state to share: what a behavior needs comes in its
+  message, or is in the world.
 - **A source** is bound to states of a kind of conversation where this side
-  moves. It is created when the conversation enters the first of them, from the
-  message that led there, or, where that is the conversation's initial state,
-  from what the application gave when it opened the conversation, such as the
-  command a user typed. It is asked for the next message while the conversation
-  is in them and its pacing allows one; it answers with a message the state
-  allows. It is dropped when the conversation leaves those states or ends. A
-  source is where state that lasts across messages lives, such as the program
-  whose output it reads.
-- **A window** is a behavior bound to a selection over a conversation's journal,
-  such as the newest entry for a message, rather than to each message, together
-  with a trigger that says when the selection fires next: when its previous run
-  finishes, on a timer, or after a number of entries. Entries the window passes
-  over are consumed, and their credit returns, without starting anything. A
-  window is local to this side: it changes which entries start behaviors, not
-  what the protocol does, so it is written in the application and not in the
-  contract. A window whose trigger is its previous run finishing is the one
-  binding whose behavior the behavior layer watches finish; the protocol layer
-  does not wait for it.
+  moves. It is created when the conversation enters the first of them, from
+  the message that led there, or, where that is the conversation's initial
+  state, from what the application gave when it opened the conversation, such
+  as the command a user typed. It is asked for the next message while the
+  conversation is in them and its pacing allows one; it answers with a message
+  the state allows. It is dropped when the conversation leaves those states or
+  ends. A source is where state that lasts across messages lives, such as the
+  program whose output it reads.
+- **A window** is a behavior bound to a selection over a conversation's
+  journal, such as the newest entry for a message, rather than to each
+  message, together with a trigger that says when the selection fires next:
+  when its previous run finishes, on a timer, or after a number of entries.
+  Entries the window passes over are consumed, and their credit returns,
+  without starting anything. A window is local to this side: it changes which
+  entries start behaviors, not what the protocol does, so it is written in the
+  application and not in the contract. A window whose trigger is its previous
+  run finishing is the one binding whose behavior the behavior layer watches
+  finish; the protocol layer does not wait for it.
 
 The ends of a conversation are the protocol's own and the library's,
 cancelled, violation, and lost.
@@ -190,11 +191,12 @@ conversation, and no other; where the protocol lets this side cancel, the
 peer sees a cancellation, and otherwise a violation, since this side cannot
 keep to the protocol.
 
-*Shown by:* a source that does not answer holds back its own conversation, while
-others proceed and the member keeps reading; a source that fails ends its
-conversation and no other; in a conversation this side may cancel, a source
-dropped mid-conversation, including by a task cancelled while it awaits,
-reaches the peer as a cancellation, and in one it may not, as a violation.
+*Shown by:* a source that does not answer holds back its own conversation,
+while others proceed and the member keeps reading; a source that fails ends
+its conversation and no other; in a conversation this side may cancel, a
+source dropped mid-conversation, including by a task cancelled while it
+awaits, reaches the peer as a cancellation, and in one it may not, as a
+violation.
 
 ### Ends can be bound
 

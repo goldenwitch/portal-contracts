@@ -138,10 +138,10 @@ A side opens a conversation of a kind by sending its first message in an
 - The first frame of each stream of the peer's other than its stream 1 MUST
   be an `Opening`, of a kind the contract has, whose initial state the peer
   is the sender of, on a stream numbered no higher than its `Close` allows
-  ([*Closing*](#closing)). Another first frame is a violation of the session.
-  The
-  `Opening`'s message is then received as in [*Receiving*](#receiving), and
-  one the state does not allow is a violation of the new conversation.
+  ([*Closing*](#closing)). A first frame that breaks this is a violation of
+  the session. The `Opening`'s message is then received as in
+  [*Receiving*](#receiving), and one the state does not allow is a violation
+  of the new conversation.
 
 ## Credit
 
@@ -149,26 +149,30 @@ Where a contract paces side `s` in conversations of kind `k`, with window
 `w`, credit paces `s`'s messages
 ([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
 
+Credit is a *total*: the number of messages `s` may send in the conversation
+in all. Two totals are kept. `s` keeps its *received total*, the highest total
+a `Credit` has brought it. Its peer keeps its *granted total*, the highest it
+has decided to grant. Both start at `w`.
+
 - `s`'s messages are numbered from 1 in the order it sends them, the
-  conversation's first message included. Credit is a *total*: the number of
-  messages `s` may send in the conversation in all. `s` holds the total it
-  has been granted, which starts at `w`, and MUST NOT send a message numbered
-  past it. Since `w` is at least 1, a first message does not wait for credit.
+  conversation's first message included. `s` MUST NOT send a message numbered
+  past its received total. Since `w` is at least 1, a first message does not
+  wait for credit.
 - The peer of `s` *consumes* a message of `s` when the message's journal
-  entry is taken ([*Journals*](#journals)). Its granted total starts at `w`.
-  It MAY raise it at any time, and MUST NOT raise it past the messages it has
-  consumed plus `w`. When it raises it, it MUST send `Credit(total)` with the
-  new total on the conversation's stream.
+  entry is taken ([*Journals*](#journals)). The peer MAY raise its granted
+  total at any time, and MUST NOT raise it past the messages it has consumed
+  plus `w`. After raising it, the peer MUST send `Credit(total)` with its
+  granted total on the conversation's stream; one `Credit` MAY announce
+  several raises.
 - Unless its application grants credit for the kind, a side MUST raise its
   granted total to the messages it has consumed plus `w` each time it
   consumes one.
-- `s` takes a `Credit` as its new total. A `Credit` that does not raise the
-  total, that raises it past the messages `s` has sent plus `w`, or that
-  arrives in a conversation where `s` is not paced, is a violation.
-- A message of `s` numbered past the total its peer has granted is a
-  violation. A peer can raise its total before the `Credit` that says so has
-  been sent, so `s` keeps to the total it has received, and the peer checks
-  against the total it has granted, which is at least as large.
+- `s` takes a `Credit` as its received total. A `Credit` that does not raise
+  the received total, that raises it past the messages `s` has sent plus `w`,
+  or that arrives in a conversation where `s` is not paced, is a violation.
+- A message of `s` numbered past the peer's granted total is a violation. The
+  granted total is at least the received total, since a `Credit` announces a
+  total the peer has granted.
 - Credit is settled when the conversation ends on a side: that side MUST NOT
   raise its granted total further or send a `Credit`.
 
@@ -182,8 +186,8 @@ of at most `r` bytes
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
-  the side cancel it, and the reason is within its size; a runtime MUST
-  refuse another cancellation with nothing sent.
+  the side cancel it, and the reason is within its size. A runtime MUST
+  refuse, with nothing sent, a cancellation these conditions do not allow.
 - A side that cancels MUST end the conversation as cancelled by this side,
   and MUST drop what it has not yet written of the conversation's frames,
   except: a message part-way written is cut after its last whole `Part`
@@ -191,8 +195,8 @@ of at most `r` bytes
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
   reason within its size, ends the conversation as cancelled by the peer,
-  with its reason, and the part of a message in progress is discarded. Another
-  `Cancel` is a violation.
+  with its reason, and the part of a message in progress is discarded. A
+  `Cancel` that does not meet these conditions is a violation.
 
 A cancellation can cross messages in flight, and the two sides can then
 record different ends.
@@ -248,7 +252,7 @@ the entries in order.
 ## Ending a stream
 
 Once a conversation has ended on this side, its journal has been taken, and
-its frames have been written, the side MUST end its half of the
+its frames have all been written, the side MUST end its half of the
 conversation's stream and discard what of the peer's half still arrives, or,
 where this side found a violation, reset the stream as
 [*Violations*](#violations) says.
@@ -266,12 +270,12 @@ A kind `k` has a limit `n`: at most `n` conversations of `k` are open at once
   would let a peer that answers and resets keep its answers held past the
   limit.
 - A side MUST NOT open a conversation of `k` while it counts `n` of them.
-- An `Opening` that arrives while this side counts `n` conversations of its
-  kind MUST wait, its stream read no further than that first frame, until the
+- A side that takes an `Opening` while it counts `n` conversations of its kind
+  MUST hold it, reading its stream no further than that first frame, until the
   count falls. A side MUST take openings that wait in the order they arrived,
   each once its kind has room. An opening that ends while it waits, because
-  the peer resets its stream or the session ends, was not taken: the side
-  MUST drop it, and it leaves no entry on this side.
+  the peer resets its stream or the session ends, was not taken: the side MUST
+  drop it, and it leaves no entry on this side.
 
 Portal answers a reset on its own, so a stream can be done for its opener
 while the other side still counts the conversation. The wait keeps the other
@@ -309,12 +313,11 @@ through a chain. A kind with nothing above it has a reserve of 0.
 ## Closing
 
 A side closes when its application closes it. It then MUST NOT open a
-conversation, and lets those open on its side end.
+conversation, and the conversations open on its side go on to their ends.
 
 - A side that closes MUST send `Close(opened)` on its control stream, once,
-  where
-  `opened` is the number of conversations it opened, each on a stream of its
-  own. It MUST NOT open a stream after it.
+  where `opened` is the number of conversations it opened, each on a stream of
+  its own. It MUST NOT open a stream after it.
 - A `Close` from the peer allows its streams numbered up to `opened` plus 1.
   A stream of the peer's numbered past that, arriving before or after the
   `Close`, is a violation of the session, and so is a second `Close`.
@@ -323,7 +326,7 @@ conversation, and lets those open on its side end.
   waits, and it holds no conversation: each has ended on this side, its
   journal has been taken, its half has been ended or reset, and, for each of
   this side's conversations, its stream is done. It MUST end its half of its
-  own control stream, and lets the peer's go. A conversation the peer opened
+  own control stream and let the peer's go. A conversation the peer opened
   before it learned of this side's close still runs to its end.
 
 ## Violations of the session
@@ -351,10 +354,13 @@ anything more.
 ## Lost
 
 When Portal's session ends, as Portal declares once the peer has been gone
-for `rejoin_budget_seconds`, each conversation takes the whole messages it
-holds, within what [*Reading*](#reading) allows, and each still open then
-ends as lost. A message received in part is discarded, and so is what was
-read ahead of it. A side MUST NOT send or read more.
+for `rejoin_budget_seconds`, a side gives each conversation the frames it
+has read of its stream, and reads no more from Portal. Each conversation takes
+the whole messages among them, and each still open then ends as lost. A
+message whose `Part`s have not all arrived is discarded. The frames read ahead
+are at most the longest frame of each stream ([*Reading*](#reading)), so the
+bound holds to the end of the session ([bounds](bounds.md)). Nothing more is
+sent.
 
 A path that breaks and is found again within that budget is not seen here:
 Portal carries each stream across it in order, without loss or repetition

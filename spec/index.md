@@ -7,8 +7,8 @@ bound on what the library holds. They follow from the proposals, for
 [the behavior layer](../proposals/behaviors.md), and make their outcomes
 normative. The proposals hold the intentions, the outcomes, and the decisions
 behind the mechanism; these documents hold its rules, and a proposal points
-here rather than restating them. Where a rule here fails an outcome there, the
-rule is corrected.
+here rather than restating them. Where a rule here differs from a proposal's
+outcome or decision, the rule is corrected.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
 "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in these

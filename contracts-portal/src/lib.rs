@@ -450,8 +450,9 @@ async fn drive<S: Session>(
             () = &mut ended => break,
         }
     }
-    // Lost takes what the library already holds and reads nothing past the reading rule, so the
-    // bound holds to the end of the session.
+    // At the end, the engine is given the frames already read, past what the reading rule would
+    // give it, and nothing more is read from Portal: what was read is at most a frame for each
+    // stream, so the bound holds to the end of the session.
     let mut state = shared.lock();
     let streams: Vec<Named> = state.decoders.keys().copied().collect();
     for stream in streams {
