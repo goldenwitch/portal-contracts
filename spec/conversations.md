@@ -261,8 +261,11 @@ own application, broke the contract in it
 
 A side MUST NOT give a conversation the next frame of its stream unless the
 conversation has ended on this side, a message of the peer's is in progress,
-or its journal holds no entry for a message of the peer's that the
-application has yet to take. It MUST read the
+its journal holds no entry for a message of the peer's that the application
+has yet to take, or the frame is a `Credit`. While such an entry waits, a side
+MUST read the stream as far as one whole frame further, and MUST give the
+conversation that frame if it is a `Credit`: otherwise a paced side could wait
+for credit that waits behind a message its application has yet to take. It MUST read the
 peer's control stream as its frames arrive. A side MUST NOT hold more of
 a stream's bytes, read and not yet given to its conversation or session, than
 the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
@@ -301,7 +304,12 @@ A conversation *settles* on a side when Portal reports its stream done for
 that side, and neither side reset it. Each side ends its half once the
 conversation has ended there and its journal has been taken
 ([*Ending a stream*](#ending-a-stream)), so when a conversation settles, the
-peer has taken the conversation's end from its journal.
+peer has taken an end of the conversation from its journal. It need not be
+the end this side recorded: a cancellation that crosses this side's last
+message ends the conversation as cancelled on the peer, which has not seen
+that message. A protocol in which a side must know that the peer had a
+particular message says so in the contract, with a message of the peer's that
+acknowledges it.
 
 A side MUST let its application learn which conversations have settled, for
 each kind its application asks to learn of. A conversation that ends as lost,
@@ -354,13 +362,16 @@ through a chain. A kind with nothing above it has a reserve of 0.
   $`\mathrm{reserve}(k) + \mathtt{stream\_window\_bytes} \le \mathtt{session\_window\_bytes}`$. A side MUST NOT run a contract whose
   precedence does not fit its community, and MUST report each kind that does
   not fit, with its reserve.
-- A side MUST NOT write a `Part` of a conversation of kind `k` with a reserve
-  above 0 unless the bytes it holds unacknowledged across the session's
-  streams, with the `Part`'s frame, and $\mathrm{reserve}(k)$ together are at
-  most `session_window_bytes`. The bytes it holds count what Portal holds
-  unacknowledged and what the side has handed Portal and Portal has not yet
-  written. Kinds with a reserve of 0, and frames other than `Part`s, are not
-  held by precedence.
+- A side MUST NOT write a frame of a message, an `Opening`, a `Message`, or
+  a `Part`, of a conversation of kind `k` with a reserve above 0 unless the
+  bytes it holds unacknowledged across the session's streams, with the
+  frame, and $\mathrm{reserve}(k)$ together are at most
+  `session_window_bytes`. The bytes it holds count every frame Portal holds
+  unacknowledged and every frame the side has handed Portal and Portal has
+  not yet written. Kinds with a reserve of 0 are not held by precedence, and
+  neither are `Credit` and `Cancel` frames: each is small, and a conversation
+  needs it to go on or to end. A side whose `Opening` is held opens no stream
+  after it until it is written ([*Streams*](#streams)).
 
 ## Closing
 

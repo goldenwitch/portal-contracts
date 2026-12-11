@@ -21,9 +21,6 @@ use contracts_check::{Contract, Machine, Session, Side};
 
 pub use contracts_check::FRAGMENT;
 
-/// The most bytes a part takes on the wire beyond its values: its length and its tag.
-const PART_COST: u64 = 4;
-
 /// Which member did something, from this side's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Who {
@@ -1149,6 +1146,17 @@ impl Engine {
         }
     }
 
+    /// Whether to give the engine `frame`, the next frame of a conversation's stream: where
+    /// [`Engine::wants`] says so, or where the frame is a `Credit` for a conversation this side
+    /// has taken. A credit does not wait behind a message of the peer's the application has yet
+    /// to take, or a paced side could wait for credit while its peer waits for it.
+    #[must_use]
+    pub fn wants_frame(&self, id: ConversationId, frame: &Frame) -> bool {
+        self.wants(id)
+            || (matches!(frame, Frame::Credit { .. })
+                && self.conversations.get(&id).is_some_and(|c| !c.released))
+    }
+
     /// Whether the engine still holds anything for a conversation's stream: the conversation,
     /// until it has been let go here, or an opening that waits. Once it does not, the stream is
     /// read no further, and what was read of it ahead can be let go.
@@ -1495,6 +1503,8 @@ impl Engine {
             };
             if pacing.granted > pacing.announced {
                 pacing.announced = pacing.granted;
+                let total = pacing.granted;
+                self.unacked = self.unacked.saturating_add(cost(&Frame::Credit { total }));
                 return Some(Out::Frame(
                     Stream::Conversation(id),
                     Frame::Credit {
@@ -1554,12 +1564,15 @@ impl Engine {
     /// side holds unacknowledged, with the part, leaves the room its kind keeps.
     fn may_write(&self, conversation: &Conversation) -> bool {
         match conversation.outgoing.front() {
-            Some(Frame::Part(part)) => {
+            // Every frame of a message is held, so that no frame of a kind below fills the room
+            // kept for the kinds above. A credit or a cancel is not: each is small, and a
+            // conversation needs it to go on or to end.
+            Some(frame @ (Frame::Message { .. } | Frame::Part(_))) => {
                 let reserve = self.reserves.get(conversation.kind).copied().unwrap_or(0);
                 reserve == 0
                     || self
                         .unacked
-                        .saturating_add(PART_COST + part.len() as u64)
+                        .saturating_add(cost(frame))
                         .saturating_add(reserve)
                         <= self.window
             }
@@ -1578,6 +1591,10 @@ impl Engine {
             .iter()
             .find(|(id, c)| id.opener == Who::Me && !c.written)
             .map(|(id, _)| *id)?;
+        if !self.conversations[&id].reset_due && !self.may_write(&self.conversations[&id]) {
+            // Its opening is held for room; the streams after it wait, to keep their order.
+            return None;
+        }
         let conversation = self.conversations.get_mut(&id).expect("found");
         conversation.written = true;
         if conversation.reset_due {
@@ -1586,6 +1603,7 @@ impl Engine {
         }
         let frame = conversation.outgoing.pop_front()?;
         self.cursor = Some(id);
+        self.unacked = self.unacked.saturating_add(cost(&frame));
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1603,9 +1621,7 @@ impl Engine {
         let conversation = self.conversations.get_mut(&id).expect("found");
         let frame = conversation.outgoing.pop_front().expect("not empty");
         conversation.written = true;
-        if let Frame::Part(part) = &frame {
-            self.unacked = self.unacked.saturating_add(PART_COST + part.len() as u64);
-        }
+        self.unacked = self.unacked.saturating_add(cost(&frame));
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1722,6 +1738,14 @@ impl Engine {
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
         self.conversations.get(&id).map(|c| self.machine(c).name())
     }
+}
+
+/// The bytes a frame takes on its stream, its length included: what writing it adds to what
+/// this side holds unacknowledged.
+fn cost(frame: &Frame) -> u64 {
+    let mut bytes = Vec::new();
+    crate::wire::encode(frame, &mut bytes);
+    bytes.len() as u64
 }
 
 fn lengths(values: &[Vec<u8>]) -> Vec<u64> {

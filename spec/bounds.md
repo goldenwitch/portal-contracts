@@ -17,7 +17,8 @@ NOT hold more for a slot than this:
 - **A conversation** counted against its kind's limit
   ([conversations](conversations.md#limits)) holds at most one of the peer's
   messages, whole or arriving, or one reason for cancelling, since its stream
-  is not read while something the peer sent in it waits to be taken
+  is read no further than one frame while something the peer sent in it waits
+  to be taken, and a `Credit` it reads holds nothing once given
   ([conversations](conversations.md#reading)); and at most `F` bytes read
   ahead of that.
 - **An opening that waits** for its kind's count to fall holds at most `F`

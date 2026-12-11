@@ -280,7 +280,10 @@ impl World {
         if key.0 != reader && !pipe.first_read {
             return true;
         }
-        engine.wants(id)
+        match pipe.flight[reader.other().i()].front() {
+            Some(Item::Frame(frame)) => engine.wants_frame(id, frame),
+            _ => engine.wants(id),
+        }
     }
 
     fn apply(&mut self, event: &Event) -> Result<(), String> {

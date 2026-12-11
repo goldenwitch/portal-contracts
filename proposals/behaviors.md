@@ -233,10 +233,12 @@ violation.
 Each way a conversation ends, the library's ends included, is a point a
 behavior can be bound to, so an application acts on a cancellation, a
 violation, or a lost peer where it acts on a finish. A conversation that
-*settles*, whose stream ended without a reset so that the peer took its end
-([spec](../spec/conversations.md#settling)), is a further point, after its
-end, for what must wait until the peer has the end, such as rebooting after
-saying so.
+*settles*, whose stream ended without a reset so that the peer took an end
+of it ([spec](../spec/conversations.md#settling)), is a further point, after
+its end, for what must wait until the peer is done with the conversation,
+such as letting go of what it used. Settling does not say which end the peer
+took; where a side must know the peer had a particular message, the protocol
+says so with an acknowledgement.
 
 *Shown by:* behaviors bound to each end are started when their conversations
 end that way, in each of the demonstrations of

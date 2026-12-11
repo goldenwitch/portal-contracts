@@ -242,9 +242,13 @@ impl Link {
                 if half.items.is_empty() {
                     break;
                 }
-                let wants = match to {
-                    Side::A => self.a.wants(id),
-                    Side::B => self.b.wants(id),
+                let engine = match to {
+                    Side::A => &self.a,
+                    Side::B => &self.b,
+                };
+                let wants = match half.items.front() {
+                    Some(Item::Frame(frame)) => engine.wants_frame(id, frame),
+                    _ => engine.wants(id),
                 };
                 if !first && !wants {
                     break;

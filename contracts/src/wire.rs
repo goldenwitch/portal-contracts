@@ -139,12 +139,42 @@ impl Decoder {
         self.buffer.len()
     }
 
+    /// Whether the bytes held make up at least one whole frame, or bytes that are not one.
+    #[must_use]
+    pub fn has_whole_frame(&self) -> bool {
+        !matches!(self.parse(), Ok(None))
+    }
+
     /// The next whole frame, if its bytes have all arrived.
     ///
     /// # Errors
     ///
     /// Returns why the bytes are not a frame; the stream cannot be read further.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, WireError> {
+        self.next_frame_if(|_| true)
+    }
+
+    /// As [`Decoder::next_frame`], taking the next whole frame only where `take` says to; a frame
+    /// it leaves stays next.
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::next_frame`].
+    pub fn next_frame_if(
+        &mut self,
+        take: impl FnOnce(&Frame) -> bool,
+    ) -> Result<Option<Frame>, WireError> {
+        match self.parse()? {
+            Some((frame, end)) if take(&frame) => {
+                self.buffer.drain(..end);
+                Ok(Some(frame))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The next whole frame and where it ends, taking nothing.
+    fn parse(&self) -> Result<Option<(Frame, usize)>, WireError> {
         let mut reader = Reader {
             bytes: &self.buffer,
             at: 0,
@@ -165,9 +195,7 @@ impl Decoder {
         if self.buffer.len() < end {
             return Ok(None);
         }
-        let frame = body(&self.buffer[start..end])?;
-        self.buffer.drain(..end);
-        Ok(Some(frame))
+        Ok(Some((body(&self.buffer[start..end])?, end)))
     }
 }
 

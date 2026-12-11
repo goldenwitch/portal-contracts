@@ -164,17 +164,18 @@ impl Shared {
     fn feed(state: &mut State, stream: Named, all: bool, first: &mut bool) -> (bool, bool) {
         let mut fed = false;
         loop {
-            let wants = match stream {
-                Named::Control => true,
-                Named::Conversation(id) => all || *first || state.engine.wants(id),
-            };
-            if !wants {
-                return (fed, false);
-            }
             let Some(decoder) = state.decoders.get_mut(&stream) else {
                 return (fed, false);
             };
-            match decoder.next_frame() {
+            let engine = &state.engine;
+            let next = match stream {
+                Named::Control => decoder.next_frame(),
+                Named::Conversation(_) if all || *first => decoder.next_frame(),
+                Named::Conversation(id) => {
+                    decoder.next_frame_if(|frame| engine.wants_frame(id, frame))
+                }
+            };
+            match next {
                 Ok(Some(frame)) => {
                     *first = false;
                     fed = true;
@@ -807,9 +808,20 @@ async fn read<T: Stream>(
                 state.decoders.remove(&named);
                 return;
             }
+            // Past what the engine wants, a conversation it has taken is read ahead as far as one
+            // whole frame, within the longest frame, so that a credit behind a message it has
+            // yet to take is seen.
             let wants = match named {
                 Named::Control => true,
-                Named::Conversation(id) => first || state.engine.wants(id),
+                Named::Conversation(id) => {
+                    first
+                        || state.engine.wants(id)
+                        || (state.engine.kind_of(id).is_some()
+                            && state
+                                .decoders
+                                .get(&named)
+                                .is_some_and(|decoder| !decoder.has_whole_frame()))
+                }
             };
             let longest = usize::try_from(state.longest).unwrap_or(usize::MAX);
             let Some(decoder) = state.decoders.get(&named) else {
