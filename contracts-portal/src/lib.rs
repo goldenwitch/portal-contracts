@@ -854,7 +854,14 @@ async fn read<T: Stream>(
             read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
+                    // Every whole frame the engine wanted has been given it; bytes left over are
+                    // a frame the stream ended part-way through, which is unreadable.
+                    let cut = state
+                        .decoders
+                        .get(&named)
+                        .is_some_and(|decoder| decoder.buffered() > 0);
                     let ended = match named {
+                        _ if cut => state.engine.unreadable(named),
                         Named::Conversation(id) => state.engine.peer_ended(id),
                         Named::Control => state.engine.control_ended(),
                     };

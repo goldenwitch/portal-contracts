@@ -169,3 +169,34 @@ async fn a_peer_stream_ended_before_its_first_frame_does_not_keep_the_session_op
     raw.close();
     within(observer.ended()).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_stream_that_ends_part_way_through_its_first_frame_is_a_violation_of_the_session() {
+    let compiled = contracts::check::notation::compile(ONE_RUN).expect("contract");
+    let rescue_side = compiled.side("rescue").expect("rescue");
+    let contract = compiled.into_contract();
+    let (a, raw) = pair();
+    let rescue = Contracted::start(a, contract, rescue_side, &Settings::default())
+        .await
+        .expect("rescue");
+    // A peer written by hand: its control stream, then a stream that carries three bytes of an
+    // `Opening` and ends.
+    let _control = raw.open_stream().await.expect("control");
+    let mut bytes = Vec::new();
+    contracts::wire::encode(
+        &contracts::Frame::Message {
+            opens: Some("run".into()),
+            label: "Run".into(),
+            lengths: vec![1],
+        },
+        &mut bytes,
+    );
+    let mut stream = raw.open_stream().await.expect("a stream");
+    stream
+        .write_all(&bytes[..3])
+        .await
+        .expect("part of a frame");
+    stream.shutdown().await.expect("ended");
+    within(rescue.until(contracts::Engine::is_finished)).await;
+    assert_eq!(rescue.violations().len(), 1, "{:?}", rescue.violations());
+}

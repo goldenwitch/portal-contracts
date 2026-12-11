@@ -214,7 +214,8 @@ checked.
 
 A protocol can say, for each kind of conversation, which sides may cancel it.
 A cancellation is a signal beside the conversation, not a message of its
-machine: the other side meets it at its next action. It carries a reason, and
+machine: it ends the conversation on the other side when it arrives, whatever
+that side was about to send. It carries a reason, and
 a protocol can distinguish a request its peer did not act on from one its
 peer may have acted on, as RSocket's `REJECTED` and `CANCELED` do.
 
@@ -256,8 +257,8 @@ them that fits within the window, counted from their limits; a contract whose
 precedence does not fit its community is reported, naming the kinds, and is
 not run in it, since the kinds below would wait for room that cannot be left.
 Precedence has no cycles, and kinds at one level share what is left.
-Precedence orders what may be sent: a message waiting for credit waits for
-credit first.
+Precedence holds back only what credit allows: a message past the peer's
+credit is refused, whatever its kind's precedence.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
@@ -270,9 +271,11 @@ A protocol says how large each value it carries may be, and how many
 conversations of each kind may be open at once. It cannot leave either open:
 together they bound what the library holds for a member (*Foundation*). Each
 side counts a conversation against its kind's limit until it has taken what
-was sent in it, and an opening past that count waits on its stream until one
-has been taken, so a member holds at most the limit of them unread, including
-while the peer keeps opening and ending conversations.
+was sent in it and its stream is done
+([spec](../spec/conversations.md#limits)), and an opening past that count
+waits on its stream until one has been let go, so a member holds at most the
+limit of them unread, including while the peer keeps opening and ending
+conversations.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.
@@ -564,7 +567,7 @@ decisions they rest on:
 - **A side reads a stream only as its journal is taken,** so that the peer's
   bytes wait in Portal's window, not in the library (*Foundation*).
 - **A conversation counts against its kind's limit until the library lets it
-  go** and Portal reports its stream done, on both sides. A reset makes a
+  go** and Portal reports its stream done for that side, on each side. A reset makes a
   stream done at once, so counting to done alone would let a peer that answers
   and resets keep answers held past the limit. Counting to done on both sides
   lets each learn that the conversation *settled*: its stream ended without a

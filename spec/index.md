@@ -42,12 +42,15 @@ when, and only when, they appear in all capitals, as shown here.
 - **End**: a kind's end, the one state no message leaves, or one of the
   library's ends, cancelled, violation, and lost.
 - **Journal**: a conversation's record, on one side, of each position it
-  enters.
+  enters, which the application takes in order; an entry taken leaves it.
+- **Done**: Portal reports a stream *done* for a side once each side has ended
+  its half and acknowledged the other's end, or once a reset has gone each
+  way. A side's streams *arrive* as Portal gives them to it.
 - **Session**: the Portal session
   ([Step 12](https://github.com/goldenwitch/portal/blob/main/spec/steps/12-session.md))
   the conversations run over, with its community's `[session]` settings:
-  `stream_limit`, `stream_total`, `stream_window_bytes`, and
-  `session_window_bytes`.
+  `stream_limit`, `stream_total`, `stream_window_bytes`,
+  `session_window_bytes`, and `rejoin_budget_seconds`.
 
 ## Not yet specified
 

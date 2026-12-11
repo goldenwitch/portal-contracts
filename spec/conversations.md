@@ -69,8 +69,9 @@ shortest form. `U8` is as in Portal's
 - A stream's bytes are *unreadable* where they do not read as these frames:
   an empty body, an unknown tag, a number past 64 bits or not in its
   shortest form, a string or a list of lengths that runs past the body, bytes
-  after a frame's last part, a `Part` of no bytes or of more than 16384, or a
-  `kind` or `label` that is not UTF-8. A side MUST NOT read a stream further
+  after a frame's last part, a `Part` of no bytes or of more than 16384, a
+  `kind` or `label` that is not UTF-8, or a stream that ends part-way through
+  a frame. A side MUST NOT read a stream further
   once it becomes unreadable.
 - $`F`$ is the longest frame the contract allows, its length included
   ([bounds](bounds.md#the-numbers)). A side MUST read each frame of at most
@@ -194,7 +195,7 @@ has decided to grant. Both start at `w`.
   frames not yet written; one `Credit` MAY announce several raises.
 - Unless its application grants credit for the kind, a side MUST raise its
   granted total to the messages it has consumed plus `w` each time it
-  consumes one.
+  consumes one while the conversation is open on this side.
 - `s` takes a `Credit` as its received total. A `Credit` that does not raise
   the received total, that raises it past the messages `s` has sent plus `w`,
   or that arrives in a conversation where `s` is not paced, is a violation.
@@ -249,9 +250,9 @@ own application, broke the contract in it
   ends on this side at once, if it is open there, as a violation the peer
   found, and the side MUST drop what of the stream it has read and not yet
   given to the conversation. This specification gives one code, 1.
-- A stream of the peer's that is reset or ended before its first frame has
-  arrived, takes no entry, and is not a violation: no conversation was taken
-  from it on this side.
+- A stream of the peer's that is reset, or ended, before any byte of its
+  first frame has arrived, takes no entry, and is not a violation: no
+  conversation was taken from it on this side.
 - A conversation open on this side whose stream the peer ends, once its
   frames have been read, can go no further: it ends as a violation this side
   found.
@@ -260,7 +261,8 @@ own application, broke the contract in it
 
 A side MUST NOT give a conversation the next frame of its stream unless the
 conversation has ended on this side, a message of the peer's is in progress,
-or its journal holds no entry for a message of the peer's. It MUST read the
+or its journal holds no entry for a message of the peer's that the
+application has yet to take. It MUST read the
 peer's control stream as its frames arrive. A side MUST NOT hold more of
 a stream's bytes, read and not yet given to its conversation or session, than
 the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
@@ -282,7 +284,7 @@ An entry is:
 
 On each side that took it, a conversation enters one end and no position
 after it: its kind's end, or one of the library's three. The application takes
-the entries in order.
+the entries in order, and an entry it takes leaves the journal.
 
 ## Ending a stream
 
@@ -314,8 +316,8 @@ A kind `k` has a limit `n`: at most `n` conversations of `k` are open at once
   conversation has ended there, its journal has been taken, its half of the
   stream has been ended or the stream reset, and Portal reports the stream
   done for that side; and, where the conversation settles and the application
-  learns of its kind's settling, until the application has learned that it
-  settled ([*Settling*](#settling)). A reset makes a stream done at once, so
+  learns of its kind's settling, until the application has taken the news that
+  it settled ([*Settling*](#settling)). A reset makes a stream done at once, so
   counting to done and no further would let a peer that answers and resets
   keep its answers held past the limit. A peer that does not end its half
   keeps the conversation counted, and holds back its own openings of the
@@ -372,7 +374,9 @@ conversation, and the conversations open on its side go on to their ends.
 - A `Close` from the peer allows its streams numbered up to `opened` plus 1.
   A stream of the peer's numbered past that, arriving before or after the
   `Close`, is a violation of the session, and so is a second `Close`.
-- A side MUST NOT close Portal's session until it has sent its `Close`, holds
+- Except where the session ends as a violation of the session, which closes it
+  at once ([*Violations of the session*](#violations-of-the-session)), a side
+  MUST NOT close Portal's session until it has sent its `Close`, holds
   the peer's, each stream that the peer's `Close` allows has arrived, no
   opening waits, and it counts no conversation ([*Limits*](#limits)). It MUST
   close the session then. It MUST end its half of its
@@ -407,8 +411,10 @@ or take anything more.
 
 When Portal's session ends, as Portal declares once the peer has been gone
 for `rejoin_budget_seconds`, a side gives each conversation the frames it
-has read of its stream, and reads no more from Portal. Each conversation takes
-the whole messages among them, and each still open then ends as lost. A
+has read of its stream, past what [*Reading*](#reading) would give it, and
+reads no more from Portal. Each conversation takes the whole messages among
+them, as it would have otherwise: one the contract does not allow ends it as
+a violation this side found. Each conversation still open then ends as lost. A
 message whose `Part`s have not all arrived is discarded. The frames read ahead
 are at most the longest frame of each stream ([*Reading*](#reading)), so the
 bound holds to the end of the session ([bounds](bounds.md)). Nothing more is

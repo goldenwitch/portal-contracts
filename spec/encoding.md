@@ -122,9 +122,8 @@ conversations have one machine, and that machine one numbering
   ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
   this window ([conversations](conversations.md#credit)). A window is at least
-  1, and a side that is paced sends, in some state, a message whose
-  transition leads to a state
-  other than the end. A side's first message does not wait for credit, and
+  1, and a side that is paced sends, in some state of the kind, a message
+  whose transition leads to a state other than the kind's end. A side's first message does not wait for credit, and
   the peer cannot raise its grant before it has taken one of the side's
   messages, so pacing a side each of whose messages ends the conversation
   would have no effect.
