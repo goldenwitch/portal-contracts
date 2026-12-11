@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! From a description of machines in any form to the one contract it means, as
+//! From a description of machines, which need not be canonical, to the one contract it means, as
 //! `spec/encoding.md` describes under *Producing a contract*.
 
 use alloc::{
@@ -10,11 +10,12 @@ use alloc::{
 };
 
 use crate::{
-    Contract, Error, Machine, Message, Move, Problem, Side, State, encoding, graph, is_name,
+    Contract, Error, Machine, Message, Problem, Side, State, Transition, encoding, graph, is_name,
 };
 
-/// Machines in any form: states in any order and with any names, sides by any names, messages
-/// in any order and including some no state uses, and precedence with redundant lines.
+/// Machines as their producer describes them: states in its order and with its names, sides by
+/// name, messages in its order and including ones no state uses, and precedence that need not be
+/// reduced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     /// The messages, by label.
@@ -30,7 +31,7 @@ pub struct DraftMessage {
     pub label: String,
     /// The name of the side that sends it.
     pub side: String,
-    /// Each field's size, in order. A contract needs every one.
+    /// Each field's size, in order. A contract needs a size for each field.
     pub fields: Vec<Option<u32>>,
 }
 
@@ -57,7 +58,7 @@ pub struct DraftState {
     /// A name for it, for problems found with it.
     pub name: String,
     /// The messages it allows, by label, each with the index of the state it leads to.
-    pub moves: Vec<(String, usize)>,
+    pub transitions: Vec<(String, usize)>,
 }
 
 /// The contract a [`Draft`] means, with where the draft's names went.
@@ -82,7 +83,8 @@ impl Draft {
         let mut errors = Vec::new();
         let problem = |errors: &mut Vec<Error>, p: Problem| errors.push(Error::anywhere(p));
 
-        // Messages by label, one message to a label.
+        // A draft may repeat a message, as a grammar does wherever it names one; a repeat that
+        // differs would make one label two messages.
         let mut by_label: BTreeMap<&str, &DraftMessage> = BTreeMap::new();
         for message in &self.messages {
             if !is_name(message.label.as_bytes()) {
@@ -116,8 +118,8 @@ impl Draft {
             return Err(errors);
         }
 
-        // Each kind's machine: reachable, deterministic, one sender to a state, an end
-        // reachable from each state, then merged and numbered.
+        // Machines come first: which messages they use decides which the contract keeps, and
+        // which side is side 0.
         let mut built: Vec<Built> = Vec::new();
         let labels: Vec<&str> = by_label.keys().copied().collect();
         for kind in &self.kinds {
@@ -130,7 +132,6 @@ impl Draft {
             return Err(errors);
         }
 
-        // The messages some move uses, and the sides.
         let mut used = BTreeSet::new();
         for (states, _) in &built {
             for moves in states {
@@ -183,7 +184,6 @@ impl Draft {
             });
         }
 
-        // Declarations.
         let mut kinds: Vec<Machine> = Vec::new();
         for (kind, (states, _)) in self.kinds.iter().zip(&built) {
             let mut machine = Machine {
@@ -195,9 +195,9 @@ impl Draft {
                         sender: moves
                             .first()
                             .map(|&(m, _)| side_of(&by_label[labels[m]].side)),
-                        moves: moves
+                        transitions: moves
                             .iter()
-                            .map(|&(m, to)| Move {
+                            .map(|&(m, to)| Transition {
                                 label: labels[m].to_string(),
                                 to,
                             })
@@ -239,10 +239,9 @@ impl Draft {
                             );
                         }
                         let end = machine.end;
-                        let leaves_open = machine
-                            .states
-                            .iter()
-                            .any(|s| s.sender == Some(side) && s.moves.iter().any(|m| m.to != end));
+                        let leaves_open = machine.states.iter().any(|s| {
+                            s.sender == Some(side) && s.transitions.iter().any(|t| t.to != end)
+                        });
                         if !leaves_open {
                             problem(
                                 &mut errors,
@@ -305,8 +304,8 @@ fn machine(
     let name = |state: usize| kind.states[state].name.clone();
     let mut states: Vec<graph::Moves> = Vec::with_capacity(kind.states.len());
     for (at, state) in kind.states.iter().enumerate() {
-        let mut moves = Vec::with_capacity(state.moves.len());
-        for (label, to) in &state.moves {
+        let mut moves = Vec::with_capacity(state.transitions.len());
+        for (label, to) in &state.transitions {
             let Ok(m) = labels.binary_search(&label.as_str()) else {
                 errors.push(Error::anywhere(Problem::UndefinedMessage(label.clone())));
                 continue;
@@ -342,7 +341,7 @@ fn machine(
         return Err(errors);
     }
 
-    // Only what a conversation can reach.
+    // States a conversation cannot reach have no effect, so the contract does not keep them.
     let reached = graph::walk(&states, 0);
     let live = graph::reaches_end(&states);
     for (at, moves) in states.iter().enumerate() {
@@ -381,7 +380,8 @@ fn machine(
         .map(|&old| states[old].iter().map(|&(m, to)| (m, place[to])).collect())
         .collect();
 
-    // Merge equivalent states, then number them by the walk.
+    // Two states with one future are one state on the wire. Merging them before numbering
+    // leaves each kind one machine, and so each contract one encoding.
     let (class, count) = graph::classes(&trimmed);
     let mut merged: Vec<graph::Moves> = vec![Vec::new(); count];
     let mut done = vec![false; count];

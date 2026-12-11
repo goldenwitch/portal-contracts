@@ -432,7 +432,7 @@ fn a_draft_is_made_canonical() {
     use contracts_check::{Draft, DraftKind, DraftMessage, DraftState};
     let state = |name: &str, moves: &[(&str, usize)]| DraftState {
         name: name.into(),
-        moves: moves.iter().map(|&(l, to)| (l.into(), to)).collect(),
+        transitions: moves.iter().map(|&(l, to)| (l.into(), to)).collect(),
     };
     let message = |label: &str, side: &str| DraftMessage {
         label: label.into(),

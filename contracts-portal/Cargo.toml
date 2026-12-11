@@ -15,5 +15,5 @@ portal = { git = "https://github.com/goldenwitch/portal", rev = "505f3ea39a5559e
 tokio = { version = "1", features = ["sync", "rt", "io-util", "macros"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "io-util", "macros", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "io-util", "macros", "time", "test-util"] }
 portal-dropspot = { git = "https://github.com/goldenwitch/portal", rev = "505f3ea39a5559ef6d4e6fbdc3f6129588af7962" }

@@ -7,10 +7,11 @@
 //! the conversation's journal is taken, and ends the conversations still open as lost once the
 //! session ends.
 //!
-//! The adapter needs only what [`Session`] and [`Stream`] describe, which Portal provides; a
-//! test can provide them in memory.
+//! The adapter reaches Portal through [`Session`] and [`Stream`], which Portal provides and a
+//! test can provide in memory.
 #![forbid(unsafe_code)]
 
+pub mod memory;
 mod portal_session;
 
 use std::collections::HashMap;
@@ -20,10 +21,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use contracts::check::{Session as Settings, Unfit};
+use contracts::check::{Session as Settings, Unbounded, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
-    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
+    Check, Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
     Stream as Named, Who,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -72,8 +73,19 @@ pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {
     fn done(&self) -> impl Future<Output = ()> + Send + 'static;
 
     /// Ends this side's half and lets the stream go, discarding what of the peer's half still
-    /// arrives; resolves as `done` does.
-    fn close(self) -> impl Future<Output = ()> + Send + 'static;
+    /// arrives; resolves as `done` does, with how the stream ended.
+    fn close(self) -> impl Future<Output = Ended> + Send + 'static;
+}
+
+/// How a stream this side let go ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Each side ended its half, and each read what the other wrote.
+    Finished,
+    /// A side reset it.
+    Reset,
+    /// The session ended first.
+    Unfinished,
 }
 
 /// Why a side could not start.
@@ -83,6 +95,9 @@ pub enum StartError {
     /// for the kinds above it leaves no stream's window, and the room. Run, those kinds would
     /// wait for room that cannot be left.
     Unfit(Vec<Unfit>),
+    /// The contract's bound on what the library holds does not fit in 64 bits under the
+    /// community's settings.
+    Unbounded(Unbounded),
     /// The control stream could not be opened.
     Io(io::Error),
 }
@@ -90,6 +105,7 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unbounded(unbounded) => unbounded.fmt(f),
             Self::Unfit(kinds) => {
                 let names: Vec<&str> = kinds.iter().map(|u| u.kind.as_str()).collect();
                 write!(
@@ -148,17 +164,18 @@ impl Shared {
     fn feed(state: &mut State, stream: Named, all: bool, first: &mut bool) -> (bool, bool) {
         let mut fed = false;
         loop {
-            let wants = match stream {
-                Named::Control => true,
-                Named::Conversation(id) => all || *first || state.engine.wants(id),
-            };
-            if !wants {
-                return (fed, false);
-            }
             let Some(decoder) = state.decoders.get_mut(&stream) else {
                 return (fed, false);
             };
-            match decoder.next_frame() {
+            let engine = &state.engine;
+            let next = match stream {
+                Named::Control => decoder.next_frame(),
+                Named::Conversation(_) if all || *first => decoder.next_frame(),
+                Named::Conversation(id) => {
+                    decoder.next_frame_if(|frame| engine.wants_frame(id, frame))
+                }
+            };
+            match next {
                 Ok(Some(frame)) => {
                     *first = false;
                     fed = true;
@@ -247,8 +264,8 @@ impl<S: Session> Contracted<S> {
     ///
     /// # Errors
     ///
-    /// Refuses a contract whose precedence does not fit `settings`, and fails when the control
-    /// stream cannot be opened.
+    /// Refuses a contract whose precedence does not fit `settings`, or whose bound does not fit in
+    /// 64 bits under them, and fails when the control stream cannot be opened.
     pub async fn start(
         session: S,
         contract: Contract,
@@ -256,6 +273,9 @@ impl<S: Session> Contracted<S> {
         settings: &Settings,
     ) -> Result<Self, StartError> {
         contract.fits(settings).map_err(StartError::Unfit)?;
+        contract
+            .bound(side, settings)
+            .map_err(StartError::Unbounded)?;
         let longest = longest_frame(&contract);
         let mut engine = Engine::new(contract, side);
         engine.set_session(settings);
@@ -281,8 +301,10 @@ impl<S: Session> Contracted<S> {
             Shareable(Arc::new(Mutex::new(Some(control)))),
             control_rx,
         ));
+        let (open_tx, open_rx) = mpsc::unbounded_channel();
+        tokio::spawn(opener(shared.clone(), session.clone(), open_rx));
         tokio::spawn(accept(shared.clone(), session.clone()));
-        tokio::spawn(drive(shared.clone(), session.clone(), control_tx));
+        tokio::spawn(drive(shared.clone(), session.clone(), control_tx, open_tx));
         Ok(Self { shared, session })
     }
 
@@ -290,6 +312,17 @@ impl<S: Session> Contracted<S> {
     fn with<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
         let result = f(&mut self.shared.lock().engine);
         self.shared.bump();
+        result
+    }
+
+    /// As [`Contracted::with`], telling the adapter's tasks only when something was taken: a
+    /// task that takes until nothing is left, and wakes on each change, would otherwise wake
+    /// itself without end.
+    fn with_if_some<R>(&self, f: impl FnOnce(&mut Engine) -> Option<R>) -> Option<R> {
+        let result = f(&mut self.shared.lock().engine);
+        if result.is_some() {
+            self.shared.bump();
+        }
         result
     }
 
@@ -348,6 +381,61 @@ impl<S: Session> Contracted<S> {
         self.with(|engine| engine.set_granting(kind, granting))
     }
 
+    /// Lets the application learn when conversations of a kind settle, as
+    /// [`Engine::learn_settled`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::learn_settled`].
+    pub fn learn_settled(&self, kind: &str) -> Result<(), Refusal> {
+        self.with(|engine| engine.learn_settled(kind))
+    }
+
+    /// The next conversation to have settled, as [`Engine::settled`] gives it.
+    pub fn settled(&self) -> Option<ConversationId> {
+        self.with_if_some(Engine::settled)
+    }
+
+    /// Checks each message's values with the application's types, as [`Engine::set_check`]
+    /// does.
+    pub fn set_check(&self, check: Check) {
+        self.with(|engine| engine.set_check(check));
+    }
+
+    /// Abandons a conversation this side cannot keep to, as [`Engine::abandon`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::abandon`].
+    pub fn abandon(&self, id: ConversationId) -> Result<(), Refusal> {
+        self.with(|engine| engine.abandon(id))
+    }
+
+    /// The kind of a conversation the engine holds.
+    #[must_use]
+    pub fn kind_of(&self, id: ConversationId) -> Option<String> {
+        self.shared.lock().engine.kind_of(id).map(str::to_owned)
+    }
+
+    /// Whether this side has frames of a conversation it has not yet written, as
+    /// [`Engine::has_unwritten`] says.
+    #[must_use]
+    pub fn has_unwritten(&self, id: ConversationId) -> bool {
+        self.shared.lock().engine.has_unwritten(id)
+    }
+
+    /// The side of the contract this side holds.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        self.shared.lock().engine.side()
+    }
+
+    /// The contract this side runs.
+    #[must_use]
+    pub fn contract(&self) -> Contract {
+        self.shared.lock().engine.contract().clone()
+    }
+
     /// Closes this side: it opens no more conversations, and lets those open end. The session
     /// is closed once both sides have closed and every conversation is done.
     pub fn close(&self) {
@@ -363,7 +451,18 @@ impl<S: Session> Contracted<S> {
 
     /// The next entry in a conversation's journal; taking it lets the adapter read on.
     pub fn journal(&self, id: ConversationId) -> Option<Entry> {
-        self.with(|engine| engine.journal(id))
+        self.with_if_some(|engine| engine.journal(id))
+    }
+
+    /// Whether a conversation's journal ends with an end the library records, with no message:
+    /// cancelled, a violation, or lost.
+    #[must_use]
+    pub fn ends_without_message(&self, id: ConversationId) -> bool {
+        self.shared
+            .lock()
+            .engine
+            .peek_last(id)
+            .is_some_and(|entry| entry.message.is_none())
     }
 
     /// The conversations whose journals have entries waiting.
@@ -419,7 +518,7 @@ impl<S: Session> Contracted<S> {
 
 impl<S: Session> Drop for Contracted<S> {
     /// Closes the session, as dropping a portal does: the adapter's tasks hold it, so it would
-    /// otherwise stay open. Conversations already open carry on until their streams are done or
+    /// otherwise stay open. Conversations open carry on until their streams are done or
     /// the session ends.
     fn drop(&mut self) {
         self.session.close();
@@ -431,27 +530,37 @@ async fn drive<S: Session>(
     shared: Arc<Shared>,
     session: Arc<S>,
     control: mpsc::UnboundedSender<Command>,
+    open: Opener,
 ) {
     let mut changes = shared.changed.subscribe();
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let outs: Vec<Out> = {
+        let (outs, news): (Vec<Out>, bool) = {
             let mut state = shared.lock();
             let unacked = session.unacked().saturating_add(state.queued);
             state.engine.set_unacked(unacked);
-            std::iter::from_fn(|| state.engine.transmit()).collect()
+            let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
+            (outs, state.engine.take_news())
         };
+        // Taking the output can change more than the output: a conversation let go, even one
+        // with nothing to write, can admit an opening that waited, or settle. The other tasks are
+        // told.
+        let worked = !outs.is_empty() || news;
         for out in outs {
-            dispatch(&shared, &session, &control, out);
+            dispatch(&shared, &session, &control, &open, out);
+        }
+        if worked {
+            shared.bump();
         }
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { return },
             () = &mut ended => break,
         }
     }
-    // The session has ended: each conversation takes the whole messages that reached it, and
-    // what is still open ends as lost.
+    // At the end, the engine is given the frames already read, past what the reading rule would
+    // give it, and nothing more is read from Portal: what was read is at most a frame for each
+    // stream, so the bound holds to the end of the session.
     let mut state = shared.lock();
     let streams: Vec<Named> = state.decoders.keys().copied().collect();
     for stream in streams {
@@ -463,10 +572,33 @@ async fn drive<S: Session>(
     shared.bump();
 }
 
+/// Streams of this side's conversations, to be opened in the order they are sent.
+type Opener = mpsc::UnboundedSender<(ConversationId, mpsc::UnboundedReceiver<Command>)>;
+
+/// The writer of a conversation's stream; for a conversation of this side's whose stream is not
+/// open yet, its stream is opened, after those of the conversations before it.
+fn writer_of(
+    state: &mut State,
+    open: &Opener,
+    id: ConversationId,
+) -> Option<mpsc::UnboundedSender<Command>> {
+    if let Some(writer) = state.writers.get(&id) {
+        return Some(writer.clone());
+    }
+    if id.opener != Who::Me {
+        return None;
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    state.writers.insert(id, tx.clone());
+    let _ = open.send((id, rx));
+    Some(tx)
+}
+
 fn dispatch<S: Session>(
     shared: &Arc<Shared>,
     session: &Arc<S>,
     control: &mpsc::UnboundedSender<Command>,
+    open: &Opener,
     out: Out,
 ) {
     match out {
@@ -476,18 +608,13 @@ fn dispatch<S: Session>(
             let mut state = shared.lock();
             let writer = match stream {
                 Named::Control => control.clone(),
-                Named::Conversation(id) => match state.writers.get(&id) {
-                    Some(writer) => writer.clone(),
-                    None if id.opener == Who::Me => {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        state.writers.insert(id, tx.clone());
-                        tokio::spawn(open(shared.clone(), session.clone(), id, rx));
-                        tx
-                    }
+                Named::Conversation(id) => match writer_of(&mut state, open, id) {
+                    Some(writer) => writer,
                     None => return,
                 },
             };
-            // Counted until the writer has written them, or let them go.
+            // Bytes handed to a writer are unacknowledged as far as precedence is concerned, until
+            // they are written or dropped.
             state.queued += bytes.len() as u64;
             if let Err(unsent) = writer.send(Command::Write(bytes))
                 && let Command::Write(bytes) = unsent.0
@@ -501,7 +628,12 @@ fn dispatch<S: Session>(
             } else {
                 Command::Reset
             };
-            if let Some(writer) = shared.lock().writers.remove(&id) {
+            let mut state = shared.lock();
+            // A reset can be the first thing on a stream of this side's: it is opened, then reset.
+            if matches!(out, Out::Reset(_)) {
+                let _ = writer_of(&mut state, open, id);
+            }
+            if let Some(writer) = state.writers.remove(&id) {
                 let _ = writer.send(command);
             }
         }
@@ -518,25 +650,28 @@ fn dispatch<S: Session>(
     }
 }
 
-/// Opens the stream of a conversation this side opened, then reads and writes it.
-async fn open<S: Session>(
+/// Opens the streams of this side's conversations one at a time, in the order the engine sent
+/// them, so that a conversation's number is its stream's on both sides; then reads and writes
+/// each.
+async fn opener<S: Session>(
     shared: Arc<Shared>,
     session: Arc<S>,
-    id: ConversationId,
-    commands: mpsc::UnboundedReceiver<Command>,
+    mut streams: mpsc::UnboundedReceiver<(ConversationId, mpsc::UnboundedReceiver<Command>)>,
 ) {
-    let Ok(stream) = session.open_stream().await else {
-        // The session refuses streams: it is closed or has ended, which ends the conversation.
-        return;
-    };
-    let stream = Shareable(Arc::new(Mutex::new(Some(stream))));
-    tokio::spawn(read(
-        shared.clone(),
-        Named::Conversation(id),
-        stream.clone(),
-        false,
-    ));
-    write(shared, Some(id), stream, commands).await;
+    while let Some((id, commands)) = streams.recv().await {
+        let Ok(stream) = session.open_stream().await else {
+            // The session refuses streams: it is closed or has ended, which ends the conversation.
+            return;
+        };
+        let stream = Shareable(Arc::new(Mutex::new(Some(stream))));
+        tokio::spawn(read(
+            shared.clone(),
+            Named::Conversation(id),
+            stream.clone(),
+            false,
+        ));
+        tokio::spawn(write(shared.clone(), Some(id), stream, commands));
+    }
 }
 
 /// Takes the streams the peer opens: its control stream first, then its conversations'.
@@ -586,6 +721,8 @@ async fn write<T: Stream>(
             Command::Write(bytes) => {
                 let written = stream.write_all(&bytes).await;
                 shared.lock().queued -= bytes.len() as u64;
+                // Room in the session's window can let a part that precedence held be written.
+                shared.bump();
                 if written.is_err() {
                     break;
                 }
@@ -598,25 +735,39 @@ async fn write<T: Stream>(
                     let done = taken.done();
                     drop(taken);
                     done.await;
+                    if let Some(id) = id {
+                        shared.lock().engine.done(id);
+                    }
+                } else if let Some(id) = id {
+                    let ended = taken.close().await;
+                    let mut state = shared.lock();
+                    match ended {
+                        Ended::Finished => state.engine.done(id),
+                        // A reset that came after this side let the stream go is still a reset:
+                        // the peer did not read all this side wrote.
+                        Ended::Reset => {
+                            if let Err(problem) = state.engine.peer_reset(id) {
+                                state.violations.push(problem);
+                            }
+                        }
+                        Ended::Unfinished => {}
+                    }
                 } else {
                     taken.close().await;
                 }
-                if let Some(id) = id.filter(|id| id.opener == Who::Me) {
-                    shared.lock().engine.done(id);
-                    shared.bump();
-                }
+                shared.bump();
                 break;
             }
         }
     }
-    // Bytes still queued for a stream that will not take them.
+    // Bytes that will never be written must not hold room in the session's window.
     while let Ok(Command::Write(bytes)) = commands.try_recv() {
         shared.lock().queued -= bytes.len() as u64;
     }
 }
 
 /// Reads a stream's frames into the engine, as the engine wants them. The first frame of a
-/// stream of the peer's is read whatever the engine says, since it opens the conversation. It
+/// stream of the peer's is read without asking the engine, since it opens the conversation. It
 /// holds no more of the stream's bytes than the contract's longest frame, and stops, letting
 /// what it holds go, once the engine no longer holds anything for the stream.
 async fn read<T: Stream>(
@@ -627,6 +778,12 @@ async fn read<T: Stream>(
 ) {
     let mut changes = shared.changed.subscribe();
     let mut buffer = vec![0u8; READ];
+    // A peer's reset ends the conversation at once, so it is watched for while the stream is not
+    // being read, too.
+    let mut ending = {
+        let held = stream.lock();
+        held.as_ref().map(|s| Box::pin(s.done()))
+    };
     {
         let mut state = shared.lock();
         let longest = state.longest;
@@ -636,8 +793,6 @@ async fn read<T: Stream>(
         // Changes from here on are seen by the wait below, so none made after the engine is
         // looked at is missed.
         changes.borrow_and_update();
-        // Give the engine what it wants of the frames already read, and decide whether to
-        // read more.
         let (fed, want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);
@@ -653,9 +808,20 @@ async fn read<T: Stream>(
                 state.decoders.remove(&named);
                 return;
             }
+            // Past what the engine wants, a conversation it has taken is read ahead as far as one
+            // whole frame, within the longest frame, so that a credit behind a message it has
+            // yet to take is seen.
             let wants = match named {
                 Named::Control => true,
-                Named::Conversation(id) => first || state.engine.wants(id),
+                Named::Conversation(id) => {
+                    first
+                        || state.engine.wants(id)
+                        || (state.engine.kind_of(id).is_some()
+                            && state
+                                .decoders
+                                .get(&named)
+                                .is_some_and(|decoder| !decoder.has_whole_frame()))
+                }
             };
             let longest = usize::try_from(state.longest).unwrap_or(usize::MAX);
             let Some(decoder) = state.decoders.get(&named) else {
@@ -671,8 +837,28 @@ async fn read<T: Stream>(
             shared.bump();
         }
         if !want_more || room == 0 {
-            if changes.changed().await.is_err() {
-                return;
+            let ended = async {
+                match ending.as_mut() {
+                    Some(ended) => ended.await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                () = ended => {
+                    ending = None;
+                    let reset = stream.lock().as_ref().and_then(Stream::reset_by_peer);
+                    if let (Named::Conversation(id), Some(_)) = (named, reset) {
+                        let mut state = shared.lock();
+                        if let Err(problem) = state.engine.peer_reset(id) {
+                            state.violations.push(problem);
+                        }
+                        state.decoders.remove(&named);
+                        drop(state);
+                        shared.bump();
+                        return;
+                    }
+                }
             }
             continue;
         }
@@ -680,8 +866,19 @@ async fn read<T: Stream>(
             read = stream.read(&mut buffer[..room]) => match read {
                 Ok(0) => {
                     let mut state = shared.lock();
-                    if let Named::Conversation(id) = named {
-                        state.engine.peer_ended(id);
+                    // Every whole frame the engine wanted has been given it; bytes left over are
+                    // a frame the stream ended part-way through, which is unreadable.
+                    let cut = state
+                        .decoders
+                        .get(&named)
+                        .is_some_and(|decoder| decoder.buffered() > 0);
+                    let ended = match named {
+                        _ if cut => state.engine.unreadable(named),
+                        Named::Conversation(id) => state.engine.peer_ended(id),
+                        Named::Control => state.engine.control_ended(),
+                    };
+                    if let Err(problem) = ended {
+                        state.violations.push(problem);
                     }
                     state.decoders.remove(&named);
                     drop(state);
@@ -699,8 +896,10 @@ async fn read<T: Stream>(
                         (held.as_ref().and_then(Stream::reset_by_peer), held.is_none())
                     };
                     let mut state = shared.lock();
-                    if let (Named::Conversation(id), Some(_)) = (named, reset) {
-                        state.engine.peer_reset(id);
+                    if let (Named::Conversation(id), Some(_)) = (named, reset)
+                        && let Err(problem) = state.engine.peer_reset(id)
+                    {
+                        state.violations.push(problem);
                     }
                     // A stream reset, or let go here, has nothing more to give. Otherwise the
                     // session has ended, and its frames already read are taken as it ends.

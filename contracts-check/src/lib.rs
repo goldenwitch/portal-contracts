@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The checker: reads a contract in its one encoding, which `spec/encoding.md` defines, and
-//! refuses any input that is not that encoding. It is a library of its own, with no I/O and no
+//! refuses input that is not that encoding. It is a library of its own, with no I/O and no
 //! async, so a minter, a build, or a member loading its key can use it without a runtime.
 //!
 //! - [`read`] takes a contract's bytes and returns the [`Contract`], with the state machine of
 //!   each kind of conversation it defines, or the first rule the bytes break.
-//! - [`Draft`] describes machines in any form, and [`Draft::canonical`] turns it into the one
-//!   contract it means: it drops unreachable states, merges equivalent ones, numbers them, and
-//!   orders everything as the encoding asks.
+//! - [`Draft`] describes machines that need not be canonical, and [`Draft::canonical`] turns it
+//!   into the one contract it means: it drops unreachable states, merges equivalent ones, numbers
+//!   them, and orders everything as the encoding asks.
 //! - [`notation`] is a grammar for writing drafts by hand, for tests and tools. It is not part
 //!   of the contract: two writings of one contract read as the same bytes.
 #![no_std]
@@ -25,7 +25,7 @@ mod session;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-pub use bound::{Bound, FRAGMENT, longest_frame};
+pub use bound::{Bound, FRAGMENT, Unbounded, longest_frame};
 pub use canonical::{Canonical, Draft, DraftKind, DraftMessage, DraftState};
 pub use encoding::read;
 pub use session::{Session, Unfit};
@@ -35,7 +35,7 @@ pub use session::{Session, Unfit};
 pub enum Side {
     /// Side 0: the side that sends the message whose label comes first.
     Zero,
-    /// Side 1, which may send nothing.
+    /// Side 1, the other side, which need not send a message.
     One,
 }
 
@@ -106,12 +106,15 @@ impl Contract {
 
     /// The bound on what the library holds for a member holding `side`, under a community's
     /// settings, as `spec/bounds.md` gives it.
-    #[must_use]
-    pub fn bound(&self, side: Side, session: &Session) -> Bound {
+    ///
+    /// # Errors
+    ///
+    /// Refuses a contract whose numbers do not fit in 64 bits under these settings.
+    pub fn bound(&self, side: Side, session: &Session) -> Result<Bound, Unbounded> {
         bound::bound(self, side, session)
     }
 
-    /// The contract's encoding: two contracts are the same exactly when their encodings are.
+    /// The contract's encoding: two contracts are the same if and only if their encodings are.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -194,10 +197,10 @@ impl Machine {
     pub fn step(&self, from: usize, label: &str) -> Option<usize> {
         self.states
             .get(from)?
-            .moves
+            .transitions
             .iter()
-            .find(|m| m.label == label)
-            .map(|m| m.to)
+            .find(|t| t.label == label)
+            .map(|t| t.to)
     }
 }
 
@@ -205,32 +208,34 @@ impl Machine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     sender: Option<Side>,
-    moves: Vec<Move>,
+    transitions: Vec<Transition>,
 }
 
 impl State {
-    /// The side that may send in this state, or none for the end.
+    /// The side that sends in this state, or none for the end. For that side it is a sending
+    /// state, and for the other a receiving state.
     #[must_use]
     pub fn sender(&self) -> Option<Side> {
         self.sender
     }
 
-    /// The messages the state allows, in order of label, each with the state it leads to.
+    /// The state's transitions: the messages it allows, in order of label, each with the state it
+    /// leads to.
     #[must_use]
-    pub fn moves(&self) -> &[Move] {
-        &self.moves
+    pub fn transitions(&self) -> &[Transition] {
+        &self.transitions
     }
 
     /// Whether the state is the end: no message leaves it.
     #[must_use]
     pub fn is_end(&self) -> bool {
-        self.moves.is_empty()
+        self.transitions.is_empty()
     }
 }
 
-/// A message a state allows, and the state it leads to.
+/// A transition: a message a state allows, and the state it leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Move {
+pub struct Transition {
     /// The message's label.
     pub label: String,
     /// The number of the state it leads to.

@@ -4,7 +4,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use crate::{Contract, Error, Machine, Message, Move, Problem, Side, State, graph, is_name};
+use crate::{Contract, Error, Machine, Message, Problem, Side, State, Transition, graph, is_name};
 
 fn refuse<T>(rule: &'static str) -> Result<T, Error> {
     Err(Error::anywhere(Problem::Encoding(rule)))
@@ -156,7 +156,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         return refuse("bytes follow the contract");
     }
 
-    // Messages.
     if messages.is_empty() {
         return refuse("there is no message");
     }
@@ -171,7 +170,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
     }
     let mut used = vec![false; m];
 
-    // Kinds.
     if raw.is_empty() {
         return refuse("there is no kind");
     }
@@ -200,9 +198,9 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
             }
             states.push(State {
                 sender,
-                moves: moves
+                transitions: moves
                     .iter()
-                    .map(|&(msg, to)| Move {
+                    .map(|&(msg, to)| Transition {
                         label: messages[msg].label.clone(),
                         to,
                     })
@@ -309,8 +307,8 @@ fn opt(out: &mut Vec<u8>, value: Option<u32>) {
     }
 }
 
-/// Writes messages and machines in the encoding. They are assumed to be in canonical form
-/// already; reading the result checks that they are.
+/// Writes messages and machines in the encoding. They are assumed to be in canonical form;
+/// reading the result checks that they are.
 pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&u32_of(messages.len()));
@@ -339,8 +337,8 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
         text(&mut out, &kind.name);
         out.extend_from_slice(&u32_of(kind.states.len()));
         for state in &kind.states {
-            out.extend_from_slice(&u32_of(state.moves.len()));
-            for m in &state.moves {
+            out.extend_from_slice(&u32_of(state.transitions.len()));
+            for m in &state.transitions {
                 out.extend_from_slice(&u32_of(message_index(&m.label)));
                 out.extend_from_slice(&u32_of(m.to));
             }

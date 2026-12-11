@@ -9,9 +9,9 @@
 //!
 //! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
 //! whether to give it the stream's next frame. A conversation counts against its kind's limit
-//! until it has ended here, its journal has been taken, and its half of the stream has been
-//! ended or reset, and on the side that opened it also until its stream is done, which
-//! [`Engine::done`] reports. An opening that arrives while this side counts its kind at the limit
+//! until it has ended here, its journal has been taken, its half of the stream has been ended
+//! or reset, and its stream is done, which [`Engine::done`] reports; and, in a kind whose
+//! settling the application learns of, until the application has learned that it settled. An opening that arrives while this side counts its kind at the limit
 //! waits, unread past its first frame, until one of them has been let go.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -20,9 +20,6 @@ use std::fmt;
 use contracts_check::{Contract, Machine, Session, Side};
 
 pub use contracts_check::FRAGMENT;
-
-/// The most bytes a part takes on the wire beyond its values: its length and its tag.
-const PART_COST: u64 = 4;
 
 /// Which member did something, from this side's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,7 +56,7 @@ pub enum Stream {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// The start of a message of the stream's conversation. Its values follow, concatenated, in
-    /// [`Frame::Part`]s; a message whose values are all empty has none. The first frame on a
+    /// [`Frame::Part`]s; a message whose values total 0 bytes has none. The first frame on a
     /// conversation's stream is the message that opens it, which names its kind.
     Message {
         /// The kind of conversation this message opens, on the conversation's first message.
@@ -78,11 +75,11 @@ pub enum Frame {
         /// Why.
         reason: Vec<u8>,
     },
-    /// The sender grants credit for the receiver's messages in a conversation it paces: the
-    /// receiver may send messages up to this total, counted from the conversation's first.
+    /// The pacing side grants the paced side credit: the paced side may send messages up to
+    /// this total, counted from the conversation's first.
     Credit {
-        /// The total number of messages the receiver may send in it.
-        limit: u64,
+        /// The total number of messages the paced side may send in the conversation.
+        total: u64,
     },
     /// On a control stream: the sender has closed. It opens no more conversations, and lets
     /// those open end. Streams are not ordered with one another, so it says how many
@@ -102,7 +99,7 @@ pub enum Out {
     /// Write a frame on a stream. The first frame for a conversation this side opened is the
     /// one that opens its stream.
     Frame(Stream, Frame),
-    /// End this side's half of a conversation's stream, and let the stream go: whatever of the
+    /// End this side's half of a conversation's stream, and let the stream go: what of the
     /// peer's half still arrives is discarded.
     Finish(ConversationId),
     /// Reset a conversation's stream with the code the specification gives violations, 1.
@@ -188,8 +185,13 @@ pub enum Refusal {
     MayNotCancel(ConversationId),
     /// The reason is longer than the contract lets this side give; nothing was sent.
     ReasonTooLong(ConversationId),
+    /// The values do not fit the message's fields, in number or in size; nothing was sent.
+    ValuesDoNotFit(ConversationId),
     /// As many conversations of this kind are open as the contract allows; none was opened.
     AtLimit(String),
+    /// This side has opened as many streams as its session allows over its life; none was
+    /// opened.
+    OutOfStreams,
 }
 
 impl fmt::Display for Refusal {
@@ -221,8 +223,17 @@ impl fmt::Display for Refusal {
                     "the reason is too long to cancel conversation {id:?} with"
                 )
             }
+            Self::ValuesDoNotFit(id) => {
+                write!(
+                    f,
+                    "the values do not fit the message's fields in conversation {id:?}"
+                )
+            }
             Self::AtLimit(kind) => {
                 write!(f, "as many conversations of `{kind}` are open as may be")
+            }
+            Self::OutOfStreams => {
+                f.write_str("this side has opened as many streams as its session allows")
             }
         }
     }
@@ -247,6 +258,8 @@ pub enum SessionViolation {
     SecondClose,
     /// The peer's control stream carried bytes that do not read as frames.
     UnreadableControl,
+    /// The peer ended its control stream before sending its close.
+    ControlEndedBeforeClose,
 }
 
 impl fmt::Display for SessionViolation {
@@ -275,6 +288,9 @@ impl fmt::Display for SessionViolation {
                 f.write_str("the peer's control stream carried a conversation's frame")
             }
             Self::UnreadableControl => f.write_str("the peer's control stream was unreadable"),
+            Self::ControlEndedBeforeClose => {
+                f.write_str("the peer's control stream ended before its close")
+            }
         }
     }
 }
@@ -292,6 +308,7 @@ pub enum Granting {
 }
 
 /// A message of the peer's whose values are still arriving.
+#[derive(Clone, Debug)]
 struct Partial {
     to: usize,
     label: String,
@@ -300,6 +317,7 @@ struct Partial {
     total: u64,
 }
 
+#[derive(Clone, Debug)]
 struct Conversation {
     kind: usize,
     state: usize,
@@ -311,12 +329,15 @@ struct Conversation {
     pacing: Option<Pacing>,
     /// This side's frames of messages and cancellation not yet written.
     outgoing: VecDeque<Frame>,
-    /// Whether a frame has been written on the conversation's stream: its stream exists.
+    /// Whether the conversation's stream exists: a frame has been written on it, or it has been
+    /// reset.
     written: bool,
     /// The peer's message in progress.
     partial: Option<Partial>,
-    /// This side found a violation, so its stream ends with a reset.
+    /// The stream has been, or is to be, reset, by either side; this side does not end its half.
     reset: bool,
+    /// This side found a violation, and has yet to reset the stream.
+    reset_due: bool,
     /// This side has ended its half of the stream, or reset it.
     released: bool,
     /// The stream is done for this side, as the caller reported.
@@ -324,13 +345,16 @@ struct Conversation {
 }
 
 /// This side's messages, paced by the peer.
+#[derive(Clone, Debug)]
 struct Paced {
     window: u64,
     sent: u64,
-    limit: u64,
+    /// The credit total: how many messages this side may send in all.
+    total: u64,
 }
 
 /// The peer's messages, paced by this side.
+#[derive(Clone, Debug)]
 struct Pacing {
     window: u64,
     received: u64,
@@ -342,6 +366,7 @@ struct Pacing {
 
 /// An opening of the peer's that waits while this side counts its kind at the limit, and the
 /// frames of its stream given to the engine since.
+#[derive(Clone, Debug)]
 struct Parked {
     id: ConversationId,
     kind: usize,
@@ -349,6 +374,7 @@ struct Parked {
 }
 
 /// One member's side of a session.
+#[derive(Clone, Debug)]
 pub struct Engine {
     contract: Contract,
     me: Side,
@@ -363,8 +389,8 @@ pub struct Engine {
     parked: VecDeque<Parked>,
     /// Frames for this side's control stream not yet written.
     control: VecDeque<Frame>,
-    /// What this side does once the session has ended as a violation: all of it is done before
-    /// anything else.
+    /// What this side does once the session has ended as a violation, done before anything
+    /// else.
     last: VecDeque<Out>,
     /// Conversations whose credit has grown past what the peer has been told.
     credit_due: BTreeSet<ConversationId>,
@@ -384,7 +410,21 @@ pub struct Engine {
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
+    /// An opening that waited was taken, or a conversation settled, since the caller last asked.
+    news: bool,
+    /// How many streams this side can open for conversations over the session's life.
+    conversation_streams: u64,
+    /// The application's check of a message's values against the types it gives its fields.
+    check: Option<Check>,
+    /// The kinds whose conversations' settling the application learns of.
+    settling: BTreeSet<usize>,
+    /// Conversations that have settled, in order, for the application to learn of.
+    settled: VecDeque<ConversationId>,
 }
+
+/// An application's check of a message's values, by its label, against the types the
+/// application gives the message's fields: whether each value decodes as its type.
+pub type Check = fn(&str, &[Vec<u8>]) -> bool;
 
 impl Engine {
     /// An engine for side `me` of `contract`.
@@ -410,15 +450,60 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
+            news: false,
+            conversation_streams: u64::MAX,
+            check: None,
+            settling: BTreeSet::new(),
+            settled: VecDeque::new(),
         }
     }
 
+    /// Checks each message's values with `check`, the types the application gives its fields.
+    /// A message of the peer's whose values fail it is a violation this side found, found when
+    /// the message is received; one of this side's is refused, with nothing sent.
+    pub fn set_check(&mut self, check: Check) {
+        self.check = Some(check);
+    }
+
+    /// Whether the application's check, if any, passes these values.
+    fn passes(&self, label: &str, values: &[Vec<u8>]) -> bool {
+        self.check.is_none_or(|check| check(label, values))
+    }
+
+    /// Lets the application learn when conversations of `kind` settle ([`Engine::settled`]). A
+    /// conversation of the kind then counts against its limit until the application has learned
+    /// of it, or it ends without settling.
+    ///
+    /// # Errors
+    ///
+    /// A kind the contract does not have is refused.
+    pub fn learn_settled(&mut self, kind: &str) -> Result<(), Refusal> {
+        let index = self
+            .kind_index(kind)
+            .ok_or_else(|| Refusal::UnknownKind(kind.to_owned()))?;
+        self.settling.insert(index);
+        Ok(())
+    }
+
+    /// The next conversation to have settled, of the kinds the application learns of: its
+    /// stream is done, and neither side reset it. Each side then has ended the conversation and
+    /// taken its journal, so the peer has taken the end of the conversation from its journal.
+    pub fn settled(&mut self) -> Option<ConversationId> {
+        let id = self.settled.pop_front()?;
+        self.conversations.remove(&id);
+        self.admit_parked();
+        Some(id)
+    }
+
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
-    /// contract's precedence asks for: it writes a part of a message of a kind below others only
-    /// while what this side holds unacknowledged, with the part, leaves that room in the
-    /// session's window. Until it is given them, it keeps no room.
+    /// contract's precedence asks for: it holds back a part of a message of a kind below others
+    /// until what this side holds unacknowledged, with the part, leaves that room in the
+    /// session's window. Until it is given them, it keeps no room. It also refuses to open a
+    /// conversation once this side has opened `stream_total` streams, its control stream
+    /// among them; until it is given them, it sets no such number.
     pub fn set_session(&mut self, session: &Session) {
         self.window = session.session_window_bytes;
+        self.conversation_streams = session.stream_total.saturating_sub(1);
         self.reserves = self
             .contract
             .kinds()
@@ -484,7 +569,7 @@ impl Engine {
         let paced = machine.pace(self.me).map(|window| Paced {
             window: window.into(),
             sent: 0,
-            limit: window.into(),
+            total: window.into(),
         });
         let pacing = machine.pace(self.peer_side()).map(|window| Pacing {
             window: window.into(),
@@ -504,6 +589,7 @@ impl Engine {
             written: false,
             partial: None,
             reset: false,
+            reset_due: false,
             released: false,
             done: false,
         }
@@ -511,10 +597,10 @@ impl Engine {
 
     /// Whether this side counts as many conversations of a kind as its limit allows. A
     /// conversation counts for as long as the engine holds it: until it has ended here, its
-    /// journal has been taken, and its half of the stream has been ended or reset, and, for one
-    /// this side opened, also until its stream is done. A reset makes a stream done at once, so
-    /// counting only to done would let a peer that answers and resets keep its answers held
-    /// past the limit.
+    /// journal has been taken, its half of the stream has been ended or reset, and its stream is
+    /// done; and, in a kind whose settling the application learns of, until the application has
+    /// learned that it settled. A reset makes a stream done at once, so counting only to done
+    /// would let a peer that answers and resets keep its answers held past the limit.
     fn at_limit(&self, kind: usize) -> bool {
         let counted = self
             .conversations
@@ -600,8 +686,16 @@ impl Engine {
         if self.at_limit(index) {
             return Err(Refusal::AtLimit(kind.to_owned()));
         }
+        // A conversation counted in this side's close is one the peer waits for, so it opens
+        // only where Portal will give it a stream.
+        if self.next_mine >= self.conversation_streams {
+            return Err(Refusal::OutOfStreams);
+        }
         let lengths = lengths(&values);
-        let Some(to) = self.allowed(machine, 0, label, &lengths) else {
+        let Some(to) = self
+            .allowed(machine, 0, label, &lengths)
+            .filter(|_| self.passes(label, &values))
+        else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
                 label: label.to_owned(),
@@ -646,13 +740,20 @@ impl Engine {
         lengths: &[u64],
     ) -> Option<usize> {
         let to = machine.step(from, label)?;
-        let fields = &self.contract.message(label)?.fields;
-        let fit = fields.len() == lengths.len()
-            && fields
-                .iter()
-                .zip(lengths)
-                .all(|(&size, &length)| length <= u64::from(size));
-        fit.then_some(to)
+        self.fits(label, lengths).then_some(to)
+    }
+
+    /// Whether values of these lengths fit the message's fields, in number and within their
+    /// sizes.
+    fn fits(&self, label: &str, lengths: &[u64]) -> bool {
+        self.contract.message(label).is_some_and(|message| {
+            message.fields.len() == lengths.len()
+                && message
+                    .fields
+                    .iter()
+                    .zip(lengths)
+                    .all(|(&size, &length)| length <= u64::from(size))
+        })
     }
 
     /// Sends a message in a conversation where it is this side's move.
@@ -660,10 +761,11 @@ impl Engine {
     /// # Errors
     ///
     /// Refuses when the session is over or the conversation is unknown or has ended, and, with
-    /// nothing sent, when the peer paces this side and has granted no credit for the message.
-    /// When the message is not one the conversation's position allows, including when it is not
-    /// this side's move, the conversation ends as a violation this side found, the peer is told,
-    /// and the refusal says so.
+    /// nothing sent, when the values do not fit the message's fields, or when the peer paces this
+    /// side and has granted no credit for the message. When the message is not one the
+    /// conversation's state allows, including when this side does not send in that state, the
+    /// conversation ends as a violation this side found, the peer is told, and the refusal says
+    /// so.
     pub fn send(
         &mut self,
         id: ConversationId,
@@ -678,7 +780,7 @@ impl Engine {
         let state = &machine.states()[conversation.state];
         let mine = state.sender().map(|side| self.who(side)) == Some(Who::Me);
         let to = if mine {
-            self.allowed(machine, conversation.state, label, &lengths(&values))
+            machine.step(conversation.state, label)
         } else {
             None
         };
@@ -686,9 +788,13 @@ impl Engine {
             self.violate(id);
             return Err(Refusal::Violated(id));
         };
+        // Values that do not fit are the application's mistake, caught before anything leaves.
+        if !self.fits(label, &lengths(&values)) || !self.passes(label, &values) {
+            return Err(Refusal::ValuesDoNotFit(id));
+        }
         let conversation = self.conversations.get_mut(&id).expect("live");
         if let Some(paced) = &mut conversation.paced {
-            if paced.sent == paced.limit {
+            if paced.sent == paced.total {
                 return Err(Refusal::NoCredit(id));
             }
             paced.sent += 1;
@@ -703,6 +809,23 @@ impl Engine {
                 values,
             },
         );
+        Ok(())
+    }
+
+    /// Abandons an open conversation this side cannot keep to: it ends as a violation this
+    /// side found, and its stream is reset, as for a message its state does not allow. An
+    /// application that may cancel the conversation cancels it instead, which tells the peer
+    /// why.
+    ///
+    /// # Errors
+    ///
+    /// Refuses when the session is over, or the conversation is unknown or has ended.
+    pub fn abandon(&mut self, id: ConversationId) -> Result<(), Refusal> {
+        if self.over {
+            return Err(Refusal::SessionOver);
+        }
+        self.live(id)?;
+        self.violate(id);
         Ok(())
     }
 
@@ -747,7 +870,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Closes this side: it opens no more conversations, those already open go on to their
+    /// Closes this side: it opens no more conversations, those open go on to their
     /// ends, and the peer is told.
     pub fn close(&mut self) {
         if self.closed || self.over {
@@ -868,26 +991,56 @@ impl Engine {
         Err(problem)
     }
 
+    /// The peer ended its half of its control stream. A peer that has closed has nothing more to
+    /// say on it.
+    ///
+    /// # Errors
+    ///
+    /// Ending it before the peer's close leaves this side unable to learn how many conversations
+    /// the peer opened, so it is a violation of the session, which ends as [`Engine::receive`]
+    /// says.
+    pub fn control_ended(&mut self) -> Result<(), SessionViolation> {
+        if self.over || self.peer_closed.is_some() {
+            return Ok(());
+        }
+        self.fatal(Who::Me);
+        Err(SessionViolation::ControlEndedBeforeClose)
+    }
+
     /// The peer ended its half of a conversation's stream. A conversation that is open here
-    /// then cannot go on, so it ends as a violation this side found.
-    pub fn peer_ended(&mut self, id: ConversationId) {
+    /// then cannot go on, so it ends as a violation this side found. A stream of the peer's
+    /// ended before its first frame has arrived, and holds no conversation.
+    ///
+    /// # Errors
+    ///
+    /// A stream of the peer's past what its close allows is a violation of the session.
+    pub fn peer_ended(&mut self, id: ConversationId) -> Result<(), SessionViolation> {
         if self.over {
-            return;
+            return Ok(());
         }
         if self.is_open(id) {
             self.violate(id);
         }
+        self.arrived_empty(id)
     }
 
-    /// The peer reset a conversation's stream. A conversation that is open here ends as a
-    /// violation the peer found.
-    pub fn peer_reset(&mut self, id: ConversationId) {
+    /// The peer reset a conversation's stream. A conversation that is open here ends at once, as
+    /// a violation the peer found, and what of the stream was read and not yet given to it is
+    /// dropped. A stream of the peer's reset before its first frame has arrived, and holds no
+    /// conversation; an opening that waits is dropped.
+    ///
+    /// # Errors
+    ///
+    /// A stream of the peer's past what its close allows is a violation of the session.
+    pub fn peer_reset(&mut self, id: ConversationId) -> Result<(), SessionViolation> {
         if self.over {
-            return;
+            return Ok(());
         }
         if let Some(at) = self.parked.iter().position(|p| p.id == id) {
             self.parked.remove(at);
-            return;
+            // Its stream holds nothing of this side's to end, but the caller holds the stream.
+            self.last.push_back(Out::Finish(id));
+            return Ok(());
         }
         if self.is_open(id) {
             self.end(
@@ -900,25 +1053,83 @@ impl Engine {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.outgoing.clear();
             conversation.partial = None;
+            conversation.reset = true;
+            conversation.reset_due = false;
+            conversation.written = true;
+            // A reset makes the stream done at once; Portal has nothing more to report of it.
+            conversation.done = true;
+            if conversation.released {
+                self.forget(id);
+            }
         }
+        self.arrived_empty(id)
     }
 
-    /// The stream of a conversation this side opened is done, as Portal reports. The
-    /// conversation stops counting against its kind's limit.
+    /// A stream of the peer's that ended or was reset before its first frame: it has arrived,
+    /// so a close that counts it can be met, and it holds no conversation.
+    fn arrived_empty(&mut self, id: ConversationId) -> Result<(), SessionViolation> {
+        if id.opener == Who::Me || self.given(id) {
+            return Ok(());
+        }
+        if self.peer_closed.is_some_and(|opened| id.number >= opened) {
+            let problem = SessionViolation::OpenedAfterClose(id);
+            self.fatal(Who::Me);
+            return Err(problem);
+        }
+        self.seen(id.number);
+        // No conversation will end this side's half, so it is ended here: a stream left open
+        // keeps the session from ending.
+        self.last.push_back(Out::Finish(id));
+        Ok(())
+    }
+
+    /// Whether, since the last call, an opening that waited was taken or a conversation settled.
+    /// Either can happen in [`Engine::transmit`] with nothing to write, and a caller whose
+    /// readers or application wait on them tells them.
+    pub fn take_news(&mut self) -> bool {
+        std::mem::take(&mut self.news)
+    }
+
+    /// Whether this side has frames of a conversation it has not yet written.
+    #[must_use]
+    pub fn has_unwritten(&self, id: ConversationId) -> bool {
+        self.conversations
+            .get(&id)
+            .is_some_and(|c| !c.outgoing.is_empty())
+    }
+
+    /// The stream of a conversation is done, as Portal reports. Once the conversation has been
+    /// let go here, it stops counting against its kind's limit, or, where the application learns
+    /// of its kind's settling and neither side reset the stream, it has settled.
     pub fn done(&mut self, id: ConversationId) {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.done = true;
             if conversation.released {
-                self.conversations.remove(&id);
+                self.forget(id);
             }
+        }
+    }
+
+    /// A conversation let go here whose stream is done: it settles, or stops counting.
+    fn forget(&mut self, id: ConversationId) {
+        let conversation = &self.conversations[&id];
+        if !conversation.reset && conversation.written && self.settling.contains(&conversation.kind)
+        {
+            if !self.settled.contains(&id) {
+                self.settled.push_back(id);
+                self.news = true;
+            }
+        } else {
+            self.conversations.remove(&id);
+            self.admit_parked();
         }
     }
 
     /// Whether to give the engine the next frame of a conversation's stream: the stream's
     /// conversation has not ended here, and its journal holds no entry for a message of the
     /// peer's, or a message of the peer's is in progress; or it has ended, and what still
-    /// arrives is discarded. An opening that waits for its kind's count to fall reads nothing
-    /// more until it is taken.
+    /// arrives is discarded. An opening that waits for its kind's count to fall is read no
+    /// further until it is taken.
     #[must_use]
     pub fn wants(&self, id: ConversationId) -> bool {
         match self.conversations.get(&id) {
@@ -935,9 +1146,20 @@ impl Engine {
         }
     }
 
+    /// Whether to give the engine `frame`, the next frame of a conversation's stream: where
+    /// [`Engine::wants`] says so, or where the frame is a `Credit` for a conversation this side
+    /// has taken. A credit does not wait behind a message of the peer's the application has yet
+    /// to take, or a paced side could wait for credit while its peer waits for it.
+    #[must_use]
+    pub fn wants_frame(&self, id: ConversationId, frame: &Frame) -> bool {
+        self.wants(id)
+            || (matches!(frame, Frame::Credit { .. })
+                && self.conversations.get(&id).is_some_and(|c| !c.released))
+    }
+
     /// Whether the engine still holds anything for a conversation's stream: the conversation,
-    /// until it has been let go here, or an opening that waits. Once it does not, nothing more
-    /// is read from the stream, and what was read of it ahead can be let go.
+    /// until it has been let go here, or an opening that waits. Once it does not, the stream is
+    /// read no further, and what was read of it ahead can be let go.
     #[must_use]
     pub fn holds(&self, id: ConversationId) -> bool {
         self.conversations.get(&id).is_some_and(|c| !c.released)
@@ -952,15 +1174,20 @@ impl Engine {
         if found_by == Who::Me {
             self.last
                 .push_back(Out::Frame(Stream::Control, Frame::Fatal));
-            let streams: Vec<ConversationId> = self
-                .conversations
-                .iter()
-                .filter(|(id, c)| !c.released && (id.opener == Who::Peer || c.written))
-                .map(|(id, _)| *id)
-                .chain(self.parked.iter().map(|p| p.id))
-                .collect();
-            self.last.extend(streams.into_iter().map(Out::Reset));
         }
+        // Portal's close lets open streams carry on, so each side resets what it holds: a stream
+        // left open would keep the session from ending.
+        let streams: Vec<ConversationId> = self
+            .conversations
+            .iter()
+            .filter(|(id, c)| {
+                let reset_already = c.reset && !c.reset_due;
+                !c.released && !reset_already && (id.opener == Who::Peer || c.written)
+            })
+            .map(|(id, _)| *id)
+            .chain(self.parked.iter().map(|p| p.id))
+            .collect();
+        self.last.extend(streams.into_iter().map(Out::Reset));
         if !self.session_closed {
             self.session_closed = true;
             self.last.push_back(Out::CloseSession);
@@ -1010,7 +1237,7 @@ impl Engine {
             if id.opener == Who::Peer && !self.given(id) {
                 return self.arrive(id, frame);
             }
-            // A frame for a conversation the engine has let go of.
+            // The conversation has been let go here; a frame that crossed its end changes nothing.
             return Ok(());
         };
         if conversation.ended {
@@ -1026,7 +1253,10 @@ impl Engine {
             Frame::Cancel { reason } => {
                 let most = self.machine(conversation).cancel(self.peer_side());
                 if most.is_some_and(|most| reason.len() <= most as usize) {
-                    self.conversations.get_mut(&id).expect("open").partial = None;
+                    // The peer will read nothing more of the conversation's.
+                    let conversation = self.conversations.get_mut(&id).expect("open");
+                    conversation.partial = None;
+                    conversation.outgoing.clear();
                     self.end(
                         id,
                         Position::Cancelled {
@@ -1038,7 +1268,7 @@ impl Engine {
                     self.violate(id);
                 }
             }
-            Frame::Credit { limit } => self.take_credit(id, limit),
+            Frame::Credit { total } => self.take_credit(id, total),
             Frame::Message { .. } | Frame::Close { .. } | Frame::Fatal => self.violate(id),
         }
         Ok(())
@@ -1098,6 +1328,7 @@ impl Engine {
         while let Some(at) = self.parked.iter().position(|p| !self.at_limit(p.kind)) {
             let parked = self.parked.remove(at).expect("found");
             self.admit(parked.id, parked.kind, parked.frames);
+            self.news = true;
         }
     }
 
@@ -1167,6 +1398,10 @@ impl Engine {
             values.push(partial.bytes[at..end].to_vec());
             at = end;
         }
+        if !self.passes(&partial.label, &values) {
+            self.violate(id);
+            return;
+        }
         self.advance(
             id,
             partial.to,
@@ -1180,11 +1415,11 @@ impl Engine {
 
     /// Credit the peer grants must grow, and stay within what it could have granted: its window
     /// beyond each message this side has sent.
-    fn take_credit(&mut self, id: ConversationId, limit: u64) {
+    fn take_credit(&mut self, id: ConversationId, total: u64) {
         let conversation = self.conversations.get_mut(&id).expect("open");
         match &mut conversation.paced {
-            Some(paced) if limit > paced.limit && limit <= paced.sent + paced.window => {
-                paced.limit = limit;
+            Some(paced) if total > paced.total && total <= paced.sent + paced.window => {
+                paced.total = total;
             }
             _ => self.violate(id),
         }
@@ -1211,28 +1446,28 @@ impl Engine {
     }
 
     /// Ends a conversation as a violation this side found. Its frames not yet written are
-    /// dropped, and its stream is reset once its journal has been taken. A conversation of this
-    /// side's whose opening has not been written keeps the opening, without its values, so that
-    /// the conversation has its stream and the peer learns of its end.
+    /// dropped, and its stream is reset at once: a reset needs nothing of the peer, so a peer in
+    /// violation cannot hold the stream, its slot, or room in the session's window. A
+    /// conversation of this side's whose stream does not exist yet still gets one, reset, so
+    /// that its number is used and the peer's count of this side's streams stays right.
     fn violate(&mut self, id: ConversationId) {
         self.end(id, Position::Violation { found_by: Who::Me });
         let conversation = self.conversations.get_mut(&id).expect("conversation");
-        let opening = match conversation.outgoing.front() {
-            Some(Frame::Message { opens: Some(_), .. }) => conversation.outgoing.pop_front(),
-            _ => None,
-        };
         conversation.outgoing.clear();
-        conversation.outgoing.extend(opening);
         conversation.partial = None;
         conversation.reset = true;
+        conversation.reset_due = true;
     }
 
     /// The next thing to do on the session's streams. After a violation of the session, what
-    /// ends it comes first; otherwise this side's control frames, then grants of credit, one for
-    /// each conversation with the total granted so far, then the end of each conversation's
-    /// stream whose conversation has ended and whose journal has been taken, then the
-    /// conversations' frames, a frame from each in turn, then the close of the session once both
-    /// sides have closed and the engine holds no conversation.
+    /// ends it comes first; otherwise this side's control frames, then the resets of
+    /// conversations this side found in violation, then the first output of the next of this
+    /// side's conversations whose stream does not exist yet, so that streams are opened in the
+    /// order of the conversations' numbers, then grants of credit, one for each conversation with
+    /// the total granted so far, then the end of each conversation's stream whose conversation
+    /// has ended and whose journal has been taken, then the conversations' frames, a frame from
+    /// each in turn, then the close of the session once both sides have closed and the engine
+    /// holds no conversation.
     pub fn transmit(&mut self) -> Option<Out> {
         if let Some(out) = self.last.pop_front() {
             return Some(out);
@@ -1242,6 +1477,20 @@ impl Engine {
         }
         if let Some(frame) = self.control.pop_front() {
             return Some(Out::Frame(Stream::Control, frame));
+        }
+        // A conversation's stream exists once it is written or the peer opened it; one of this
+        // side's that does not exist yet is reset in its turn among the openings.
+        let due = self
+            .conversations
+            .iter()
+            .find(|(id, c)| c.reset_due && (c.written || id.opener == Who::Peer))
+            .map(|(id, _)| *id);
+        if let Some(id) = due {
+            self.conversations.get_mut(&id).expect("found").reset_due = false;
+            return Some(Out::Reset(id));
+        }
+        if let Some(out) = self.first_of_next_stream() {
+            return Some(out);
         }
         while let Some(id) = self.credit_due.pop_first() {
             let Some(pacing) = self
@@ -1254,10 +1503,12 @@ impl Engine {
             };
             if pacing.granted > pacing.announced {
                 pacing.announced = pacing.granted;
+                let total = pacing.granted;
+                self.unacked = self.unacked.saturating_add(cost(&Frame::Credit { total }));
                 return Some(Out::Frame(
                     Stream::Conversation(id),
                     Frame::Credit {
-                        limit: pacing.granted,
+                        total: pacing.granted,
                     },
                 ));
             }
@@ -1281,29 +1532,31 @@ impl Engine {
         let id = self
             .conversations
             .iter()
-            .find(|(_, c)| !c.released && c.ended && c.journal.is_empty() && c.outgoing.is_empty())
+            .find(|(_, c)| {
+                !c.released
+                    && !c.reset_due
+                    && c.ended
+                    && c.journal.is_empty()
+                    && c.outgoing.is_empty()
+            })
             .map(|(id, _)| *id)?;
         let conversation = self.conversations.get_mut(&id).expect("found");
         conversation.released = true;
-        let out = if conversation.reset {
-            Out::Reset(id)
-        } else {
-            Out::Finish(id)
-        };
+        // A reset stream has ended both ways already.
+        let out = (!conversation.reset).then_some(Out::Finish(id));
         let written = conversation.written;
-        let forget = match id.opener {
-            Who::Peer => true,
-            Who::Me => conversation.done || !written,
-        };
-        if forget {
+        // A conversation counts until its stream is done, on both sides: each side can then learn
+        // that it settled. One that never had a stream has none to wait for.
+        if !written {
             self.conversations.remove(&id);
             self.admit_parked();
+        } else if conversation.done {
+            self.forget(id);
         }
-        if written {
-            Some(out)
-        } else {
-            // No frame of it was written, so the peer has no stream to end.
-            self.release()
+        match out {
+            Some(out) if written => Some(out),
+            // No stream to end, or one already reset.
+            _ => self.release(),
         }
     }
 
@@ -1311,18 +1564,47 @@ impl Engine {
     /// side holds unacknowledged, with the part, leaves the room its kind keeps.
     fn may_write(&self, conversation: &Conversation) -> bool {
         match conversation.outgoing.front() {
-            Some(Frame::Part(part)) => {
+            // Every frame of a message is held, so that no frame of a kind below fills the room
+            // kept for the kinds above. A credit or a cancel is not: each is small, and a
+            // conversation needs it to go on or to end.
+            Some(frame @ (Frame::Message { .. } | Frame::Part(_))) => {
                 let reserve = self.reserves.get(conversation.kind).copied().unwrap_or(0);
                 reserve == 0
                     || self
                         .unacked
-                        .saturating_add(PART_COST + part.len() as u64)
+                        .saturating_add(cost(frame))
                         .saturating_add(reserve)
                         <= self.window
             }
             Some(_) => true,
             None => false,
         }
+    }
+
+    /// The first output of the lowest-numbered of this side's conversations whose stream does
+    /// not exist yet: its opening, or, if this side found it in violation first, its reset. A
+    /// conversation's number is its stream's, so its stream is opened before those of the
+    /// conversations after it.
+    fn first_of_next_stream(&mut self) -> Option<Out> {
+        let id = self
+            .conversations
+            .iter()
+            .find(|(id, c)| id.opener == Who::Me && !c.written)
+            .map(|(id, _)| *id)?;
+        if !self.conversations[&id].reset_due && !self.may_write(&self.conversations[&id]) {
+            // Its opening is held for room; the streams after it wait, to keep their order.
+            return None;
+        }
+        let conversation = self.conversations.get_mut(&id).expect("found");
+        conversation.written = true;
+        if conversation.reset_due {
+            conversation.reset_due = false;
+            return Some(Out::Reset(id));
+        }
+        let frame = conversation.outgoing.pop_front()?;
+        self.cursor = Some(id);
+        self.unacked = self.unacked.saturating_add(cost(&frame));
+        Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
     /// The next frame of a conversation's, from the conversation after the one written last.
@@ -1333,15 +1615,13 @@ impl Engine {
             .iter()
             .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
             .chain(self.conversations.iter())
-            .find(|(_, c)| self.may_write(c))
+            .find(|(id, c)| (c.written || id.opener == Who::Peer) && self.may_write(c))
             .map(|(id, _)| *id)?;
         self.cursor = Some(id);
         let conversation = self.conversations.get_mut(&id).expect("found");
         let frame = conversation.outgoing.pop_front().expect("not empty");
         conversation.written = true;
-        if let Frame::Part(part) = &frame {
-            self.unacked = self.unacked.saturating_add(PART_COST + part.len() as u64);
-        }
+        self.unacked = self.unacked.saturating_add(cost(&frame));
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1372,6 +1652,12 @@ impl Engine {
         entry
     }
 
+    /// The last entry in a conversation's journal, without taking any.
+    #[must_use]
+    pub fn peek_last(&self, id: ConversationId) -> Option<&Entry> {
+        self.conversations.get(&id)?.journal.back()
+    }
+
     /// The conversations whose journals have entries waiting.
     #[must_use]
     pub fn journaled(&self) -> Vec<ConversationId> {
@@ -1389,7 +1675,7 @@ impl Engine {
         self.conversations
             .iter()
             .filter(|(_, c)| !c.ended)
-            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.limit))
+            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.total))
             .filter_map(|(id, c)| {
                 let state = &self.machine(c).states()[c.state];
                 (state.sender().map(|side| self.who(side)) == Some(Who::Me))
@@ -1441,11 +1727,25 @@ impl Engine {
         self.conversations.get(&id).is_some_and(|c| !c.ended)
     }
 
+    /// The side of the contract this engine holds.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        self.me
+    }
+
     /// The kind of a conversation, while the engine holds it.
     #[must_use]
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
         self.conversations.get(&id).map(|c| self.machine(c).name())
     }
+}
+
+/// The bytes a frame takes on its stream, its length included: what writing it adds to what
+/// this side holds unacknowledged.
+fn cost(frame: &Frame) -> u64 {
+    let mut bytes = Vec::new();
+    crate::wire::encode(frame, &mut bytes);
+    bytes.len() as u64
 }
 
 fn lengths(values: &[Vec<u8>]) -> Vec<u64> {

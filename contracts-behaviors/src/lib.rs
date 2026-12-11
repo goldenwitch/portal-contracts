@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: BUSL-1.1
+//! The behavior layer: connects an application to the conversations a contract defines, as
+//! [the behavior proposal](../../proposals/behaviors.md) describes.
+//!
+//! - **Behaviors** carry the protocol into the world. Each is bound to a message the peer sends
+//!   in a kind of conversation, to the kind's ends, or to its conversations settling, and is
+//!   started, and not waited for, when that happens.
+//! - **Sources** carry the world into the protocol. Each is bound to sending states of this
+//!   side's in a kind, and is asked for a message while its conversation is in them and its
+//!   pacing allows one.
+//! - **A context** is a conversation's own data, which does not change: what the application
+//!   gave when it opened the conversation, or what it derived from the opening message. Each
+//!   binding of the conversation reads it.
+//!
+//! [`Bindings`] gathers them, refusing a set that leaves a sending state without a source, and
+//! [`Bindings::run`] runs them over a side started by the Portal adapter.
+#![forbid(unsafe_code)]
+
+mod bindings;
+mod running;
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+pub use bindings::{Bindings, Unbound};
+pub use running::Running;
+
+pub use contracts::Who;
+
+/// A future that runs on its own.
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// A message: its label, and a value for each of its fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub label: String,
+    pub values: Vec<Vec<u8>>,
+}
+
+impl Message {
+    /// A message with these values.
+    pub fn new(label: &str, values: Vec<Vec<u8>>) -> Self {
+        Self {
+            label: label.to_owned(),
+            values,
+        }
+    }
+}
+
+/// How a conversation ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The kind's end, reached by this message.
+    Finished(Message),
+    /// A side cancelled it, with this reason.
+    Cancelled { by: Who, reason: Vec<u8> },
+    /// A side found that the other, or its own application, broke the contract in it.
+    Violation { found_by: Who },
+    /// The session ended first.
+    Lost,
+}
+
+/// Why a source could not supply a message. Where the contract lets this side cancel the
+/// conversation, the reason goes to the peer, cut to the length the contract allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    pub reason: Vec<u8>,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the source failed: {}",
+            String::from_utf8_lossy(&self.reason)
+        )
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// What a source answers with.
+pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<Message, Failed>> + Send + 'a>>;
+
+/// Supplies this side's messages in a conversation, from the world.
+pub trait Source: Send + 'static {
+    /// The next message, for the conversation in `state`, one of the states the source is bound
+    /// to. It is asked again only once its answer has been written to the session, so at most
+    /// one message of this side's waits to be sent in a conversation.
+    fn next(&mut self, state: usize) -> Answer<'_>;
+}
+
+impl Source for Box<dyn Source> {
+    fn next(&mut self, state: usize) -> Answer<'_> {
+        (**self).next(state)
+    }
+}

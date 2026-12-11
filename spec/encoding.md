@@ -3,12 +3,13 @@
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding
 ([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
-A reader accepts a contract only in that encoding, and every rule below is a
-check it makes. Each rule has one of two reasons, given with it: it keeps the
-machines within the protocol layer's
+A reader MUST NOT accept a contract in another encoding, and each rule below
+is a check it makes. Each rule has one of two reasons, given with it: it keeps
+the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
-or it leaves each contract one encoding, so that two contracts with
-different encodings have different effects.
+or it leaves each contract one encoding, so that two contracts with different
+encodings have different effects: they differ in what a side is allowed to
+send, what it is required to accept, or when it is allowed to write.
 
 ## Encoding
 
@@ -28,46 +29,47 @@ kind     = Text(name) U32(n) state{n}
            U32(most)                           ; the kind's limit
            U32(b) U32(below){b}                ; kinds directly below this one
 
-state    = U32(c) move{c}
-move     = U32(message) U32(to)
+state      = U32(c) transition{c}
+transition = U32(message) U32(to)
 
 Opt(x)   = U8(0) / U8(1) x
 ```
 
-`x{n}` is `n` encodings of `x`, one after another. A `message` in a `move`
-is an index into the contract's messages, `to` is an index into its kind's
-states, and `below` is an index into the contract's kinds, each counted from
-0.
+`x{n}` is `n` encodings of `x`, one after another. A `message` in a
+`transition` is an index into the contract's messages, `to` is an index into
+its kind's states, and `below` is an index into the contract's kinds, each
+counted from 0.
 
 - A reader MUST consume the whole input, and MUST refuse an input that ends
   early, has bytes after the contract, or has an index out of range, a `U8`
   flag other than 0 or 1, or a side other than 0 or 1.
-- A reader MUST refuse an input that breaks any rule below.
+- A reader MUST refuse an input that breaks a rule below.
 
 ## Names
 
 A label and a kind's name are one or more bytes, each an ASCII letter, digit,
 or `_`. Names travel on a conversation's stream
-([conversations](conversations.md#frames)), so they are the only names a
-contract has. Kinds and messages are named separately: a kind and a message
-may share a name.
+([conversations](conversations.md#frames)), which is why a contract keeps
+them; it has no other names. Kinds and messages are named separately: a
+kind and a message may share a name.
 
 ## Messages and sides
 
 - Messages are in strictly ascending order of their labels, compared byte by
-  byte, where a label comes before any longer label it begins. So no two
-  share a label, and a label names one message in the whole contract, with one
-  side and one list of fields.
+  byte, where a label comes before a longer label it begins. So no two
+  messages share a label, and a label names one message in the contract, with
+  one side and one list of fields.
 - There is at least one message.
 - A message's `side` is the side that sends it. Message 0, the message whose
-  label comes first, is sent by side 0. A contract always has two sides, 0 and
-  1, and side 1 may send nothing. Without this rule, exchanging the two sides
-  would give a second encoding of one contract.
+  label comes first, is sent by side 0. A contract has two sides, 0 and 1,
+  even where side 1 sends no message. Without this rule, exchanging the two
+  sides would give a second encoding of one contract.
 - A field is its size: the most bytes its value may take. Values travel by
   position, so fields have no names. Every field has a size, so that every
   message has a largest size ([bounds](bounds.md)).
-- Each message is the message of some move. A message no move uses would
-  have no effect.
+- Each message is the message of at least one transition. A message no
+  transition uses
+  would have no effect.
 
 ## Kinds
 
@@ -77,88 +79,95 @@ may share a name.
 - A kind's states are numbered by their place in its list. A conversation of
   the kind starts in state 0.
 
-### States and moves
+### States and transitions
 
-- A state's moves are in strictly ascending order of their messages' indices,
-  so a state allows each label once.
-- All of a state's moves are messages of one side, the state's *sender*
+- A state's transitions are in strictly ascending order of their messages'
+  indices, so a state allows a label at most once.
+- A state's transitions are messages of one side, the state's *sender*. A
+  state is a *sending state* for its sender and a *receiving state* for the
+  other side
   ([*One sender per state*](../proposals/contracts.md#building-on-prior-art)).
-- A state with no moves is the kind's *end*. Every state MUST be able to reach
-  an end through moves
+- A state with no transitions is the kind's *end*. From every state, a
+  sequence of transitions MUST lead to a state with no transitions
   ([*End reachability*](../proposals/contracts.md#building-on-prior-art)).
   State 0 MUST NOT be an end: a conversation is opened by sending its first
   message.
 
+The library's ends (cancelled, violation, and lost) are not states, and take
+no part in these rules or the ones below.
+
 ### One machine for each kind
 
 Two states are *equivalent* when the same sequences of messages lead each of
-them to an end. The rules below leave each kind's conversations exactly one
-machine, and that machine one numbering
+them to a state with no transitions. Under the rules below, a kind's
+conversations have one machine, and that machine one numbering
 ([*One machine for each set of conversations*](../proposals/contracts.md#building-on-prior-art)):
 
 - **Minimal.** No two states of a kind are equivalent. So a kind has one end,
-  since any two ends are equivalent. A reader can check this by refining a
-  partition: start from the end and the other states as two classes, split
-  each class by the class of the state each of its states' messages leads
-  to, until no class splits; the kind is minimal when every class holds one
-  state.
+  since two ends are equivalent to each other. A reader can check this by
+  refining a partition: start from the end and the other states as two
+  classes, and split each class by the pairs (message, class of the state it
+  leads to) of each of its states' transitions, which also separates states
+  that allow different labels, until no class splits; the kind is minimal if
+  and only if each class holds one state.
 - **Numbered by structure.** A breadth-first walk from state 0, which takes a
-  state's moves in their order and numbers each state the first time it meets
-  it, numbers each state with its own index. So every state can be reached
-  from state 0, and a kind's states have one order.
+  state's transitions in their order and numbers each state the first time it
+  meets it, numbers each state with its own index. So each state can be
+  reached from state 0, and a kind's states have one order.
 
 ### Declarations
 
 - `reason`: the side may cancel conversations of the kind, with a reason of at
-  most `reason` bytes. A side without one may not cancel them.
+  most `reason` bytes. A side without one may not cancel them
+  ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
   this window ([conversations](conversations.md#credit)). A window is at least
-  1, and a side that is paced has a move of its own that leads to a state
-  other than the end. A side's first message never waits for credit, and the
-  peer can grant credit only once it has taken one of the side's messages, so
-  pacing a side each of whose messages ends the conversation would have no
-  effect.
+  1, and a side that is paced sends, in some state of the kind, a message
+  whose transition leads to a state other than the kind's end. A side's first message does not wait for credit, and
+  the peer cannot raise its grant before it has taken one of the side's
+  messages, so pacing a side each of whose messages ends the conversation
+  would have no effect.
 - `most`: at most this many conversations of the kind are open at once
   ([conversations](conversations.md#limits)). It is at least 1. Every kind
   has a limit, so that the conversations the library holds are bounded
   ([bounds](bounds.md)).
 - `below`: the kinds this kind takes precedence over directly
   ([conversations](conversations.md#precedence)). A kind takes precedence over
-  every kind it reaches through `below`, so:
+  the kinds it reaches through `below`, so:
   - each kind's `below` is in strictly ascending order, and does not hold the
     kind itself;
-  - no kind reaches itself through `below`;
+  - a kind does not reach itself through `below`;
   - `below` is the transitive reduction: a kind does not list a kind it also
-    reaches through another kind it lists, which would have no effect;
+    reaches through another kind it lists, which would have no effect.
 
 ## What a contract gives a session
 
-- A contract's identity is its encoding: two contracts are the same exactly
-  when their encodings are equal. The encoding is what a group's
+- A contract's identity is its encoding: two contracts are the same if and
+  only if their encodings are equal. The encoding is what a group's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
   carry, so `group_key` covers it.
 - A member holds side 0 or side 1. A conversation's position is the number of
   a state of its kind, or one of the library's ends, cancelled, violation, and
-  lost, which every kind has beside its machine
+  lost, which each kind has beside its machine
   ([conversations](conversations.md#journals)).
 
 ## Producing a contract
 
-This section is not normative. A contract can be produced from any
+This section is not normative. A contract can be produced from a
 description of deterministic machines in which each state has one sender and
 an end can be reached from each state, such as a grammar, by:
 
 1. dropping the states state 0 cannot reach;
 2. merging equivalent states, by the refinement above;
 3. numbering the states by the breadth-first walk;
-4. dropping the messages no move uses;
+4. dropping the messages no transition uses;
 5. naming side 0 the sender of the message, among those left, whose label
    comes first;
 6. reducing precedence to its transitive reduction.
 
 What remains is the contract's one encoding. A description whose machines are
 not deterministic, have a state with two senders, or have a state from which
-no end can be reached describes no contract.
+no end can be reached does not describe a contract.
 
 ## Test vector
 
@@ -174,7 +183,7 @@ of 2. `Done` comes first among the labels, so the answering side is side 0.
 | 2 | `Refuse` | 0 | none |
 | 3 | `Request` | 1 | one, of at most 64 bytes |
 
-| Kind `ask` | Sender | Moves |
+| Kind `ask` | Sender | Transitions |
 | --- | --- | --- |
 | state 0 | side 1 | `Request` → 1 |
 | state 1 | side 0 | `Done` → 2, `Part` → 1, `Refuse` → 2 |

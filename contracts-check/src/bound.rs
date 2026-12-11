@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The bound on what the library holds for a member, as `spec/bounds.md` gives it. The library
-//! holds the peer's bytes only for a slot: a conversation counted against its kind's limit, which
-//! holds at most one of the peer's messages or reasons and a frame read ahead of it; an opening
-//! that waits for its kind's count to fall, which holds its first frame; or the control stream,
-//! which holds a frame read ahead.
+//! holds each of the peer's bytes for a slot: a conversation counted against its kind's limit,
+//! which holds at most one of the peer's messages or reasons and a frame read ahead of it; an
+//! opening that waits for its kind's count to fall, which holds its first frame; or the control
+//! stream, which holds a frame read ahead.
 
 use crate::{Contract, Session, Side};
 
@@ -56,7 +56,22 @@ pub fn longest_frame(contract: &Contract) -> u64 {
     NUMBER + longest
 }
 
-pub(crate) fn bound(contract: &Contract, side: Side, session: &Session) -> Bound {
+/// A contract whose bound, under a community's settings, does not fit in 64 bits: a member does
+/// not run it, since a bound that large bounds nothing it could hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unbounded;
+
+impl core::fmt::Display for Unbounded {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the contract's bound does not fit in 64 bits under these settings")
+    }
+}
+
+pub(crate) fn bound(
+    contract: &Contract,
+    side: Side,
+    session: &Session,
+) -> Result<Bound, Unbounded> {
     let peer = side.other();
     let frame = longest_frame(contract);
     let weight = |label: &str| -> u64 {
@@ -72,21 +87,28 @@ pub(crate) fn bound(contract: &Contract, side: Side, session: &Session) -> Bound
         let message = machine
             .states()
             .iter()
-            .flat_map(|state| state.moves())
-            .map(|m| weight(&m.label))
+            .flat_map(|state| state.transitions())
+            .map(|t| weight(&t.label))
             .max()
             .unwrap_or(0);
         let reason = machine.cancel(peer).map_or(0, u64::from);
         let held = message.max(reason);
         largest_message = largest_message.max(held);
         let limit = u64::from(machine.limit());
-        slots = slots.saturating_add(limit);
-        most_held = most_held.saturating_add(limit.saturating_mul(held.saturating_add(frame)));
+        slots = slots.checked_add(limit).ok_or(Unbounded)?;
+        let each = held.checked_add(frame).ok_or(Unbounded)?;
+        most_held = limit
+            .checked_mul(each)
+            .and_then(|kind| most_held.checked_add(kind))
+            .ok_or(Unbounded)?;
     }
-    let others = session.stream_limit.saturating_add(1);
-    Bound {
+    let others = session.stream_limit.checked_add(1).ok_or(Unbounded)?;
+    Ok(Bound {
         largest_message,
-        slots: slots.saturating_add(others),
-        most_held: most_held.saturating_add(others.saturating_mul(frame)),
-    }
+        slots: slots.checked_add(others).ok_or(Unbounded)?,
+        most_held: others
+            .checked_mul(frame)
+            .and_then(|held| most_held.checked_add(held))
+            .ok_or(Unbounded)?,
+    })
 }

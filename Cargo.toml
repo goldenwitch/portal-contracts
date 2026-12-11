@@ -2,6 +2,7 @@
 members = [
     "contracts",
     "contracts-check",
+    "contracts-behaviors",
     "contracts-portal",
 ]
 resolver = "2"

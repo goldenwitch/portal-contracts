@@ -2,7 +2,7 @@
 //! Two engines joined as Portal joins them: a stream for each conversation, ordered and
 //! reliable each way, and a control stream for each side. Every frame goes through the wire
 //! format. A side reads a conversation's stream as its engine wants, and a stream is done for
-//! its opener once each side has ended its half, or once it is reset.
+//! each side once each side has ended its half, or once it is reset.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
@@ -203,13 +203,15 @@ impl Link {
                         pipe.from_opener.items.clear();
                         pipe.from_other.items.clear();
                         let id = Self::id(to, key);
-                        self.engine(to).peer_reset(id);
+                        if let Err(problem) = self.engine(to).peer_reset(id) {
+                            self.violations.push((to, problem));
+                        }
                     }
                 }
                 Out::CloseSession => self.closed.push(from),
             }
         }
-        // Report each stream done to its opener.
+        // Report each stream done to both sides.
         let done: Vec<(Side, u64)> = self
             .pipes
             .iter_mut()
@@ -220,8 +222,10 @@ impl Link {
             })
             .collect();
         for key in done {
-            let id = Self::id(key.0, key);
-            self.engine(key.0).done(id);
+            for side in [Side::A, Side::B] {
+                let id = Self::id(side, key);
+                self.engine(side).done(id);
+            }
         }
         // The other side reads what it wants.
         let keys: Vec<(Side, u64)> = self.pipes.keys().copied().collect();
@@ -238,9 +242,13 @@ impl Link {
                 if half.items.is_empty() {
                     break;
                 }
-                let wants = match to {
-                    Side::A => self.a.wants(id),
-                    Side::B => self.b.wants(id),
+                let engine = match to {
+                    Side::A => &self.a,
+                    Side::B => &self.b,
+                };
+                let wants = match half.items.front() {
+                    Some(Item::Frame(frame)) => engine.wants_frame(id, frame),
+                    _ => engine.wants(id),
                 };
                 if !first && !wants {
                     break;
@@ -262,7 +270,11 @@ impl Link {
                             self.violations.push((to, problem));
                         }
                     }
-                    Item::End => self.engine(to).peer_ended(id),
+                    Item::End => {
+                        if let Err(problem) = self.engine(to).peer_ended(id) {
+                            self.violations.push((to, problem));
+                        }
+                    }
                 }
             }
         }

@@ -36,7 +36,7 @@
 //! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
 //!   takes precedence over. A side keeps room in the session's window for each conversation of
 //!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). No kind
-//!   takes precedence over itself through any chain of these lines.
+//!   takes precedence over itself, directly or through a chain of these lines.
 //! - `pace kind side window`, below.
 //!
 //! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:

@@ -5,8 +5,10 @@ rules it is checked against, how conversations run on Portal streams, and the
 bound on what the library holds. They follow from the proposals, for
 [the protocol layer](../proposals/contracts.md) and
 [the behavior layer](../proposals/behaviors.md), and make their outcomes
-normative. Where a document and a proposal differ, the proposal says what is
-intended, and the document is corrected.
+normative. The proposals hold the intentions, the outcomes, and the decisions
+behind the mechanism; these documents hold its rules, and a proposal points
+here rather than restating them. Where a rule here differs from a proposal's
+outcome or decision, the rule is corrected.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
 "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in these
@@ -40,12 +42,15 @@ when, and only when, they appear in all capitals, as shown here.
 - **End**: a kind's end, the one state no message leaves, or one of the
   library's ends, cancelled, violation, and lost.
 - **Journal**: a conversation's record, on one side, of each position it
-  enters.
+  enters, which the application takes in order; an entry taken leaves it.
+- **Done**: Portal reports a stream *done* for a side once each side has ended
+  its half and acknowledged the other's end, or once a reset has gone each
+  way. A side's streams *arrive* as Portal gives them to it.
 - **Session**: the Portal session
   ([Step 12](https://github.com/goldenwitch/portal/blob/main/spec/steps/12-session.md))
   the conversations run over, with its community's `[session]` settings:
-  `stream_limit`, `stream_total`, `stream_window_bytes`, and
-  `session_window_bytes`.
+  `stream_limit`, `stream_total`, `stream_window_bytes`,
+  `session_window_bytes`, and `rejoin_budget_seconds`.
 
 ## Not yet specified
 

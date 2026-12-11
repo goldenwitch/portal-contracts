@@ -282,7 +282,7 @@ fn reach<'g>(
     seen
 }
 
-/// Which rules can match no messages at all, as the least fixed point over the rules.
+/// Which rules can match an empty sequence of messages, as the least fixed point over the rules.
 fn nullable<'g>(bodies: &BTreeMap<&'g str, &'g Expr>) -> BTreeMap<&'g str, bool> {
     let mut known: BTreeMap<&str, bool> = bodies.keys().map(|name| (*name, false)).collect();
     loop {
@@ -484,13 +484,16 @@ impl<'g> Rules<'g> {
                     at + 1,
                     DraftState {
                         name: String::new(),
-                        moves: Vec::new(),
+                        transitions: Vec::new(),
                     },
                 );
                 ends.resize(at + 1, false);
             }
             ends[at] = moves.is_empty();
-            states[at] = DraftState { name, moves };
+            states[at] = DraftState {
+                name,
+                transitions: moves,
+            };
         }
 
         // A machine with a problem in its states is not what the grammar meant, so whether its
@@ -499,10 +502,11 @@ impl<'g> Rules<'g> {
             return Err(errors);
         }
 
-        // An end must be reachable from each state; walk back from the ends.
+        // A state from which no end can be reached describes a conversation that cannot finish,
+        // which the encoding refuses; finding it here names the state in the writing.
         let mut back: Vec<Vec<usize>> = alloc::vec![Vec::new(); states.len()];
         for (from, state) in states.iter().enumerate() {
-            for (_, to) in &state.moves {
+            for (_, to) in &state.transitions {
                 back[*to].push(from);
             }
         }

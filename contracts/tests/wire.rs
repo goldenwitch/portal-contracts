@@ -29,7 +29,7 @@ fn frames() -> Vec<Frame> {
         Frame::Cancel {
             reason: b"enough".to_vec(),
         },
-        Frame::Credit { limit: 1 << 40 },
+        Frame::Credit { total: 1 << 40 },
         Frame::Close { opened: 300 },
         Frame::Fatal,
     ]
@@ -156,7 +156,7 @@ fn the_longest_frame_a_contract_allows_bounds_what_its_sides_send() {
         Frame::Cancel {
             reason: vec![0; 32],
         },
-        Frame::Credit { limit: u64::MAX },
+        Frame::Credit { total: u64::MAX },
         Frame::Close { opened: u64::MAX },
     ] {
         let mut stream = Vec::new();

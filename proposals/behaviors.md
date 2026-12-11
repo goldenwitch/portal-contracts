@@ -7,10 +7,11 @@ outcomes, and is judged by them.
 ## Purpose
 
 The behavior layer is where developers connect their application to the
-conversations a protocol defines. It sits on the protocol layer, which
-[its own proposal](contracts.md) describes: the protocol layer manages the
-complexity of each conversation and holds both sides to the protocol, and the
-behavior layer connects what the protocol does to what the application does.
+conversations a protocol defines. It sits on the protocol layer, which [its
+own proposal](contracts.md) describes: the protocol layer carries each
+conversation, its framing, pacing, cancellation, and precedence, and holds
+both sides to the protocol, and the behavior layer connects what the protocol
+does to what the application does.
 
 It does so through two bindings, one for each direction:
 
@@ -25,12 +26,14 @@ It does so through two bindings, one for each direction:
 
 Both are disjoint from the state machine. The protocol layer decides each
 transition. Behaviors do not act on the protocol, and sources act on it by
-supplying messages, which the protocol layer checks before it moves.
+supplying messages, which the protocol layer checks before the conversation
+changes state.
 
 Where the effects of behaviors must happen in an order, or must be put
 together, that order lives with the developer and the protocol, such as in a
 message that carries its offset in a file. The library starts behaviors in the
-order of the journal, and promises nothing about the order they finish in.
+order of the journal, and promises nothing about the order they finish in,
+except in a kind the application takes in order (*Fired and forgotten*).
 
 The protocols of [the protocol layer's proposal](contracts.md#what-it-is-for),
 remote control and remote screen, are written as behaviors and sources on this
@@ -38,56 +41,65 @@ layer.
 
 ## What it builds on
 
-The behavior layer builds on what
-[the protocol layer offers it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer):
-a journal for each conversation of the transitions it makes, asking a source
-for a message where this side moves, granting credit, and opening, cancelling,
-and closing. It does not depend on how the protocol layer reads, frames,
-paces, or checks. A conversation's states are those of its kind's machine,
-numbered by their place in it
+The behavior layer builds on what [the protocol layer offers
+it](contracts.md#what-the-protocol-layer-offers-the-behavior-layer): a journal
+for each conversation of the transitions it makes, asking a source for a
+message in this side's sending states, granting credit, and opening,
+cancelling, and closing. It does not depend on how the protocol layer reads,
+frames, paces, or checks. A conversation's states are those of its kind's
+machine, numbered by their place in it
 ([*Decisions*](contracts.md#contracts-are-their-machines-in-one-encoding)).
 
 ## The model
 
 Because each state has one side that may send, each state is one of two kinds
-for a side: this side's move, or the peer's. The bindings follow that split.
+for a side: a sending state, where this side sends, or a receiving state,
+where the peer does. The bindings follow that split.
 
 - **A behavior** is bound to a message a kind of conversation receives, or to
-  one of its ends, and is started when the conversation receives that message or
-  ends that way, with the message. It binds to the message rather than to the
-  state the message leads to, because a state a loop returns to is entered again
-  for each message on the loop, whichever message it was. The library gives
-  behaviors no state to share: what a behavior needs comes in its message, or is
-  in the world.
-- **A source** is bound to states of a kind of conversation where this side
-  moves. It is created when the conversation enters the first of them, from the
-  message that led there, or, where that is the conversation's initial state,
-  from what the application gave when it opened the conversation, such as the
-  command a user typed. It is asked for the next message while the conversation
-  is in them and its pacing allows one; it answers with a message the state
-  allows. It is dropped when the conversation leaves those states or ends. A
-  source is where state that lasts across messages lives, such as the program
-  whose output it reads.
-- **A window** is a behavior bound to a selection over a conversation's journal,
-  such as the newest entry for a message, rather than to each message, together
-  with a trigger that says when the selection fires next: when its previous run
-  finishes, on a timer, or after a number of entries. Entries the window passes
-  over are consumed, and their credit returns, without starting anything. A
-  window is local to this side: it changes which entries start behaviors, not
-  what the protocol does, so it is written in the application and not in the
-  contract. A window whose trigger is its previous run finishing is the one
-  binding whose behavior the behavior layer watches finish; the protocol layer
-  does not wait for it.
+  one of its ends, and is started when the conversation receives that message
+  or ends that way, with the message. It binds to the message rather than to
+  the state the message leads to, because a state a loop returns to is entered
+  again for each message on the loop, whichever message it was. The library
+  gives behaviors no state to share that changes: what a behavior needs comes
+  in its message, in its conversation's context, or is in the world.
+- **A source** is bound to sending states of a kind of conversation: states
+  where this side sends. It is created when the conversation enters the first
+  of them, from the message that led there, or, where that is the
+  conversation's initial state, from what the application gave when it opened
+  the conversation, such as the command a user typed. It is asked for the next
+  message while the conversation is in them and its pacing allows one; it
+  answers with a message the state allows. It is dropped when the conversation
+  enters a state of the peer's, or ends, and a source is created again, from
+  the message that led back, when the conversation returns to this side's
+  sending states. A source is where state that lasts across this side's
+  messages lives, such as the program whose output it reads.
+- **A context** is a conversation's own data, which does not change: what the
+  application gave when it opened the conversation, on the side that opens it,
+  or what the application derived from the opening message, on the side that
+  takes it, such as the disk a write names. Every binding of the conversation
+  can read it. It is what lasts across the peer's states, and since it does
+  not change, it adds no order between behaviors.
+- **A window** is a behavior bound to a selection over a conversation's
+  journal, such as the newest entry for a message, rather than to each
+  message, together with a trigger that says when the selection fires next:
+  when its previous run finishes, on a timer, or after a number of entries.
+  Entries the window passes over are consumed, and their credit returns,
+  without starting anything. A window is local to this side: it changes which
+  entries start behaviors, not what the protocol does, so it is written in the
+  application and not in the contract. A window whose trigger is its previous
+  run finishing is the one binding whose behavior the behavior layer watches
+  finish; the protocol layer does not wait for it.
 
 The ends of a conversation are the protocol's own and the library's,
 cancelled, violation, and lost.
 An end starts the behaviors bound to it and drops the conversation's source;
-behaviors already started run on, since the library does not stop a behavior
-it has started.
+behaviors started before it run on, since the library does not stop a
+behavior it has started.
 
 Four meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
-outside the states it moves in:
+outside its sending states:
 
 - **open** a conversation of a kind, with what the application gives it to
   begin with, which enters its initial state;
@@ -105,7 +117,7 @@ demonstration that shows it. An outcome is met when its demonstration passes.
 
 Behaviors attach to the messages a kind of conversation receives and to its
 ends, and are started when the conversation receives or reaches them. Sources
-attach to the states where this side moves, and are asked for a message
+attach to this side's sending states, and are asked for a message
 there.
 
 *Shown by:* a protocol whose application is written as behaviors, sources,
@@ -118,20 +130,35 @@ and a source bound to the loop's state is created once.
 
 The behavior layer starts the behaviors bound to an entry in the order of the
 journal, and does not wait for them, except where a window's trigger is its
-previous run finishing. A behavior that is slow, does not return, or fails,
+previous run finishing, and in a kind taken in order, below. A behavior that is slow, does not return, or fails,
 does not change the protocol's state: the library goes on reading, its
 conversation goes on, and so do the others. What a behavior's failure means
 for the protocol is for the developer to express, through a source or a
-meta-action, as for any other change in the world.
+meta-action, as for other changes in the world.
+
+A kind can instead be taken *in order*, chosen in the application's bindings
+and not in the contract, since it changes when this side takes its entries
+and not what the protocol does. A conversation of such a kind has its next
+journal entry taken once the behaviors its previous entry started, and the
+source it led to, have finished, so each binding sees what the ones before it
+did. Until then the peer's messages wait in Portal's stream window, as for any
+entry not yet taken, and the credit they would return waits with them. A
+behavior that does not finish then holds back its own conversation, and no
+other. An end the library records (cancelled, violation, or lost) is taken at
+once, with whatever entries are still before it: nothing more is owed in the
+conversation.
 
 *Shown by:* in conversations whose credit the library grants, a behavior that
 does not return, and one that fails, leave their conversations to reach the
-ends they would have reached otherwise.
+ends they would have reached otherwise. In a kind taken in order, slow
+behaviors finish in the order of their messages; a behavior that does not
+finish holds its peer to the credit already returned; and the conversation can
+still be cancelled.
 
 ### Asked, not pushed
 
 The protocol layer asks a source for a message when its conversation is in a
-state where this side moves and its pacing allows a message, and not before.
+sending state of this side and its pacing allows a message, and not before.
 So a source is asked for no more than its peer's credit allows, and on this
 side, at most one message per conversation waits to be sent.
 
@@ -141,13 +168,17 @@ queues no message it was not asked for.
 
 ### Paced by the world
 
-Where the protocol paces a conversation, the application can grant credit
-itself, so that the peer's pace follows what the application has done in the
-world. Unless it does, the library grants credit as it starts behaviors.
+Where the protocol paces a conversation, a behavior bound to a message of the
+kind can return that message's credit when the behavior finishes, so that the
+peer's pace follows what the application has done in the world. The binding
+chooses this, for the kind. Unless it does, the library grants credit as it
+starts behaviors. A behavior that returns credit when it finishes is, with a
+window whose trigger is its previous run, one whose finish the behavior layer
+watches; the protocol layer does not wait for it.
 
-*Shown by:* a receiver that grants credit as slow work it started completes
-paces its sender to that work; the same receiver, leaving credit to the
-library, is sent messages as fast as it starts behaviors.
+*Shown by:* a receiver whose behaviors return credit as the slow work they do
+finishes paces its sender to that work; the same receiver, leaving credit to
+the library, is sent messages as fast as it starts behaviors.
 
 ### Windows
 
@@ -167,8 +198,8 @@ a run for each.
 
 ### Complete before running
 
-Before a session starts, the library checks that each state where this side
-moves has a source bound to it, and reports each that does not, naming the
+Before a session starts, the library checks that each of this side's sending
+states has a source bound to it, and reports each that does not, naming the
 state: without one, the conversation would stop there. Each message a source
 supplies is checked against its state: for typed sources this is checked
 before the session, from their types; for untyped sources the protocol layer
@@ -190,33 +221,47 @@ conversation, and no other; where the protocol lets this side cancel, the
 peer sees a cancellation, and otherwise a violation, since this side cannot
 keep to the protocol.
 
-*Shown by:* a source that does not answer holds back its own conversation, while
-others proceed and the member keeps reading; a source that fails ends its
-conversation and no other; in a conversation this side may cancel, a source
-dropped mid-conversation, including by a task cancelled while it awaits,
-reaches the peer as a cancellation, and in one it may not, as a violation.
+*Shown by:* a source that does not answer holds back its own conversation,
+while others proceed and the member keeps reading; a source that fails ends
+its conversation and no other; in a conversation this side may cancel, a
+source dropped mid-conversation, including by a task cancelled while it
+awaits, reaches the peer as a cancellation, and in one it may not, as a
+violation.
 
 ### Ends can be bound
 
 Each way a conversation ends, the library's ends included, is a point a
 behavior can be bound to, so an application acts on a cancellation, a
-violation, or a lost peer where it acts on a finish.
+violation, or a lost peer where it acts on a finish. A conversation that
+*settles*, whose stream ended without a reset so that the peer took an end
+of it ([spec](../spec/conversations.md#settling)), is a further point, after
+its end, for what must wait until the peer is done with the conversation,
+such as letting go of what it used. Settling does not say which end the peer
+took; where a side must know the peer had a particular message, the protocol
+says so with an acknowledgement.
 
 *Shown by:* behaviors bound to each end are started when their conversations
 end that way, in each of the demonstrations of
-[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine).
+[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine);
+a behavior bound to settling is started after the peer has taken the end, and
+not for a conversation whose stream was reset or that was lost.
 
 ### Typed
 
 Opted into by an application, for the bindings it makes. Behaviors receive
 values of the application language's own types, sources supply them, and a
 mismatch between those types and the contract is reported when they are bound,
-before the session carries a message for them. An application that does not
-opt in works with the contract's values directly.
+before the session carries a message for them. A value of the peer's that does
+not decode as its type, such as 3 bytes for a `u64`, is a violation this side
+found, found when the message is received
+([spec](../spec/conversations.md#checking-values)). An application that does
+not opt in works with the contract's values directly.
 
 *Shown by:* typed behaviors and sources whose types match the contract are
 accepted and run; ones whose types do not match are refused when they are
-bound; untyped behaviors receive the same messages as values.
+bound; a message whose value does not decode ends its conversation as a
+violation this side found, and starts no behavior for the message; untyped
+behaviors receive the same messages as values.
 
 ## Building on prior art
 
@@ -241,13 +286,13 @@ session types. Where the work below is cited in detail, it is from the
 - **Actors and supervision,** where a failing piece of work ends without
   taking down the rest, such as Erlang/OTP.
 - **Drop as a protocol event.** Typestate can forbid a wrong move but cannot
-  make a conversation finish, because Rust's types are affine. Each Rust
-  session-type library had to decide what a dropped endpoint means. `sesh` and
-  MultiCrusty make it a cancellation the peer observes (Kokke 2019;
-  Lagaillardie et al. 2022); `session_types` and `par` panic, and `dialectic`
-  records it at run time. Rumpsteak instead requires an end token on the
-  success path at compile time, and Ferrite enforces linearity through its
-  embedding, up to a panic.
+  make a conversation finish, because Rust's types are affine. The Rust
+  session-type libraries the survey covers each had to decide what a dropped
+  endpoint means. `sesh` and MultiCrusty make it a cancellation the peer
+  observes (Kokke 2019; Lagaillardie et al. 2022); `session_types` and `par`
+  panic, and `dialectic` records it at run time. Rumpsteak instead requires an
+  end token on the success path at compile time, and Ferrite enforces
+  linearity through its embedding, up to a panic.
 
 The outcomes build on this work. One goes beyond it, and owes its own
 argument: the survey found no library or paper that analyses an async task

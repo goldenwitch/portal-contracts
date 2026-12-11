@@ -56,7 +56,7 @@ fn a_flooding_peer_stays_within_the_bound() {
     let compiled = support::compile(CONTRACT);
     let desk = support::side(&compiled, "desk");
     let contract = compiled.into_contract();
-    let bound = contract.bound(desk, &Session::default());
+    let bound = contract.bound(desk, &Session::default()).expect("bounded");
     let mut engine = Engine::new(contract, desk);
 
     // Two commands, whose peer sends ten outputs into each without waiting, and five notes,

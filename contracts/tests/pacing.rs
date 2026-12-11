@@ -109,7 +109,7 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
             Some(Out::Frame(
                 Stream::Conversation(id),
                 Frame::Credit {
-                    limit: 2 * u64::from(window)
+                    total: 2 * u64::from(window)
                 }
             ))
         );
@@ -118,7 +118,7 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
             .receive(
                 Stream::Conversation(theirs),
                 Frame::Credit {
-                    limit: 2 * u64::from(window),
+                    total: 2 * u64::from(window),
                 },
             )
             .expect("credit");
@@ -190,7 +190,7 @@ fn a_peer_that_sends_past_its_credit_ends_the_conversation() {
 
 #[test]
 fn credit_must_grow_within_the_window_and_only_for_a_paced_side() {
-    for (limit, sent, ok) in [(2, 0, false), (3, 0, false), (3, 1, true), (4, 1, false)] {
+    for (total, sent, ok) in [(2, 0, false), (3, 0, false), (3, 1, true), (4, 1, false)] {
         let mut link = link(2);
         let (_, theirs) = run(&mut link);
         for _ in 0..sent {
@@ -199,12 +199,12 @@ fn credit_must_grow_within_the_window_and_only_for_a_paced_side() {
                 .expect("sent");
         }
         link.b
-            .receive(Stream::Conversation(theirs), Frame::Credit { limit })
+            .receive(Stream::Conversation(theirs), Frame::Credit { total })
             .expect("a conversation's matter");
         assert_eq!(
             !violated(&mut link.b, theirs),
             ok,
-            "limit {limit} after {sent}"
+            "total {total} after {sent}"
         );
     }
 
@@ -213,7 +213,7 @@ fn credit_must_grow_within_the_window_and_only_for_a_paced_side() {
     let id = desk
         .open("run_command", "Run", vec![b"yes".to_vec()])
         .expect("open");
-    desk.receive(Stream::Conversation(id), Frame::Credit { limit: 1 })
+    desk.receive(Stream::Conversation(id), Frame::Credit { total: 1 })
         .expect("a conversation's matter");
     assert!(violated(&mut desk, id));
 }
@@ -236,5 +236,38 @@ fn credit_is_settled_when_a_conversation_ends() {
         link.a.transmit(),
         Some(Out::Finish(id)),
         "no credit after the end"
+    );
+}
+
+#[test]
+fn a_credit_behind_a_message_not_yet_taken_still_reaches_the_paced_side() {
+    // Both sides send; `a` is paced with a window of one.
+    let mut link = Link::new(
+        "\
+kind talk = a:Say(x 1) reply
+reply = b:Back(x 1) talk / b:Bye
+limit talk 1
+pace talk a 1
+",
+        "a",
+        "b",
+    );
+    let id = link
+        .a
+        .open("talk", "Say", vec![b"1".to_vec()])
+        .expect("Say");
+    link.flow(Side::A);
+    // `b` answers before it takes `Say`, then takes it: its credit follows `Back`.
+    link.b
+        .send(flip(id), "Back", vec![b"2".to_vec()])
+        .expect("Back");
+    link.flow(Side::B);
+    journal(&mut link.b, flip(id));
+    link.run();
+    // `a` has `Back` waiting, not taken; the credit behind it lets `a` send its next `Say`.
+    assert_eq!(
+        link.a.send(id, "Say", vec![b"3".to_vec()]),
+        Ok(()),
+        "the credit was read past the message waiting to be taken"
     );
 }

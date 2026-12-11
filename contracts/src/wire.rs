@@ -9,7 +9,7 @@
 //! | 1   | opening message | kind, label, lengths                    |
 //! | 2   | part            | the rest of the body: 1 to 16384 bytes  |
 //! | 3   | cancel          | reason                                  |
-//! | 4   | credit          | limit                                   |
+//! | 4   | credit          | total                                   |
 //! | 5   | close           | opened                                  |
 //! | 6   | fatal           |                                         |
 //!
@@ -78,9 +78,9 @@ pub fn encode(frame: &Frame, out: &mut Vec<u8>) {
             body.push(CANCEL);
             bytes(&mut body, reason);
         }
-        Frame::Credit { limit } => {
+        Frame::Credit { total } => {
             body.push(CREDIT);
-            number(&mut body, *limit);
+            number(&mut body, *total);
         }
         Frame::Close { opened } => {
             body.push(CLOSE);
@@ -119,7 +119,7 @@ pub struct Decoder {
 
 impl Decoder {
     /// A decoder that refuses frames longer than `most` bytes, their length included, so that a
-    /// reader that holds `most` bytes of a stream always holds a whole frame.
+    /// reader that holds `most` bytes of a stream holds a whole frame.
     #[must_use]
     pub fn new(most: u64) -> Self {
         Self {
@@ -139,12 +139,42 @@ impl Decoder {
         self.buffer.len()
     }
 
+    /// Whether the bytes held make up at least one whole frame, or bytes that are not one.
+    #[must_use]
+    pub fn has_whole_frame(&self) -> bool {
+        !matches!(self.parse(), Ok(None))
+    }
+
     /// The next whole frame, if its bytes have all arrived.
     ///
     /// # Errors
     ///
     /// Returns why the bytes are not a frame; the stream cannot be read further.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, WireError> {
+        self.next_frame_if(|_| true)
+    }
+
+    /// As [`Decoder::next_frame`], taking the next whole frame only where `take` says to; a frame
+    /// it leaves stays next.
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::next_frame`].
+    pub fn next_frame_if(
+        &mut self,
+        take: impl FnOnce(&Frame) -> bool,
+    ) -> Result<Option<Frame>, WireError> {
+        match self.parse()? {
+            Some((frame, end)) if take(&frame) => {
+                self.buffer.drain(..end);
+                Ok(Some(frame))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The next whole frame and where it ends, taking nothing.
+    fn parse(&self) -> Result<Option<(Frame, usize)>, WireError> {
         let mut reader = Reader {
             bytes: &self.buffer,
             at: 0,
@@ -165,9 +195,7 @@ impl Decoder {
         if self.buffer.len() < end {
             return Ok(None);
         }
-        let frame = body(&self.buffer[start..end])?;
-        self.buffer.drain(..end);
-        Ok(Some(frame))
+        Ok(Some((body(&self.buffer[start..end])?, end)))
     }
 }
 
@@ -263,7 +291,7 @@ fn body(bytes: &[u8]) -> Result<Frame, WireError> {
             reason: reader.bytes()?,
         },
         CREDIT => Frame::Credit {
-            limit: reader.number()?,
+            total: reader.number()?,
         },
         _ => return Err(WireError::Malformed("an unknown tag")),
     };
