@@ -416,6 +416,13 @@ impl<S: Session> Contracted<S> {
         self.shared.lock().engine.kind_of(id).map(str::to_owned)
     }
 
+    /// Whether this side has frames of a conversation it has not yet written, as
+    /// [`Engine::has_unwritten`] says.
+    #[must_use]
+    pub fn has_unwritten(&self, id: ConversationId) -> bool {
+        self.shared.lock().engine.has_unwritten(id)
+    }
+
     /// The side of the contract this side holds.
     #[must_use]
     pub fn side(&self) -> Side {
@@ -534,8 +541,14 @@ async fn drive<S: Session>(
             state.engine.set_unacked(unacked);
             std::iter::from_fn(|| state.engine.transmit()).collect()
         };
+        // Taking the output can change more than the output: a conversation let go can admit an
+        // opening that waited, or settle. The other tasks are told.
+        let worked = !outs.is_empty();
         for out in outs {
             dispatch(&shared, &session, &control, &open, out);
+        }
+        if worked {
+            shared.bump();
         }
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { return },
@@ -705,6 +718,8 @@ async fn write<T: Stream>(
             Command::Write(bytes) => {
                 let written = stream.write_all(&bytes).await;
                 shared.lock().queued -= bytes.len() as u64;
+                // Room in the session's window can let a part that precedence held be written.
+                shared.bump();
                 if written.is_err() {
                     break;
                 }

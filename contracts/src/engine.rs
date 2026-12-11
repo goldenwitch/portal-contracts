@@ -1038,6 +1038,8 @@ impl Engine {
         }
         if let Some(at) = self.parked.iter().position(|p| p.id == id) {
             self.parked.remove(at);
+            // Its stream holds nothing of this side's to end, but the caller holds the stream.
+            self.last.push_back(Out::Finish(id));
             return Ok(());
         }
         if self.is_open(id) {
@@ -1075,7 +1077,18 @@ impl Engine {
             return Err(problem);
         }
         self.seen(id.number);
+        // No conversation will end this side's half, so it is ended here: a stream left open
+        // keeps the session from ending.
+        self.last.push_back(Out::Finish(id));
         Ok(())
+    }
+
+    /// Whether this side has frames of a conversation it has not yet written.
+    #[must_use]
+    pub fn has_unwritten(&self, id: ConversationId) -> bool {
+        self.conversations
+            .get(&id)
+            .is_some_and(|c| !c.outgoing.is_empty())
     }
 
     /// The stream of a conversation is done, as Portal reports. Once the conversation has been
