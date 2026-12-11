@@ -598,3 +598,44 @@ limit feed 1
         assert!(matches!(within(ended.recv()).await, Some(End::Finished(_))));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn in_a_kind_taken_in_order_a_source_waits_for_the_behaviors_before_it() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |_: &mut Bindings<()>, _| {},
+        |bindings: &mut Bindings<()>, compiled| {
+            let gate = gate.clone();
+            bindings.in_order("feed").on("feed", "Start", move |_, _| {
+                let gate = gate.clone();
+                async move { gate.acquire().await.expect("open").forget() }
+            });
+            feeds(&Arc::default(), &asked)(bindings, compiled);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    // `Start` leads to the feeder's sending state, and its behavior has not finished.
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    gate.add_permits(1);
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "an item, then Done");
+}
+
+#[tokio::test(start_paused = true)]
+async fn bindings_for_another_side_are_refused() {
+    let compiled = compile(FEED);
+    let asker = compiled.side("asker").expect("asker");
+    let feeder = compiled.side("feeder").expect("feeder");
+    let (a, _) = pair();
+    let side = Contracted::start(a, compiled.contract().clone(), asker, &Settings::default())
+        .await
+        .expect("asker");
+    let mut bindings = Bindings::<()>::new(compiled.contract(), feeder);
+    let items = compiled.state("feed", "items").expect("items");
+    bindings.source("feed", &[items], |_, _| Failing);
+    assert_eq!(bindings.run(side).err(), Some(vec![Unbound::OtherSide]));
+}

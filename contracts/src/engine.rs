@@ -9,9 +9,9 @@
 //!
 //! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
 //! whether to give it the stream's next frame. A conversation counts against its kind's limit
-//! until it has ended here, its journal has been taken, and its half of the stream has been
-//! ended or reset, and on the side that opened it also until its stream is done, which
-//! [`Engine::done`] reports. An opening that arrives while this side counts its kind at the limit
+//! until it has ended here, its journal has been taken, its half of the stream has been ended
+//! or reset, and its stream is done, which [`Engine::done`] reports; and, in a kind whose
+//! settling the application learns of, until the application has learned that it settled. An opening that arrives while this side counts its kind at the limit
 //! waits, unread past its first frame, until one of them has been let go.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -597,10 +597,10 @@ impl Engine {
 
     /// Whether this side counts as many conversations of a kind as its limit allows. A
     /// conversation counts for as long as the engine holds it: until it has ended here, its
-    /// journal has been taken, and its half of the stream has been ended or reset, and, for one
-    /// this side opened, also until its stream is done. A reset makes a stream done at once, so
-    /// counting only to done would let a peer that answers and resets keep its answers held
-    /// past the limit.
+    /// journal has been taken, its half of the stream has been ended or reset, and its stream is
+    /// done; and, in a kind whose settling the application learns of, until the application has
+    /// learned that it settled. A reset makes a stream done at once, so counting only to done
+    /// would let a peer that answers and resets keep its answers held past the limit.
     fn at_limit(&self, kind: usize) -> bool {
         let counted = self
             .conversations
@@ -1684,6 +1684,12 @@ impl Engine {
     #[must_use]
     pub fn is_open(&self, id: ConversationId) -> bool {
         self.conversations.get(&id).is_some_and(|c| !c.ended)
+    }
+
+    /// The side of the contract this engine holds.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        self.me
     }
 
     /// The kind of a conversation, while the engine holds it.

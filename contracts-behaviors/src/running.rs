@@ -265,6 +265,11 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             .contract
             .kind(&conversation.kind)
             .and_then(|machine| machine.cancel(me));
+        // In a kind taken in order, the source waits for the behaviors of the message that led
+        // to its state.
+        if self.bindings.kinds[&conversation.kind].in_order && conversation.running > 0 {
+            return;
+        }
         let generation = conversation.generation;
         let Some(slot) = conversation.slot.as_mut() else {
             return;

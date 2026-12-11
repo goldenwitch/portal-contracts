@@ -416,6 +416,12 @@ impl<S: Session> Contracted<S> {
         self.shared.lock().engine.kind_of(id).map(str::to_owned)
     }
 
+    /// The side of the contract this side holds.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        self.shared.lock().engine.side()
+    }
+
     /// The contract this side runs.
     #[must_use]
     pub fn contract(&self) -> Contract {

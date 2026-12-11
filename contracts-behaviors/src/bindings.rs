@@ -33,6 +33,8 @@ pub enum Unbound {
     NoSource { kind: String, state: usize },
     /// A sending state of this side's has more than one source.
     TwoSources { kind: String, state: usize },
+    /// The side to run over holds another contract, or the other side of this one.
+    OtherSide,
 }
 
 impl fmt::Display for Unbound {
@@ -55,6 +57,9 @@ impl fmt::Display for Unbound {
             Self::TwoSources { kind, state } => {
                 write!(f, "state {state} of `{kind}` has more than one source")
             }
+            Self::OtherSide => f.write_str(
+                "the side holds another contract, or the other side of the bindings' contract",
+            ),
         }
     }
 }
@@ -329,9 +334,14 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
     /// # Errors
     ///
     /// Refuses, before anything runs, bindings that leave a sending state of this side's without
-    /// exactly one source, or that the contract does not allow, reporting each.
+    /// exactly one source, that the contract does not allow, or that are for another contract or
+    /// side than `side` holds, reporting each.
     pub fn run<S: Session>(self, side: Contracted<S>) -> Result<Running<S, C>, Vec<Unbound>> {
-        let problems = self.problems();
+        let mut problems = self.problems();
+        // Bindings name kinds and number states; another contract's would match the wrong ones.
+        if side.contract() != self.contract || side.side() != self.side {
+            problems.push(Unbound::OtherSide);
+        }
         if !problems.is_empty() {
             return Err(problems);
         }
