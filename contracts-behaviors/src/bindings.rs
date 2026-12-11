@@ -287,7 +287,9 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
     }
 
     /// Derives the context of a conversation of `kind` the peer opens, from its opening message.
-    /// Without one, such a conversation's context is `C`'s default.
+    /// Without one, such a conversation's context is `C`'s default. It is called as the opening
+    /// is taken, before any binding of the conversation runs, so it does not call back into the
+    /// running bindings; one that panics ends its conversation, as a failed source does.
     pub fn context<F>(&mut self, kind: &str, derive: F) -> &mut Self
     where
         F: Fn(&Message) -> C + Send + Sync + 'static,

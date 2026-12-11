@@ -535,15 +535,17 @@ async fn drive<S: Session>(
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let outs: Vec<Out> = {
+        let (outs, news): (Vec<Out>, bool) = {
             let mut state = shared.lock();
             let unacked = session.unacked().saturating_add(state.queued);
             state.engine.set_unacked(unacked);
-            std::iter::from_fn(|| state.engine.transmit()).collect()
+            let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
+            (outs, state.engine.take_news())
         };
-        // Taking the output can change more than the output: a conversation let go can admit an
-        // opening that waited, or settle. The other tasks are told.
-        let worked = !outs.is_empty();
+        // Taking the output can change more than the output: a conversation let go, even one
+        // with nothing to write, can admit an opening that waited, or settle. The other tasks are
+        // told.
+        let worked = !outs.is_empty() || news;
         for out in outs {
             dispatch(&shared, &session, &control, &open, out);
         }

@@ -4,6 +4,7 @@
 //! is in its states and its pacing allows one.
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use contracts::{ConversationId, Entry, Granting, Position, Refusal, Who};
@@ -21,12 +22,19 @@ struct Returned {
     source: Box<dyn Source>,
 }
 
-/// A conversation's source: which of its kind's sources it is, and the source itself, which is
-/// away while it is asked.
+/// A conversation's source: which of its kind's sources it is, and the source itself. It is
+/// made in the task that first asks it, so that making it, like asking it, can fail without
+/// stopping the runner, and is away while it is asked.
 struct Slot {
     binding: usize,
-    source: Option<Box<dyn Source>>,
+    source: Option<Made>,
     asking: Option<AbortHandle>,
+}
+
+enum Made {
+    /// Not yet made: what makes it, from the context and the message that led to its states.
+    Not(Box<dyn FnOnce() -> Box<dyn Source> + Send>),
+    Ready(Box<dyn Source>),
 }
 
 impl Drop for Slot {
@@ -46,6 +54,8 @@ struct Conversation<C> {
     generation: u64,
     /// The behaviors of a conversation taken in order that have not yet finished.
     running: usize,
+    /// It has ended, and is kept until it settles.
+    ended: bool,
 }
 
 impl<C> Conversation<C> {
@@ -56,6 +66,7 @@ impl<C> Conversation<C> {
             slot: None,
             generation: 0,
             running: 0,
+            ended: false,
         }
     }
 }
@@ -90,10 +101,15 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         while let Some(id) = side.settled() {
             if let Some(conversation) = self.conversations.remove(&id) {
                 for behavior in &self.kind(&conversation.kind).on_settled {
-                    tokio::spawn(behavior(conversation.context.clone()));
+                    let (behavior, context) = (behavior.clone(), conversation.context.clone());
+                    tokio::spawn(async move { behavior(context).await });
                 }
             }
         }
+        // One that ended and waits to settle, but that the engine has let go without settling
+        // (its stream reset after its end, or the session lost first), will not settle.
+        self.conversations
+            .retain(|id, c| !c.ended || side.kind_of(*id).is_some());
         for (id, state) in side.awaiting_me() {
             self.ask(side, answers, id, state);
         }
@@ -101,8 +117,8 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
 
     /// Whether a conversation taken in order is still busy with its previous entry: its
     /// behaviors running, or its source being asked. Where its journal ends with an end the
-    /// library records (cancelled, a violation, or lost), the rest is taken at once: nothing
-    /// more is owed in the conversation.
+    /// library records (cancelled, a violation, or lost), or the session is over, the rest is
+    /// taken at once: nothing more is owed in the conversation.
     fn holds_back<S: Session>(&self, side: &Contracted<S>, id: ConversationId) -> bool {
         let Some(conversation) = self.conversations.get(&id) else {
             return false;
@@ -114,6 +130,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         self.kind(&conversation.kind).in_order
             && (conversation.running > 0 || asking)
             && !side.ends_without_message(id)
+            && !side.is_finished()
     }
 
     /// A behavior of a conversation taken in order finished.
@@ -131,7 +148,21 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             // A conversation the peer opened, seen for the first time.
             let Some(kind) = side.kind_of(id) else { return };
             let context = match (&self.kind(&kind).context, &message) {
-                (Some(derive), Some((_, opening))) => derive(opening),
+                (Some(derive), Some((_, opening))) => {
+                    // A derivation that panics ends its own conversation, and no other.
+                    match std::panic::catch_unwind(AssertUnwindSafe(|| derive(opening))) {
+                        Ok(context) => context,
+                        Err(_) => {
+                            let cancel = self
+                                .bindings
+                                .contract
+                                .kind(&kind)
+                                .and_then(|machine| machine.cancel(self.bindings.side));
+                            fail(side, id, cancel, Failed::default());
+                            C::default()
+                        }
+                    }
+                }
                 _ => C::default(),
             };
             self.conversations
@@ -169,7 +200,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                         conversation.generation += 1;
                         conversation.slot = Some(Slot {
                             binding,
-                            source: Some(make(context, led)),
+                            source: Some(Made::Not(Box::new(move || make(context, led)))),
                             asking: None,
                         });
                     }
@@ -183,12 +214,14 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         let settles = matches!(end, End::Finished(_) | End::Cancelled { .. });
         let kind = self.kind(&kind_name);
         for behavior in &kind.on_end {
-            tokio::spawn(behavior(context.clone(), end.clone()));
+            let (behavior, context, end) = (behavior.clone(), context.clone(), end.clone());
+            tokio::spawn(async move { behavior(context, end).await });
         }
         // The context lasts until the conversation settles, where something waits for that.
         let wait = settles && !kind.on_settled.is_empty();
         let conversation = self.conversations.get_mut(&id).expect("held");
         conversation.slot = None;
+        conversation.ended = true;
         if !wait {
             self.conversations.remove(&id);
         }
@@ -213,7 +246,10 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             .unwrap_or_default();
         let mut returning = Vec::new();
         for (behavior, returns) in behaviors {
-            let run = behavior(context.clone(), message.clone());
+            // Called in its own task, so that it neither runs under the runner's lock nor stops
+            // the runner if it panics.
+            let (behavior, context, message) = (behavior.clone(), context.clone(), message.clone());
+            let run = async move { behavior(context, message).await };
             let task = if kind.in_order {
                 let finished = self.finished.clone();
                 tokio::spawn(async move {
@@ -274,10 +310,18 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         let Some(slot) = conversation.slot.as_mut() else {
             return;
         };
-        let Some(mut source) = slot.source.take() else {
+        // At most one message of this side's waits to be sent in a conversation.
+        if side.has_unwritten(id) {
+            return;
+        }
+        let Some(made) = slot.source.take() else {
             return;
         };
         let asked = tokio::spawn(async move {
+            let mut source = match made {
+                Made::Not(make) => make(),
+                Made::Ready(source) => source,
+            };
             let answer = source.next(state).await;
             (source, answer)
         });
@@ -326,7 +370,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             && let Some(slot) = conversation.slot.as_mut()
         {
             slot.asking = None;
-            slot.source = Some(returned.source);
+            slot.source = Some(Made::Ready(returned.source));
         }
     }
 }

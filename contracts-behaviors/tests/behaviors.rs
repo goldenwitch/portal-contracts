@@ -639,3 +639,104 @@ async fn bindings_for_another_side_are_refused() {
     bindings.source("feed", &[items], |_, _| Failing);
     assert_eq!(bindings.run(side).err(), Some(vec![Unbound::OtherSide]));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_behavior_that_panics_before_its_future_stops_nothing_else() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<u8>, _| {
+            bindings
+                .on("feed", "Item", |which: Arc<u8>, _| {
+                    assert!(*which != 0, "a behavior that fails before its future");
+                    async {}
+                })
+                .on_end("feed", move |which, end| {
+                    let _ = ends.send((*which, end));
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker
+        .open("feed", start(1), 0)
+        .expect("open the failing one");
+    asker.open("feed", start(1), 1).expect("open the other");
+    let mut got = [
+        within(ended.recv()).await.expect("an end"),
+        within(ended.recv()).await.expect("an end"),
+    ];
+    got.sort_by_key(|(which, _)| *which);
+    assert!(got.iter().all(|(_, end)| matches!(end, End::Finished(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_binding_can_open_the_next_conversation() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let opener: Arc<std::sync::OnceLock<Arc<Running<Memory, u8>>>> = Arc::default();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<u8>, _| {
+            let opener = opener.clone();
+            bindings.on_end("feed", move |round, _| {
+                let _ = ends.send(*round);
+                if *round < 3 {
+                    let running = opener.get().expect("running").clone();
+                    running
+                        .open("feed", start(1), *round + 1)
+                        .expect("the next");
+                }
+                async {}
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    let asker = Arc::new(asker);
+    let _ = opener.set(asker.clone());
+    asker.open("feed", start(1), 1).expect("open");
+    for round in 1..=3 {
+        assert_eq!(within(ended.recv()).await, Some(round));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_panics_while_made_ends_its_own_conversation() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED_FEEDER_CANCELS,
+        |bindings: &mut Bindings<u8>, _| {
+            bindings.on_end("feed", move |which, end| {
+                let _ = ends.send((*which, end));
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            let asked = asked.clone();
+            bindings.source("feed", &[items], move |_, start: Message| {
+                assert!(start.values[0][0] != 0, "a source that cannot be made");
+                Feeder {
+                    left: start.values[0][0],
+                    asked: asked.clone(),
+                }
+            });
+        },
+    )
+    .await;
+    asker
+        .open("feed", start(0), 0)
+        .expect("open the failing one");
+    asker.open("feed", start(1), 1).expect("open the other");
+    let mut got = [
+        within(ended.recv()).await.expect("an end"),
+        within(ended.recv()).await.expect("an end"),
+    ];
+    got.sort_by_key(|(which, _)| *which);
+    assert!(matches!(got[0].1, End::Cancelled { by: Who::Peer, .. }));
+    assert!(matches!(got[1].1, End::Finished(_)));
+}

@@ -413,6 +413,8 @@ pub struct Engine {
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
+    /// An opening that waited was taken, or a conversation settled, since the caller last asked.
+    news: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
     /// The application's check of a message's values against the types it gives its fields.
@@ -451,6 +453,7 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
+            news: false,
             conversation_streams: u64::MAX,
             check: None,
             settling: BTreeSet::new(),
@@ -1083,6 +1086,13 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether, since the last call, an opening that waited was taken or a conversation settled.
+    /// Either can happen in [`Engine::transmit`] with nothing to write, and a caller whose
+    /// readers or application wait on them tells them.
+    pub fn take_news(&mut self) -> bool {
+        std::mem::take(&mut self.news)
+    }
+
     /// Whether this side has frames of a conversation it has not yet written.
     #[must_use]
     pub fn has_unwritten(&self, id: ConversationId) -> bool {
@@ -1110,6 +1120,7 @@ impl Engine {
         {
             if !self.settled.contains(&id) {
                 self.settled.push_back(id);
+                self.news = true;
             }
         } else {
             self.conversations.remove(&id);
@@ -1309,6 +1320,7 @@ impl Engine {
         while let Some(at) = self.parked.iter().position(|p| !self.at_limit(p.kind)) {
             let parked = self.parked.remove(at).expect("found");
             self.admit(parked.id, parked.kind, parked.frames);
+            self.news = true;
         }
     }
 

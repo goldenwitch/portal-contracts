@@ -86,7 +86,8 @@ pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<Message, Failed>> + Sen
 /// Supplies this side's messages in a conversation, from the world.
 pub trait Source: Send + 'static {
     /// The next message, for the conversation in `state`, one of the states the source is bound
-    /// to. It is asked again only once its answer has been sent.
+    /// to. It is asked again only once its answer has been written to the session, so at most
+    /// one message of this side's waits to be sent in a conversation.
     fn next(&mut self, state: usize) -> Answer<'_>;
 }
 
