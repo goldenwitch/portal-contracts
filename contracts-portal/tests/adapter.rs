@@ -133,6 +133,11 @@ async fn the_limit_holds_across_sides_as_streams_finish() {
                     Err(other) => panic!("{other}"),
                 }
             };
+            // The limit is one: a second is refused while this one counts.
+            assert_eq!(
+                desk.open("run_command", "Run", vec![vec![round]]),
+                Err(contracts::Refusal::AtLimit("run_command".into()))
+            );
             // Open as soon as the opening's start arrives; the rescue's move once it is whole.
             rescue
                 .until(|engine| engine.awaiting_me().iter().any(|(c, _)| *c == peer(id)))
@@ -209,4 +214,27 @@ async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("started"),
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn conversations_open_at_once_keep_their_numbers_on_both_sides() {
+    within(async {
+        let (desk, rescue, _observer) = sides().await;
+        // Three conversations of one side, open at once, each on a stream of its own: each
+        // reaches the peer under its own number, with its own message.
+        let ids: Vec<ConversationId> = (0..3u8)
+            .map(|n| rescue.open("note", "Note", vec![vec![n]]).expect("open"))
+            .collect();
+        for (n, id) in (0..3u8).zip(ids) {
+            desk.until(|engine| engine.journaled().contains(&peer(id)))
+                .await;
+            let entry = desk.journal(peer(id)).expect("the note");
+            assert_eq!(
+                entry.message.map(|sent| sent.values),
+                Some(vec![vec![n]]),
+                "conversation {id:?}"
+            );
+        }
+    })
+    .await;
 }

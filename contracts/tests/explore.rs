@@ -487,6 +487,41 @@ impl World {
                 }
             }
         }
+        // The two sides agree on what was said: each conversation's messages, by whom, with
+        // what label and values, are the same on both sides, except that one side can lack the
+        // last of them, which a cancellation or the session's loss cut off.
+        let mut ids: BTreeSet<Key> = BTreeSet::new();
+        for s in [S::A, S::B] {
+            for id in self.apps[s.i()].taken.keys() {
+                ids.insert(key_of(s, *id));
+            }
+        }
+        for key in &ids {
+            let said = |s: S| -> Vec<(S, String, Vec<Vec<u8>>)> {
+                self.apps[s.i()]
+                    .taken
+                    .get(&id_for(s, *key))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry.message.as_ref())
+                    .map(|sent| {
+                        let by = if sent.by == Who::Me { s } else { s.other() };
+                        (by, sent.label.clone(), sent.values.clone())
+                    })
+                    .collect()
+            };
+            let (a, b) = (said(S::A), said(S::B));
+            let (short, long) = if a.len() <= b.len() {
+                (&a, &b)
+            } else {
+                (&b, &a)
+            };
+            if !long.starts_with(short) {
+                problems.push(format!(
+                    "the sides disagree on what was said in {key:?}: A {a:?}, B {b:?}"
+                ));
+            }
+        }
         // Each conversation's two ends, as an outcome.
         let mut keys: BTreeSet<Key> = BTreeSet::new();
         for s in [S::A, S::B] {
