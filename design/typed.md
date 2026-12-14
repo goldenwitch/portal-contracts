@@ -29,33 +29,45 @@ is a proposal for agreement.
   Rust that an editor reads. The typed layer does the same.
 - **The notation compiler is the front end.** `contracts-check`'s notation
   already parses a writing, canonicalizes it, and names its sides and states.
-  The contract stays its encoding; the notation stays one way to produce it.
+  The contract stays its encoding; the notation stays one way to produce it,
+  and gains tags, which name a field's type without being part of it.
 
-## The one declaration
+## Tags, and what they mean
 
-The notation gains a type for each field. A type does not cross the wire, as a
-field's name does not: two writings that differ only in their types are one
-contract. A type with a fixed length gives the field its size.
+The contract is its encoding, and the notation is one way to write it: names
+and sizes. Types are not part of the contract, so they are not written in the
+notation as if they were. A field can carry a **tag**, which names a type and
+says nothing more; the canonicalizer drops it, as it drops names. What a tag
+means is specified once, in a **secondary form**.
 
 ```text
-kind write_image = desk:Write(path text 4096, serial text 1024, length u64) deciding
-deciding  = machine:Refused(reason text 4096) / machine:Ready sending
-sending   = desk:Chunk(offset u64, data bytes 65536) sending
-          / desk:Finish(length u64, sha256 bytes =32) verifying
-verifying = machine:Written / machine:Failed(reason text 4096)
+kind write_image = desk:Write(path 4096 @text, serial 1024 @text, length 8 @u64) deciding
+deciding  = machine:Refused(reason 4096 @text) / machine:Ready sending
+sending   = desk:Chunk(offset 8 @u64, data 65536) sending
+          / desk:Finish(length 8 @u64, sha256 32 @digest) verifying
+verifying = machine:Written / machine:Failed(reason 4096 @text)
 ```
 
-| Type | Rust | Size | Checked on receipt |
-| --- | --- | --- | --- |
-| `u64` | `u64` | 8 | exactly 8 bytes, little-endian |
-| `bool` | `bool` | 1 | the byte 0 or 1 |
-| `text N` | `String` | N | UTF-8 |
-| `bytes N` | `Vec<u8>` | N | nothing more |
-| `bytes =N` | `[u8; N]` | N | exactly N bytes |
+The secondary form says, for each tag, its Rust type, how its value reads and
+writes, what is checked on receipt, and the sizes it can take:
 
-A field with no type is `bytes N`, so untyped writings keep their meaning. The
-value check the spec allows ([*Checking values*](../spec/conversations.md#checking-values))
-is generated from the types, and set by the generated code.
+| Tag | Rust | Reads and writes | Checked on receipt | Sizes |
+| --- | --- | --- | --- | --- |
+| `@u64` | `u64` | little-endian | exactly 8 bytes | 8 |
+| `@bool` | `bool` | one byte | the byte 0 or 1 | 1 |
+| `@text` | `String` | UTF-8 | UTF-8 | any |
+| `@bytes` | `Vec<u8>` | as is | nothing more | any |
+| `@digest` | `[u8; N]` | as is | exactly N bytes | N |
+
+These standard tags are specified once, in portal-contracts' spec, so every
+application reads `@u64` alike. An application with a type of its own defines
+its tag in a secondary form of its own, with the same four entries. A field
+with no tag is `@bytes`. A tag whose sizes do not include the field's size is
+a build error.
+
+The tags and their specification do not change the contract: both sides of a
+session hold the same contract, and read its fields by the tags their
+contract file carries and the specification of each.
 
 ## Generation
 
@@ -180,9 +192,8 @@ async fn a_disk_too_small_is_refused() {
   across the contract, so a struct per label is one per message; a message
   used in several kinds is generated once, in the contract's module, and used
   from each.
-- **Types beyond the table.** An application with a type of its own, such as
-  a structure it serializes, gives its field `bytes N`, and converts. A
-  `FieldType` trait would let it plug that conversion into the generated
-  code; it is left until an application needs it.
+- **Where an application's secondary form lives,** and in what form: a file
+  beside its contract, or Rust code that the generated code calls. The
+  standard tags come first; an application's own wait until one needs them.
 - **Windows** take the same generated messages, and are designed after this
   layer (goldenwitch/portal-contracts#11).
