@@ -75,7 +75,7 @@ shortest form. `U8` is as in Portal's
   once it becomes unreadable.
 - $`F`$ is the longest frame the contract allows, its length included
   ([bounds](bounds.md#the-numbers)). A side MUST read each frame of at most
-  $`F`$ bytes. It MUST take a stream as unreadable once a frame's length says
+  $`F`$ bytes. It MUST treat a stream as unreadable once a frame's length says
   the frame is longer than $`F`$, before it holds the body; on a stream's
   first frame this is a violation of the session
   ([*Violations of the session*](#violations-of-the-session)).
@@ -103,14 +103,16 @@ Between a message's first frame and its last `Part`, a side MUST NOT write
 on that conversation's stream a frame other than that message's `Part`s, a
 `Credit`, or a `Cancel`.
 
-A runtime MUST refuse, with nothing sent, a message its application asks for
-whose values do not match its fields, in their number or with a value its
-field does not allow, or that the peer's credit does not allow ([*Credit*](#credit)); whether to keep such a message
-and try again is the application's. A runtime MUST end the conversation as a
-violation this side found when its application asks for a message in a state
-that is not a sending state of this side, or with a label the state does not
-allow, or abandons the conversation as one it cannot keep to
-([*Violations*](#violations)).
+A runtime MUST end the conversation as a violation this side found when its
+application asks for a message in a state that is not a sending state of this
+side, or with a label the state does not allow, a label the contract does not
+have among them, or abandons the conversation as one it cannot keep to
+([*Violations*](#violations)). Otherwise, a runtime MUST refuse, with nothing
+sent, a message whose values do not match its fields, in their number or with
+a value its field does not allow, or that the peer's credit does not allow
+([*Credit*](#credit)); whether to keep such a message and try again is the
+application's. A value its application gives that the runtime cannot write
+as its type, such as text that is not well-formed, does not match.
 
 ### Receiving
 
@@ -157,9 +159,12 @@ A side opens a conversation of a kind by sending its first message in an
   be an `Opening`, of a kind the contract has, whose initial state the peer
   is the sender of, on a stream numbered no higher than its `Close` allows
   ([*Closing*](#closing)). A first frame that breaks this is a violation of
-  the session. The `Opening`'s message is then received as in
-  [*Receiving*](#receiving), and one the state does not allow is a violation
-  of the new conversation.
+  the session.
+- When the side takes the conversation, at once or once its kind has room
+  ([*Limits*](#limits)), the `Opening`'s message is received as a `Message`
+  is in [*Receiving*](#receiving): its label and its lengths are checked
+  then, and one the state does not allow, or whose lengths no matching value
+  can have, is a violation of the conversation.
 
 ## Credit
 
@@ -185,7 +190,7 @@ has decided to grant. Both start at `w`.
 - Unless its application grants credit for the kind, a side MUST raise its
   granted total to the messages it has consumed plus `w` each time it
   consumes one while the conversation is open on this side.
-- `s` takes a `Credit` as its received total. A `Credit` that does not raise
+- `s` sets its received total to a `Credit`'s total. A `Credit` that does not raise
   the received total, that raises it past the messages `s` has sent plus `w`,
   or that arrives in a conversation where `s` is not paced, is a violation.
 - A message of `s` numbered past the peer's granted total is a violation. The
@@ -204,7 +209,7 @@ of at most `r` bytes
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
-  the side cancel it, and the reason is within its size. A runtime MUST
+  the side cancel it, and the reason is at most `r` bytes. A runtime MUST
   refuse, with nothing sent, a cancellation these conditions do not allow.
 - A side that cancels MUST end the conversation as cancelled by this side,
   and MUST drop what it has not yet written of the conversation's frames,
@@ -212,7 +217,7 @@ of at most `r` bytes
   written, and an `Opening` not yet written is written, without its `Part`s,
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
-  reason within its size, ends the conversation as cancelled by the peer,
+  reason of at most `r` bytes, ends the conversation as cancelled by the peer,
   with its reason, and the part of a message in progress is discarded. The
   side MUST drop what it has not yet written of the conversation's frames. A
   `Cancel` that does not meet these conditions is a violation.
@@ -386,7 +391,7 @@ conversation, and the conversations open on its side go on to their ends.
 ## Violations of the session
 
 A break that is not within one conversation ends the session. A side MUST
-take each of these as a violation of the session:
+treat each of these as a violation of the session:
 
 - the first frame of a stream of the peer's, other than its stream 1, is not
   an `Opening`, or the stream is unreadable before it;

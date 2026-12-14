@@ -461,8 +461,10 @@ conversations, and builds on this from the protocol layer:
   machine passes through its states, once for each state entered. The
   library's ends, cancelled, violation, and lost, are entries, as the
   protocol's states are.
-  The behavior layer consumes each entry when it starts the behaviors bound to
-  it, and does not wait for them.
+  The behavior layer takes each entry as its bindings say: when it starts the
+  behaviors bound to it, not waiting for them, or, in a kind taken in order,
+  once the previous entry's behaviors have finished, or when the action that
+  opened the conversation receives it ([behaviors](behaviors.md#fired-and-forgotten)).
 - **Asking for messages.** In a sending state of this side, once the
   protocol's pacing allows a message, the protocol layer asks the behavior
   layer's source for the next one. It checks that the state allows the
@@ -476,11 +478,13 @@ conversations, and builds on this from the protocol layer:
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes does not hold back the session. Entries are consumed as their
-behaviors start, so a journal holds the entries whose behaviors have yet to
-start, with pacing or without it. Without pacing, the peer is not held back
-by how far the application's behaviors have got: what those behaviors cost is
-the application's, and the protocol layer does not depend on them. An
+that code takes does not hold back the session. A journal holds the entries
+the behavior layer has yet to take, with pacing or without it. Where entries
+are taken as their behaviors start, the peer is not held back by how far the
+application's behaviors have got: what those behaviors cost is the
+application's, and the protocol layer does not depend on them. Where the
+application takes them in order, or awaits them, the peer waits in its stream
+window and its credit, as the application chooses. An
 application that grants credit itself, such as when a write it started
 completes, makes the peer's pace follow what it has done in the world. The
 protocol layer journals each message it receives; an application that wants

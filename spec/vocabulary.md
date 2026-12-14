@@ -30,17 +30,24 @@ when, and only when, they appear in all capitals, as shown here.
   is the other ([conversations](conversations.md#sides-and-contracts)).
 - **Kind** (of conversation): a named machine of the contract, with what the
   contract declares about it.
-- **Message**: a label, the side that sends it, and its fields, in order.
+- **Message**: what a contract declares under a label: the side that sends
+  it, and its fields, in order. A message is also each one sent, with a value
+  for each field; the spec says *a message of the contract* for the first
+  where the two could be confused.
 - **Label**: a message's name, which names one message across a contract.
-- **Field**: a place for a value in a message: its type and its size
+- **Field**: a place in a message for a value: its type and its size
   ([encoding](encoding.md#fields)).
-- **Type**: which values a field carries, and their reading instructions:
-  `bytes`, `exact`, `text`, `u64`, or `bool`.
-- **Size**: the most bytes a value that matches its field takes.
-- **Reading instructions**: how a side turns a value's bytes into what the
-  value is, and so how it turns a value into bytes when it sends one.
-- **Matches**: a value matches its field when its bytes are one of the values
-  the field's type allows.
+- **Value**: the bytes a message carries for one of its fields.
+- **Type**: one of `bytes`, `exact`, `text`, `u64`, and `bool`. With a size,
+  it says which values a field carries, and it gives their reading
+  instructions.
+- **Size**: a number a field declares, of bytes: the most a value that
+  matches the field takes. A kind's reasons have a size of their own.
+- **Reading instructions**: how a side reads a value's bytes as what it
+  stands for, a number, a truth, text, or bytes, and so how it writes what it
+  sends as bytes.
+- **Matches**: a value matches its field when it is one the field's type and
+  size allow.
 - **State**: a position of a kind's machine, numbered by its place in it.
 - **Transition**: a message a state allows, and the state it leads to.
 - **Sender**: the side whose messages a state allows. A state is a **sending
@@ -58,7 +65,7 @@ when, and only when, they appear in all capitals, as shown here.
   lost. On each side that took it, a conversation enters one end and no
   position after it ([conversations](conversations.md#journals)).
 - **Cancel**: to end a conversation, where the contract lets this side, with a
-  **reason** of at most the size the contract declares. It ends as
+  **reason** of at most as many bytes as the contract declares. It ends as
   **cancelled** on both sides where nothing crosses it
   ([conversations](conversations.md#cancellation)).
 - **Violation**: the end of a conversation in which a side finds that the
@@ -73,8 +80,10 @@ when, and only when, they appear in all capitals, as shown here.
 - **Lost**: the end of each conversation still open when Portal's session
   ends ([conversations](conversations.md#lost)).
 - **Close**: what a side does when its application closes it: it opens no
-  more conversations, says how many it opened, and lets those open end
-  ([conversations](conversations.md#closing)).
+  more conversations, says how many it opened in a `Close`, and lets those
+  open end ([conversations](conversations.md#closing)). *Closing Portal's
+  session* is a different act, which a side does once nothing more is owed in
+  the session, or at once on a violation of the session.
 - **Settle**: a conversation settles on a side when its stream is done for
   that side and neither side reset it; the peer has then taken an end of it
   ([conversations](conversations.md#settling)).
@@ -94,12 +103,16 @@ when, and only when, they appear in all capitals, as shown here.
 - **Frame**: a length and a body on a stream: `Message`, `Opening`, `Part`,
   `Cancel`, `Credit`, `Close`, or `Fatal`
   ([conversations](conversations.md#frames)).
-- **F**: the longest frame a contract allows, its length included
+- **F**: a bound on the length of any frame a contract allows, its length
+  included, computed from the contract by one formula so that every
+  implementation has the same number; it is not the tightest such bound
   ([bounds](bounds.md#the-numbers)).
 - **Unreadable**: a stream whose bytes do not read as frames
   ([conversations](conversations.md#frames)).
 - **Reset**: ending a stream at once, both ways, which drops what is unread
   and unacknowledged on both sides.
+- **Half**: a side's direction of a stream. A side **ends its half** when it
+  will write nothing more on it ([conversations](conversations.md#ending-a-stream)).
 - **Done**: Portal reports a stream done for a side once each side has ended
   its half and acknowledged the other's end, or once a reset has gone each
   way. A side's streams **arrive** as Portal gives them to it.
@@ -110,8 +123,10 @@ when, and only when, they appear in all capitals, as shown here.
   stream of its own. Its **id** is its stream's: who opened it, and its
   number.
 - **Open**: a side opens a conversation by sending its first message in an
-  **opening**, the first frame of a new stream. A conversation is open on a
-  side from when it opens or takes it until it ends there
+  **opening**, the first frame of a new stream. The other side **takes** the
+  conversation when it reads that opening and its kind has room, at once or
+  once an opening that waits is admitted. A conversation is open on a side
+  from when it opens or takes it until it ends there
   ([conversations](conversations.md#opening)).
 - **Opening that waits**: an opening this side has read while it counts its
   kind at its limit, held, unread past its first frame, until the kind has
@@ -125,13 +140,16 @@ when, and only when, they appear in all capitals, as shown here.
 - **In progress**: a message of the peer's whose `Message` or `Opening` has
   arrived and whose `Part`s have not all arrived.
 - **Journal**: a conversation's record, on one side, of each position it
-  enters, in order; each record is an **entry**. The application **takes**
-  the entries in order, and an entry taken leaves the journal
-  ([conversations](conversations.md#journals)).
-- **Counts**: a side counts a conversation against its kind's limit from when
-  it opens or takes it until it has ended there, its journal has been taken,
-  its half has been ended or the stream reset, and its stream is done
-  ([conversations](conversations.md#limits)).
+  enters, in order; each record is an **entry**. The application takes the
+  entries in order, and an entry taken leaves the journal
+  ([conversations](conversations.md#journals)). *Take* means one of these
+  two: taking a conversation, and taking an entry.
+- **Counts**: a side counts a conversation against its kind's limit as
+  [*Limits*](conversations.md#limits) says: from when it opens or takes it
+  until it has ended there, its journal has been taken, its half has been
+  ended or the stream reset, and its stream is done; and, in a kind whose
+  settling the application learns of, until it has taken the news that the
+  conversation settled.
 
 ## Pacing, limits, and precedence
 
@@ -161,18 +179,26 @@ From [the behavior proposal](../proposals/behaviors.md#the-model).
 
 - **Binding**: what an application attaches to a kind: behaviors, sources, a
   context, and how the kind's entries are taken.
+- **Runner**: the part of the behavior layer that takes each conversation's
+  entries and asks its sources, as the bindings say.
+- **Action**: code of the application that opens a conversation and, where
+  its kind's entries go to it, takes them in order.
 - **Behavior**: code bound to a message the peer sends in a kind, or to an
-  end, or to settling, started when that happens and not waited for.
+  end, or to settling, started when that happens. The runner does not wait
+  for it, except in a kind taken in order and where it returns its message's
+  credit when it finishes.
 - **Source**: code bound to sending states of this side's in a kind, asked
   for a message while the conversation is in them and its pacing allows one.
-- **Context**: a conversation's own data, which does not change, read by every
-  binding of the conversation.
+- **Context**: a conversation's own data, read by every binding of the
+  conversation. The library does not change it; what it holds can be a
+  handle to the world, which changes as the world does.
 - **Window**: a behavior bound to a selection over a conversation's journal,
   with a trigger that says when it fires next.
 - **Meta-action**: open, grant, cancel, or close: an application's ways to act
   on a conversation outside its sending states.
-- **Taken in order**: a kind whose next entry is taken once what the previous
-  entry started has finished.
+- **Taken in order**: a kind whose behaviors take each conversation's next
+  entry once what the previous entry started, its behaviors and the answer of
+  the source it led to, has finished.
 - **Stock source**: a source the library offers: one that answers once, and
   one that answers from a list and then with a last message.
 - **Typed bindings**: bindings generated from a contract, with each message's
