@@ -9,8 +9,8 @@ the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
 encodings have different effects: they differ in what a side is allowed to
-send, what it is required to accept, when it is allowed to write, or what a
-value it sends or receives means.
+send, what it is required to accept, when it is allowed to write, or the
+reading instructions for a value it sends or receives.
 
 ## Encoding
 
@@ -75,17 +75,23 @@ kind and a message may share a name.
 
 ## Fields
 
-A field's type says which values it carries and what they mean, so that two
-sides, in whatever language each is written, read a value alike. A value
-*fits* its field when its bytes are one of the values its type allows:
+A field's type says which values it carries and gives the *reading
+instructions* for them: how a side turns a value's bytes into what the value
+is, and back. Two sides, in whatever language each is written, follow the same
+instructions, and so read a value alike. A value *fits* its field when its
+bytes are one of the values its type allows:
 
-| Type | Code | Size | A value that fits | What it means |
+| Type | Code | Size | A value that fits | Reading instructions |
 | --- | --- | --- | --- | --- |
-| `bytes` | 0 | at least 1 | at most `size` bytes | the bytes |
-| `exact` | 1 | at least 1 | exactly `size` bytes | the bytes |
-| `text` | 2 | at least 1 | at most `size` bytes of UTF-8 ([RFC 3629](https://www.rfc-editor.org/rfc/rfc3629)) | the text |
-| `u64` | 3 | 8 | exactly 8 bytes | an unsigned integer, least significant byte first |
-| `bool` | 4 | 1 | exactly 1 byte, 0 or 1 | false for 0, true for 1 |
+| `bytes` | 0 | at least 1 | at most `size` bytes | read the bytes as they are |
+| `exact` | 1 | at least 1 | exactly `size` bytes | read the bytes as they are |
+| `text` | 2 | at least 1 | at most `size` bytes of UTF-8 ([RFC 3629](https://www.rfc-editor.org/rfc/rfc3629)) | read the bytes as UTF-8 text |
+| `u64` | 3 | 8 | exactly 8 bytes | read an unsigned integer, the first byte least significant |
+| `bool` | 4 | 1 | exactly 1 byte, 0 or 1 | read 0 as false and 1 as true |
+
+`u64` and `exact 8` carry the same bytes and differ in their reading
+instructions: one is read as a number, the other as bytes that are not a
+number. Each is written one way.
 
 - A field's size is one its type allows. A size of 0 is not allowed: every
   type would then carry only the empty value, and the types would differ in

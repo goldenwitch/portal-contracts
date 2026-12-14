@@ -60,9 +60,9 @@ verifying = machine:Written / machine:Failed(reason text 4096)
 ```
 
 Each type is specified once, in the [spec](../spec/encoding.md#fields): the
-values that fit it and what they mean. Each language's generator reads the
-same contract and maps each type to a type of its own; the specification, not
-a language, says what the bytes mean.
+values that fit it and the reading instructions for them. Each language's
+generator reads the same contract and maps each type to a type of its own;
+the reading instructions, not a language, say how the bytes are read.
 
 | Type | Rust | TypeScript |
 | --- | --- | --- |
