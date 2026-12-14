@@ -26,7 +26,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-pub use bindings::{Bindings, Unbound};
+pub use bindings::{Bindings, Selection, Trigger, Unbound, Window};
 pub use running::{Awaiting, Running, SideView, Taken};
 
 pub use contracts::Who;

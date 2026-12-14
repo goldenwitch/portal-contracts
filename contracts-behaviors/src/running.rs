@@ -3,7 +3,7 @@
 //! behaviors bound to what it records, and asks each source for a message when its conversation
 //! is in its states and its pacing allows one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -12,7 +12,7 @@ use contracts_portal::{Contracted, Session};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::bindings::{Bindings, Kind};
+use crate::bindings::{Bindings, Kind, Selection, Trigger, Window, WindowBehavior};
 use crate::{End, Failed, Message, Source};
 
 /// A source that has answered, back from the task that asked it.
@@ -88,9 +88,16 @@ impl<C> Conversation<C> {
     }
 }
 
+/// A window of a conversation: the conversation, the label, and the window's place among those
+/// bound to the label.
+type WindowKey = (ConversationId, String, usize);
+
 struct Driver<C> {
     bindings: Bindings<C>,
     conversations: HashMap<ConversationId, Conversation<C>>,
+    /// Where each window of an open conversation is given its entries. Dropping it, as the
+    /// conversation ends, gives what the window holds to one more run.
+    windows: HashMap<WindowKey, mpsc::UnboundedSender<Message>>,
     /// Told of each behavior of a conversation taken in order that finishes.
     finished: mpsc::UnboundedSender<ConversationId>,
 }
@@ -256,6 +263,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                 if let Some(conversation) = self.conversations.get_mut(&id) {
                     conversation.running += started.len();
                 }
+                self.windowed(id, &kind_name, &context, message);
             }
         }
         let machine = self
@@ -294,6 +302,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             Position::Lost => End::Lost,
         };
         let settles = matches!(end, End::Finished(_) | End::Cancelled { .. });
+        self.windows.retain(|key, _| key.0 != id);
         if awaited {
             self.give(id, Taken::End(end.clone()));
         }
@@ -328,6 +337,27 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         conversation.ending = ending;
         if !wait {
             self.conversations.remove(&id);
+        }
+    }
+
+    /// Gives a message of the peer's to each window bound to its label.
+    fn windowed(&mut self, id: ConversationId, kind: &str, context: &Arc<C>, message: &Message) {
+        let bound = self
+            .kind(kind)
+            .windows
+            .get(&message.label)
+            .cloned()
+            .unwrap_or_default();
+        for (index, (window, behavior)) in bound.into_iter().enumerate() {
+            let to = self
+                .windows
+                .entry((id, message.label.clone(), index))
+                .or_insert_with(|| {
+                    let (to, entries) = mpsc::unbounded_channel();
+                    tokio::spawn(run_window(window, behavior, context.clone(), entries));
+                    to
+                });
+            let _ = to.send(message.clone());
         }
     }
 
@@ -478,6 +508,64 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         {
             slot.asking = None;
             slot.source = Some(Made::Ready(returned.source));
+        }
+    }
+}
+
+/// Runs a window of one conversation: it holds the entries its selection keeps, and gives them to
+/// its behavior when its trigger says, until the conversation ends, when what it holds goes to
+/// one more run. What it passes over was taken, and its credit granted, as it arrived.
+async fn run_window<C: Send + Sync + 'static>(
+    window: Window,
+    behavior: WindowBehavior<C>,
+    context: Arc<C>,
+    mut entries: mpsc::UnboundedReceiver<Message>,
+) {
+    let keep = match window.selection {
+        Selection::Newest => 1,
+        Selection::Last(n) => n,
+        Selection::All => usize::MAX,
+    };
+    let mut held: VecDeque<Message> = VecDeque::new();
+    let hold = |held: &mut VecDeque<Message>, entry: Message| {
+        held.push_back(entry);
+        while held.len() > keep {
+            held.pop_front();
+        }
+    };
+    // A run is called in a task of its own, so that one that panics stops no other.
+    let run = |held: &mut VecDeque<Message>| {
+        let entries: Vec<Message> = held.drain(..).collect();
+        tokio::spawn(behavior(context.clone(), entries))
+    };
+    match window.trigger {
+        Trigger::PreviousRunFinished => loop {
+            if held.is_empty() {
+                match entries.recv().await {
+                    Some(entry) => hold(&mut held, entry),
+                    None => return,
+                }
+            }
+            // Everything that arrived while the previous run went on, as the selection keeps it.
+            while let Ok(entry) = entries.try_recv() {
+                hold(&mut held, entry);
+            }
+            // A run that fails has finished too.
+            let _ = run(&mut held).await;
+        },
+        Trigger::Entries(n) => {
+            let mut since = 0;
+            while let Some(entry) = entries.recv().await {
+                hold(&mut held, entry);
+                since += 1;
+                if since >= n {
+                    run(&mut held);
+                    since = 0;
+                }
+            }
+            if !held.is_empty() {
+                run(&mut held);
+            }
         }
     }
 }
@@ -645,6 +733,7 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         let driver = Arc::new(Mutex::new(Driver {
             bindings,
             conversations: HashMap::new(),
+            windows: HashMap::new(),
             finished: behavior_finished,
         }));
         let (done, finished) = watch::channel(false);

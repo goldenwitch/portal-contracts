@@ -300,3 +300,40 @@ async fn bindings_for_the_other_side_are_refused() {
     };
     assert!(asker(&events).run(feeder_side).is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_typed_window_runs_with_the_messages_it_selects() {
+    let (events, _seen) = mpsc::unbounded_channel();
+    let (runs, mut ran) = mpsc::unbounded_channel();
+    let (zero, one, _) = sides(&talk::contract()).await.expect("sides");
+    let (asker_side, feeder_side) = if talk::asker::SIDE == zero.side() {
+        (zero, one)
+    } else {
+        (one, zero)
+    };
+    let mut bindings = asker(&events);
+    bindings.feed = feed::Asker::new().window_item(
+        contracts_behaviors::Window::all_since_previous(),
+        move |_, items: Vec<Item>| {
+            let _ = runs.send(items.iter().map(|item| item.x).collect::<Vec<u64>>());
+            async {}
+        },
+    );
+    let asker = bindings.run(asker_side).expect("bindings");
+    let _feeder = feeder(&events).run(feeder_side).expect("bindings");
+    asker
+        .feed
+        .open(
+            Start {
+                count: 5,
+                note: "lunch".to_owned(),
+            },
+            (),
+        )
+        .expect("open");
+    idle().await;
+    let got: Vec<u64> = std::iter::from_fn(|| ran.try_recv().ok())
+        .flatten()
+        .collect();
+    assert_eq!(got, [4, 3, 2, 1, 0], "none twice, none left out, in order");
+}

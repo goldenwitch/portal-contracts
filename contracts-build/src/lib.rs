@@ -482,6 +482,11 @@ impl Kind {
                     format!("the behavior method for `{label}` in `{kind}`"),
                     problems,
                 );
+                methods.add(
+                    format!("window_{}", snake(&label)),
+                    format!("the window method for `{label}` in `{kind}`"),
+                    problems,
+                );
                 if self.returns_credit(me, &label) {
                     methods.add(
                         format!("{method}_returning_credit"),
@@ -1138,6 +1143,40 @@ impl Out {
                 w!(self, "            }}))");
                 w!(self, "        }}");
             }
+            w!(self, "");
+            w!(
+                self,
+                "        /// Binds `behavior` to a window over the conversation's `{label}`s: it runs"
+            );
+            w!(
+                self,
+                "        /// with those the window selects, when its trigger says."
+            );
+            w!(self, "        #[must_use]");
+            w!(
+                self,
+                "        pub fn window_{method}<__F, __Fut>(self, window: {B}::Window, behavior: __F) -> Self"
+            );
+            w!(self, "        where");
+            w!(
+                self,
+                "            __F: ::std::ops::Fn(::std::sync::Arc<__C>, ::std::vec::Vec<{ty}>) -> __Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
+            );
+            w!(
+                self,
+                "            __Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
+            );
+            w!(self, "        {{");
+            w!(
+                self,
+                "            self.bind(::std::boxed::Box::new(move |b| {{"
+            );
+            w!(
+                self,
+                "                {G}::bind_window::<__C, {ty}, __F, __Fut>(b, KIND, {label:?}, window, behavior);"
+            );
+            w!(self, "            }}))");
+            w!(self, "        }}");
         }
         w!(self, "");
         w!(

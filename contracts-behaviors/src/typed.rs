@@ -577,6 +577,36 @@ pub mod generated {
         }
     }
 
+    /// Binds a typed behavior to a window over the message `label`, of type `M`.
+    pub fn bind_window<C, M, F, Fut>(
+        bindings: &mut Bindings<Erased>,
+        kind: &str,
+        label: &str,
+        window: crate::Window,
+        behavior: F,
+    ) where
+        C: Send + Sync + 'static,
+        M: Typed,
+        F: Fn(Arc<C>, Vec<M>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        bindings.window(
+            kind,
+            label,
+            window,
+            move |context: Arc<Erased>, entries: Vec<Message>| {
+                let run = context.get::<C>().map(|context| {
+                    behavior(context, entries.iter().map(read_message::<M>).collect())
+                });
+                async move {
+                    if let Some(run) = run {
+                        run.await;
+                    }
+                }
+            },
+        );
+    }
+
     /// Binds a typed behavior to the kind's ends.
     pub fn bind_end<C, F, Fut>(bindings: &mut Bindings<Erased>, kind: &str, behavior: F)
     where

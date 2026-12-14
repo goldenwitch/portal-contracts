@@ -87,8 +87,10 @@ where the peer does. The bindings follow that split.
   it, rather than to each message. Its selection chooses the span, such as
   the newest entry for a message, the last *n*, or every entry since the
   previous run, and its trigger says when the behavior runs next: when its
-  previous run finishes, on a timer, or after a number of entries. The
-  behavior runs with every entry the window holds. Entries the window passes
+  previous run finishes, or after a number of entries. A trigger on a timer
+  is the application's to build, since the library reads no clock. The
+  behavior runs with every entry the window holds, and once the conversation
+  ends, a window that still holds entries runs once more with them. Entries the window passes
   over without giving them to a run are consumed, and their credit is granted,
   without starting anything. A window is local to this side: it changes which
   entries start behaviors, not what the protocol does, so it is written in the
@@ -522,12 +524,25 @@ the clock, so the paused clock moves only when every task waits.
 
 *Serves:* *Testable without time*.
 
+### A window is bound to one message, and is generated as a method
+
+A window is bound to the entries of one message of the peer's in a kind,
+with a `Window` of a selection (`Newest`, `Last(n)`, `All`) and a trigger
+(`PreviousRunFinished`, `Entries(n)`), as `bindings.window(kind, label,
+window, behavior)`, or, typed, `.window_chunk(window, |cx, chunks: Vec<Chunk>|
+...)`. A window that would never give a run an entry, `Last(0)` or
+`Entries(0)`, is refused before the session. The runner takes each entry as
+it arrives and gives it to the window, which holds what its selection keeps
+in a task of its own, so a window neither holds back its conversation, in a
+kind taken in order or not, nor the peer's credit.
+
+*Serves:* *Windows*.
+
 ### Left open
 
 - **Converting an application's own types** in `bytes` fields: a hook in the
   generated code, such as serde with postcard, or conversion in the
   application's bindings. It waits until an application needs it.
-- **Windows** take the same generated messages, and are decided after these.
 
 ## What rescue showed
 

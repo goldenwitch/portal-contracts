@@ -15,7 +15,8 @@ use std::time::Duration;
 use contracts::check::Session as Settings;
 use contracts::check::notation::{self, Compiled};
 use contracts_behaviors::{
-    Answer, Bindings, End, Failed, Message, Running, Source, Taken, Unbound, Who,
+    Answer, Bindings, End, Failed, Message, Running, Selection, Source, Taken, Trigger, Unbound,
+    Who, Window,
 };
 use contracts_portal::Contracted;
 use contracts_portal::memory::{Memory, lose, pair};
@@ -1155,4 +1156,169 @@ async fn a_conversation_whose_context_cannot_be_made_starts_no_behavior() {
     ));
     idle().await;
     assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+/// As `FEED`, with more credit, so that the feeder can run ahead of a slow asker.
+const FEED_AHEAD: &str = "\
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
+limit feed 2
+pace feed feeder 4
+";
+
+/// Binds the asker's `Item` through `window`: each run says which items it has, waits for its
+/// gate, and counts how many runs are under way at once.
+fn windowed(
+    window: Window,
+    runs: mpsc::UnboundedSender<Vec<u8>>,
+    gate: Arc<Semaphore>,
+    overlap: Arc<AtomicUsize>,
+) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    move |bindings, _| {
+        let under_way = Arc::new(AtomicUsize::new(0));
+        bindings.window("feed", "Item", window, move |_, items| {
+            let (runs, gate, overlap, under_way) = (
+                runs.clone(),
+                gate.clone(),
+                overlap.clone(),
+                under_way.clone(),
+            );
+            async move {
+                let now = under_way.fetch_add(1, Ordering::SeqCst) + 1;
+                overlap.fetch_max(now, Ordering::SeqCst);
+                let _ = runs.send(items.iter().map(|m| m.values[0][0]).collect());
+                gate.acquire().await.expect("open").forget();
+                under_way.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+async fn runs_so_far(runs: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<Vec<u8>> {
+    idle().await;
+    std::iter::from_fn(|| runs.try_recv().ok()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_on_the_newest_entry_runs_with_it_and_does_not_hold_the_sender_back() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let (gate, overlap) = (Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(Window::newest(), to, gate.clone(), overlap.clone()),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    // The first run has the first item and is held at its gate; the feeder is not held back.
+    assert_eq!(runs_so_far(&mut runs).await, [vec![19]]);
+    assert_eq!(asked.load(Ordering::SeqCst), 21, "twenty items, then Done");
+    // The next run has the newest, the items between passed over.
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, [vec![0]]);
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, Vec::<Vec<u8>>::new());
+    assert_eq!(overlap.load(Ordering::SeqCst), 1, "no two runs overlap");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_on_every_entry_since_the_previous_run_leaves_none_out_and_gives_none_twice() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let (gate, overlap) = (Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(
+            Window::all_since_previous(),
+            to,
+            gate.clone(),
+            overlap.clone(),
+        ),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    assert_eq!(runs_so_far(&mut runs).await, [vec![19]]);
+    assert_eq!(asked.load(Ordering::SeqCst), 21);
+    gate.add_permits(1);
+    assert_eq!(
+        runs_so_far(&mut runs).await,
+        [(0..19).rev().collect::<Vec<u8>>()]
+    );
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, Vec::<Vec<u8>>::new());
+    assert_eq!(overlap.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bound_to_each_message_the_same_receiver_starts_a_run_for_each() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let started = Arc::new(AtomicUsize::new(0));
+    let counted = started.clone();
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        move |bindings: &mut Bindings<()>, _| {
+            bindings.on("feed", "Item", move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>()
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    idle().await;
+    assert_eq!(started.load(Ordering::SeqCst), 20);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_every_n_entries_runs_with_each_batch_and_then_with_the_rest() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let window = Window {
+        selection: Selection::All,
+        trigger: Trigger::Entries(3),
+    };
+    let (gate, overlap) = (Arc::new(Semaphore::new(100)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(window, to, gate, overlap),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(7), ()).expect("open");
+    assert_eq!(
+        runs_so_far(&mut runs).await,
+        [vec![6, 5, 4], vec![3, 2, 1], vec![0]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_would_never_run_is_refused() {
+    let compiled = compile(FEED);
+    let mut bindings =
+        Bindings::<()>::new(compiled.contract(), compiled.side("asker").expect("asker"));
+    bindings.window(
+        "feed",
+        "Item",
+        Window {
+            selection: Selection::Last(0),
+            trigger: Trigger::PreviousRunFinished,
+        },
+        |_, _| async {},
+    );
+    let (a, _b) = pair();
+    let side = Contracted::start(
+        a,
+        compiled.contract().clone(),
+        compiled.side("asker").expect("asker"),
+        &Settings::default(),
+    )
+    .await
+    .expect("asker");
+    assert!(matches!(
+        bindings.run(side).err().as_deref(),
+        Some([Unbound::EmptyWindow { .. }])
+    ));
 }

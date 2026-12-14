@@ -200,7 +200,8 @@ From [the behavior proposal](../proposals/behaviors.md#the-model).
 - **Window**: a span of a conversation's journal, chosen by a **selection**,
   such as the newest entry, the last *n*, or every entry since the previous
   run, with a behavior that runs with every entry the window holds when its
-  **trigger** fires, such as its previous run finishing.
+  **trigger** fires: its previous run finishing, or a number of entries
+  arriving.
 - **Meta-action**: open, grant, cancel, or close: an application's ways to act
   on a conversation outside its sending states.
 - **Taken in order**: a kind whose behaviors take each conversation's next
