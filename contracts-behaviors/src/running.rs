@@ -66,6 +66,8 @@ struct Conversation<C> {
     running: usize,
     /// It has ended, and is kept until it settles.
     ended: bool,
+    /// What starts its end's behaviors, which its settling's wait for.
+    ending: Option<JoinHandle<()>>,
 }
 
 impl<C> Conversation<C> {
@@ -78,6 +80,7 @@ impl<C> Conversation<C> {
             generation: 0,
             running: 0,
             ended: false,
+            ending: None,
         }
     }
 }
@@ -111,10 +114,17 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         while let Some(id) = side.settled() {
             if let Some(conversation) = self.conversations.remove(&id) {
-                for behavior in &self.kind(&conversation.kind).on_settled {
-                    let (behavior, context) = (behavior.clone(), conversation.context.clone());
-                    tokio::spawn(async move { behavior(context).await });
-                }
+                let behaviors = self.kind(&conversation.kind).on_settled.clone();
+                let (context, ending) = (conversation.context, conversation.ending);
+                tokio::spawn(async move {
+                    if let Some(ending) = ending {
+                        let _ = ending.await;
+                    }
+                    for behavior in behaviors {
+                        let context = context.clone();
+                        tokio::spawn(async move { behavior(context).await });
+                    }
+                });
             }
         }
         // One that ended and waits to settle, but that the engine has let go without settling
@@ -136,8 +146,15 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         };
         // An entry the action awaits is taken when the action asks for it; once the action is
         // dropped, the rest are taken as they come.
+        // This side's own entries are taken as they come, so that its sources go on; once the
+        // session is over, or the journal ends with an end the library records, the rest are
+        // taken too, and wait for the action in order.
         if let Some(awaiter) = &conversation.awaited {
-            return !awaiter.wanted && !awaiter.to.is_closed();
+            return !awaiter.wanted
+                && !awaiter.to.is_closed()
+                && side.next_is_peers(id)
+                && !side.ends_without_message(id)
+                && !side.is_finished();
         }
         let asking = conversation
             .slot
@@ -217,6 +234,11 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             if awaited {
                 // Where the message ends the conversation, the end is given after it, below.
                 self.give(id, Taken::Received(message.clone()));
+                // Where the application returns the kind's credit, its behaviors would; the
+                // action has none, and taking the message is its credit's return.
+                if self.kind(&kind_name).returns_credit() {
+                    let _ = side.grant(id, 1);
+                }
             } else {
                 started = self.received(side, id, &kind_name, &context, message);
                 if let Some(conversation) = self.conversations.get_mut(&id) {
@@ -264,10 +286,14 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             self.give(id, Taken::End(end.clone()));
         }
         let kind = self.kind(&kind_name);
-        if !awaited && !kind.on_end.is_empty() {
+        // The context lasts until the conversation settles, where something waits for that.
+        let wait = settles && !awaited && !kind.on_settled.is_empty();
+        let mut ending = None;
+        if !awaited && (!kind.on_end.is_empty() || (wait && !started.is_empty())) {
             let behaviors = kind.on_end.clone();
-            // In a kind taken in order, the end's behaviors see what the message's did.
-            tokio::spawn(async move {
+            // In a kind taken in order, the end's behaviors see what the message's did, and
+            // settling, which follows the end, waits for them to start.
+            ending = Some(tokio::spawn(async move {
                 for behavior in started {
                     let _ = behavior.await;
                 }
@@ -275,13 +301,12 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                     let (context, end) = (context.clone(), end.clone());
                     tokio::spawn(async move { behavior(context, end).await });
                 }
-            });
+            }));
         }
-        // The context lasts until the conversation settles, where something waits for that.
-        let wait = settles && !awaited && !kind.on_settled.is_empty();
         let conversation = self.conversations.get_mut(&id).expect("held");
         conversation.slot = None;
         conversation.ended = true;
+        conversation.ending = ending;
         if !wait {
             self.conversations.remove(&id);
         }
@@ -468,6 +493,7 @@ pub enum Taken {
 /// A conversation the action that opened it awaits: it takes the conversation's journal in
 /// order, and no behavior starts for it. Dropped, it leaves the rest of the journal to the
 /// runner, which takes it and starts nothing.
+#[must_use = "an awaited conversation's entries go to no behavior"]
 pub struct Awaiting {
     id: ConversationId,
     taken: mpsc::UnboundedReceiver<Taken>,
@@ -486,7 +512,8 @@ impl Awaiting {
     }
 
     /// The next message of the peer's, or the conversation's end, which is given again to each
-    /// call after it. Taking a message returns its credit, where the library grants it.
+    /// call after it. Asking takes the next message, which returns its credit; a call dropped
+    /// while it waits leaves the message for the next call.
     pub async fn next(&mut self) -> Taken {
         if let Some(end) = &self.end {
             return Taken::End(end.clone());

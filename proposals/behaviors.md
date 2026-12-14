@@ -65,9 +65,9 @@ where the peer does. The bindings follow that split.
   in its message, in its conversation's context, or is in the world.
 - **A source** is bound to sending states of a kind of conversation: states
   where this side sends. It is created when the conversation enters the first
-  of them, from the message that led there, or, where that is the
-  conversation's initial state, from what the application gave when it opened
-  the conversation, such as the command a user typed. It is asked for the next
+  of them, from the message that led there. The initial state needs none
+  unless the conversation returns to it, since opening supplies its first
+  message. It is asked for the next
   message while the conversation is in them and its pacing allows one; it
   answers with a message the state allows. It is dropped when the conversation
   enters a state of the peer's, or ends, and a source is created again, from
@@ -221,7 +221,8 @@ run for each.
 ### Complete before running
 
 Before a session starts, the library checks that each of this side's sending
-states has a source bound to it, and reports each that does not, naming the
+states has a source bound to it, the initial state excepted where the
+conversation does not return to it, and reports each that does not, naming the
 state: without one, the conversation would stop there. Each message a source
 supplies is checked against its state: for typed sources this is checked
 before the session, from their types; for untyped sources the protocol layer
@@ -282,9 +283,9 @@ give:
 - a context type for each kind, `()` for a kind that keeps none;
 - states and messages named in code, generated from the contract.
 
-A value a typed source supplies that does not match its field, such as a
-`String` longer than its `text` field allows, is a source that cannot supply
-a message (*Isolated*).
+A message a typed source supplies, one of whose fields the runtime cannot
+write as a value that matches it, such as a `String` longer than its `text`
+field allows, is one the source cannot supply (*Isolated*).
 
 An application can still work with the contract's values as bytes.
 
@@ -353,7 +354,8 @@ The module has, for the contract:
   a label names one message across the contract, so each is generated once;
 - for each kind, and each of its states, an enum of the messages the state
   allows, named by the state;
-- for each kind, an enum of the messages the peer sends in it, `Received`;
+- for each kind, an enum of the messages the side that opens it receives in
+  it, `Received`;
 - for each side, named by the notation, its bindings.
 
 ```text
@@ -372,8 +374,9 @@ rescue::write_image::Verifying { Written, Failed(Failed) }
 ```
 
 A state's name is the notation's. Where producing the contract merges two
-states the notation names apart, or drops one it names, the build fails, so
-each generated name stands for one state of the contract.
+states the notation names apart, or drops one it names, or leaves a state
+other than the end with no name, the build fails, so each generated name
+stands for one state of the contract.
 
 Each language would have a generator of its own, reading the same contract
 file; the reading instructions, not a language, say how a value's bytes are
@@ -471,13 +474,15 @@ behaviors, or in order by the action that opened the conversation, which
 awaits each entry; the action chooses when it opens the conversation, with
 `open` or `open_awaited`, so one kind can serve both. In a kind the peer opens, it is
 taken by behaviors. Both are ways the runner takes entries: an entry the
-action awaits is taken when the action receives it, which is when, in a kind
-where this side paces the peer, its credit returns. Awaiting is in order of
+action awaits is taken when the action asks for it, which is when, in a kind
+where this side paces the peer, its credit returns. This side's own entries,
+and the rest once the session is over or the journal ends with an end the
+library records, are taken as they come, and wait for the action in order. Awaiting is in order of
 itself, so *taken in order* is for conversations whose entries go to
 behaviors.
 
 The action receives each message of the peer's, as `Received`, and then the
-conversation's end, once, as `End`, after which it receives nothing; the
+conversation's end, as `End`, which each later call receives again; the
 kind's end is `End::Finished`, whichever side's message led to it, and the
 entries of this side's own messages are taken without being given to the
 action. An action that stops awaiting, or is dropped, leaves the rest of the

@@ -21,8 +21,8 @@ conversation's journal records.
   conversation ([*Violations of the session*](#violations-of-the-session)).
   Where neither can open one, they are not found out, and the session idles.
 - "This side" is the member following these rules, and "the peer" is the
-  other. A state is a *sending state* for its sender and a *receiving state*
-  for the other side ([encoding](encoding.md#states-and-transitions)).
+  other. Sending and receiving states are as the
+  [vocabulary](vocabulary.md) defines them.
 
 ## Streams
 
@@ -73,8 +73,8 @@ shortest form. `U8` is as in Portal's
   `kind` or `label` that is not UTF-8, or a stream that ends part-way through
   a frame. A side MUST NOT read a stream further
   once it becomes unreadable.
-- $`F`$ is the longest frame the contract allows, its length included
-  ([bounds](bounds.md#the-numbers)). A side MUST read each frame of at most
+- $`F`$ is the bound [bounds](bounds.md#the-numbers) computes on the frames
+  the contract allows, its length included. A side MUST read each frame of at most
   $`F`$ bytes. It MUST treat a stream as unreadable once a frame's length says
   the frame is longer than $`F`$, before it holds the body; on a stream's
   first frame this is a violation of the session
@@ -105,14 +105,15 @@ on that conversation's stream a frame other than that message's `Part`s, a
 
 A runtime MUST end the conversation as a violation this side found when its
 application asks for a message in a state that is not a sending state of this
-side, or with a label the state does not allow, a label the contract does not
-have among them, or abandons the conversation as one it cannot keep to
+side, or with a label the state does not allow (a label the contract does not
+have among them), or when it abandons the conversation as one it cannot keep to
 ([*Violations*](#violations)). Otherwise, a runtime MUST refuse, with nothing
 sent, a message whose values do not match its fields, in their number or with
 a value its field does not allow, or that the peer's credit does not allow
 ([*Credit*](#credit)); whether to keep such a message and try again is the
-application's. A value its application gives that the runtime cannot write
-as its type, such as text that is not well-formed, does not match.
+application's. What its application gives for a field that the runtime cannot
+write as a value of the field's type, such as text that is not well-formed,
+does not match.
 
 ### Receiving
 
@@ -150,7 +151,8 @@ A side opens a conversation of a kind by sending its first message in an
 
 - A side MUST NOT open a conversation of a kind unless it is the sender of the
   kind's initial state, the message is one that state allows, it has not
-  closed ([*Closing*](#closing)), it counts fewer than the kind's limit
+  closed ([*Closing*](#closing)), each of the message's values matches its
+  field ([encoding](encoding.md#fields)), it counts fewer than the kind's limit
   ([*Limits*](#limits)), and it has opened fewer than `stream_total` streams,
   its control stream among them. A runtime MUST refuse, with nothing sent, an
   opening these conditions do not allow: a conversation counted in this side's

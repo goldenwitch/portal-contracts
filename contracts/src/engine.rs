@@ -158,9 +158,16 @@ pub enum Refusal {
     UnknownKind(String),
     /// This side does not send first in conversations of this kind, so it cannot open one.
     NotOpener(String),
-    /// The message, with these values, is not one that can open a conversation of this kind, so
-    /// none was opened.
+    /// The message is not one that can open a conversation of this kind, so none was opened.
     NotFirst {
+        /// The kind of conversation.
+        kind: String,
+        /// The message's label.
+        label: String,
+    },
+    /// The opening message's values do not match its fields, in their number or with a value
+    /// its field does not allow, so none was opened.
+    OpeningDoesNotMatch {
         /// The kind of conversation.
         kind: String,
         /// The message's label.
@@ -205,6 +212,10 @@ impl fmt::Display for Refusal {
             Self::NotFirst { kind, label } => {
                 write!(f, "`{label}` cannot open a conversation of `{kind}`")
             }
+            Self::OpeningDoesNotMatch { kind, label } => write!(
+                f,
+                "the values do not match `{label}`'s fields, so no conversation of `{kind}` opened"
+            ),
             Self::UnknownConversation(id) => write!(f, "no conversation is {id:?}"),
             Self::Ended(id) => write!(f, "conversation {id:?} has ended"),
             Self::Closed => f.write_str("this side has closed"),
@@ -688,16 +699,18 @@ impl Engine {
         if self.next_mine >= self.conversation_streams {
             return Err(Refusal::OutOfStreams);
         }
-        let lengths = lengths(&values);
-        let Some(to) = self
-            .allowed(machine, 0, label, &lengths)
-            .filter(|_| self.matches(label, &values))
-        else {
+        let Some(to) = machine.step(0, label) else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
                 label: label.to_owned(),
             });
         };
+        if !self.matches(label, &values) {
+            return Err(Refusal::OpeningDoesNotMatch {
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+            });
+        }
         let id = ConversationId {
             opener: Who::Me,
             number: self.next_mine,
@@ -1647,6 +1660,12 @@ impl Engine {
             }
         }
         entry
+    }
+
+    /// The next entry of a conversation's journal, without taking it.
+    #[must_use]
+    pub fn peek_next(&self, id: ConversationId) -> Option<&Entry> {
+        self.conversations.get(&id)?.journal.front()
     }
 
     /// The last entry in a conversation's journal, without taking any.

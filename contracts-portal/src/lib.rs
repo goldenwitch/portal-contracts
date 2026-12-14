@@ -459,6 +459,17 @@ impl<S: Session> Contracted<S> {
             .is_some_and(|entry| entry.message.is_none())
     }
 
+    /// Whether a conversation's next journal entry is a message of the peer's.
+    #[must_use]
+    pub fn next_is_peers(&self, id: ConversationId) -> bool {
+        self.shared
+            .lock()
+            .engine
+            .peek_next(id)
+            .and_then(|entry| entry.message.as_ref())
+            .is_some_and(|message| message.by == Who::Peer)
+    }
+
     /// The conversations whose journals have entries waiting.
     #[must_use]
     pub fn journaled(&self) -> Vec<ConversationId> {

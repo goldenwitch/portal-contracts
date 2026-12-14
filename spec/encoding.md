@@ -26,7 +26,7 @@ field    = U8(type) U32(size)
 
 kind     = Text(name) U32(n) state{n}
            Opt(U32(reason)) Opt(U32(reason))   ; side 0 and side 1 may cancel
-           Opt(U32(window)) Opt(U32(window))   ; side 0 and side 1 are paced
+           Opt(U32(credit)) Opt(U32(credit))   ; side 0 and side 1 are paced
            U32(most)                           ; the kind's limit
            U32(b) U32(below){b}                ; kinds directly below this one
 
@@ -75,12 +75,12 @@ kind and a message may share a name.
 
 ## Fields
 
-A *value* is the bytes a message carries for one of its fields. A field's
-type and size say which values it carries, and its type gives the *reading
-instructions* for them: how a side reads a value's bytes as what the value
+A value is the bytes a message carries for one of its fields
+([vocabulary](vocabulary.md)). A field's type and size say which values it
+carries, and its type gives the reading instructions for them: how a side reads a value's bytes as what the value
 stands for, a number, a truth, text, or bytes, and so how it writes what it
 sends as bytes. Two sides, in whatever language each is written, follow the
-same instructions, and so read a value alike. A value *matches* its field when
+same instructions, and so read a value alike. A value matches its field when
 it is one the field's type and size allow:
 
 | Type | Encoded as | Sizes allowed | A value that matches | Reading instructions |
@@ -91,17 +91,18 @@ it is one the field's type and size allow:
 | `u64` | 3 | 8 | exactly 8 bytes | read an unsigned integer, the first byte least significant |
 | `bool` | 4 | 1 | exactly 1 byte, 0 or 1 | read 0 as false and 1 as true |
 
-- A field's *size* is the most bytes a value that matches it takes. A size
+- A field's size is the most bytes a value that matches it takes. A size
   of 0 is not allowed: every type would then carry only the empty value, and
   the types would differ in encoding and not in effect.
 - `text` is read and written byte for byte: a side does not add, remove, or
   change a code point, such as a byte order mark, and does not normalize.
-  Any code point UTF-8 can carry is allowed, U+0000 among them. Whether a
+  Any Unicode scalar value is allowed, U+0000 among them. Whether a
   value is well-formed is decided on the whole value, not on each `Part`.
 - `u64` and `exact 8` carry the same bytes and differ in their reading
   instructions, so they are two types: a number is written as `u64`, and 8
   bytes that are not a number as `exact 8`.
-- A side sends only values that match their fields, and treats a value of
+- These last two rules are for sides, not checks on a contract. A side
+  sends only values that match their fields, and treats a value of
   the peer's that does not as a violation
   ([conversations](conversations.md#receiving)).
 
@@ -117,9 +118,8 @@ it is one the field's type and size allow:
 
 - A state's transitions are in strictly ascending order of their messages'
   indices, so a state allows a label at most once.
-- A state's transitions are messages of one side, the state's *sender*. A
-  state is a *sending state* for its sender and a *receiving state* for the
-  other side
+- A state's transitions are messages of one side, the state's sender, for
+  which it is a sending state, and a receiving state for the other side
   ([*One sender per state*](../proposals/contracts.md#building-on-prior-art)).
 - A state with no transitions is the kind's *end*. From every state, a
   sequence of transitions MUST lead to a state with no transitions
@@ -153,9 +153,10 @@ conversations have one machine, and that machine one numbering
 
 - `reason`: the side may cancel conversations of the kind, with a reason that
   matches a `text` field of size `reason` ([*Fields*](#fields)): at most
-  `reason` bytes of UTF-8, read and written as `text` is. A side without one may not cancel them
+  `reason` bytes of UTF-8, read and written as `text` is. `reason` is at
+  least 1, as a `text` field's size is. A side without one may not cancel them
   ([conversations](conversations.md#cancellation)).
-- `window`: the side's messages in conversations of the kind are paced, with
+- `credit`: the side's messages in conversations of the kind are paced, with
   this credit window ([conversations](conversations.md#credit)). A credit
   window is at least
   1, and a side that is paced sends, in some state of the kind, a message

@@ -182,16 +182,17 @@ when, and only when, they appear in all capitals, as shown here.
 
 From [the behavior proposal](../proposals/behaviors.md#the-model).
 
-- **Binding**: what an application attaches to a kind: behaviors, sources, a
-  context, and how the kind's entries are taken.
+- **Binding**: a behavior, a source, or how a context is derived, that an
+  application attaches to a kind. A side's **bindings** are all of them, with
+  how each kind's entries are taken.
 - **Runner**: the part of the behavior layer that takes each conversation's
   entries and asks its sources, as the bindings say.
 - **Action**: code of the application that opens a conversation and, where
   its kind's entries go to it, takes them in order.
 - **Behavior**: code bound to a message the peer sends in a kind, or to an
-  end, or to settling, started when that happens. The runner does not wait
-  for it, except in a kind taken in order and where it returns its message's
-  credit when it finishes.
+  end, or to settling, started when that happens. The runner takes the next
+  entry without waiting for it, except in a kind taken in order; where it
+  returns its message's credit, the credit waits for it to finish.
 - **Source**: code bound to sending states of this side's in a kind, asked
   for a message while the conversation is in them and its pacing allows one.
 - **Context**: a conversation's own data, read by every binding of the

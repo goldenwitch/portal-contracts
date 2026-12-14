@@ -84,7 +84,7 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
             sides.push(m.side.clone());
         }
         match by_label.get(&m.label) {
-            Some(seen) if seen != m => {
+            Some(seen) if !same_message(seen, m) => {
                 inconsistent.insert(m.label.clone());
             }
             Some(_) => {}
@@ -571,4 +571,16 @@ fn state_name(remainder: &[Expr]) -> String {
         [item] => syntax::render(item),
         items => syntax::render(&Expr::Seq(items.to_vec())),
     }
+}
+
+/// Whether two writings of a message are one message: its side, and each field's name, type,
+/// and size, with a type that has a size of its own given it, so that `u64` and `u64 8` are one.
+fn same_message(a: &Message, b: &Message) -> bool {
+    let fields = |m: &Message| -> Vec<(String, crate::FieldType, Option<u32>)> {
+        m.fields
+            .iter()
+            .map(|f| (f.name.clone(), f.ty, f.size.or(f.ty.fixed_size())))
+            .collect()
+    };
+    a.side == b.side && a.label == b.label && fields(a) == fields(b)
 }

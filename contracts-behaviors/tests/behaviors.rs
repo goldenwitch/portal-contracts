@@ -854,3 +854,145 @@ async fn an_awaited_conversation_is_in_order_on_several_threads() {
         assert_eq!(got, (0..100).rev().collect::<Vec<u8>>());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_awaited_conversation_returns_credit_where_the_kinds_behaviors_would() {
+    // The asker returns `Item`'s credit when its behavior finishes, so the kind's credit is the
+    // application's; an awaited conversation has no behavior, and taking returns it.
+    let returning = |bindings: &mut Bindings<()>, _: &Compiled| {
+        bindings.on_returning_credit("feed", "Item", |_, _| async {});
+    };
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (asker, _feeder, _) = run(FEED, returning, feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(5), ()).expect("open");
+    let mut items = 0;
+    loop {
+        match within(feed.next()).await {
+            Taken::Received(m) if m.label == "Item" => items += 1,
+            Taken::Received(_) => {}
+            Taken::End(end) => {
+                assert!(matches!(end, End::Finished(_)), "{end:?}");
+                break;
+            }
+        }
+    }
+    assert_eq!(items, 5);
+
+    // Dropped unread, the rest are taken, and their credit returns too.
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (asker, _feeder, _) = run(FEED, returning, feeds(&made, &asked)).await;
+    drop(asker.open_awaited("feed", start(5), ()).expect("open"));
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 6, "five items, then Done");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_awaited_conversation_held_unread_does_not_keep_the_side_from_finishing() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (asker, _feeder, observer) =
+        run(FEED, |_: &mut Bindings<()>, _| {}, feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(100), ()).expect("open");
+    idle().await;
+    lose(&observer);
+    within(asker.finished()).await;
+    // What the action had not read waits for it, in order, and then the end.
+    assert!(matches!(within(feed.next()).await, Taken::Received(_)));
+    while let Taken::Received(_) = within(feed.next()).await {}
+    assert_eq!(within(feed.next()).await, Taken::End(End::Lost));
+}
+
+#[tokio::test(start_paused = true)]
+async fn this_sides_own_messages_in_an_awaited_conversation_go_on_without_the_action() {
+    const PUSH: &str = "\
+kind push = asker:Start(count bytes 1) more
+more = asker:More(x bytes 1) more / asker:Stop
+limit push 1
+";
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let compiled = compile(PUSH);
+    let contract = compiled.contract().clone();
+    let side = compiled.side("asker").expect("asker");
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let a = Contracted::start(a, contract.clone(), side, &settings)
+        .await
+        .expect("asker");
+    let b = Contracted::start(b, contract.clone(), side.other(), &settings)
+        .await
+        .expect("the other side");
+    let mut bindings = Bindings::<()>::new(&contract, side);
+    let more = compiled.state("push", "more").expect("more");
+    bindings.source("push", &[more], move |_, _| Pushing {
+        left: 3,
+        asked: counted.clone(),
+    });
+    let asker = bindings.run(a).expect("complete");
+    let _other = Bindings::<()>::new(&contract, side.other())
+        .run(b)
+        .expect("complete");
+    let mut push = asker.open_awaited("push", start(3), ()).expect("open");
+    // The action has not asked, and the asker's source is asked all the same.
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 4, "three, then Stop");
+    assert!(matches!(
+        within(push.next()).await,
+        Taken::End(End::Finished(_))
+    ));
+}
+
+/// Sends `More` until none are left, then `Stop`, counting how often it is asked.
+struct Pushing {
+    left: u8,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Source for Pushing {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.left == 0 {
+                return Ok(Message::new("Stop", vec![]));
+            }
+            self.left -= 1;
+            Ok(Message::new("More", vec![vec![self.left]]))
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_a_kind_taken_in_order_settling_follows_the_end() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (done, end, settled, gate) =
+                (events.clone(), events.clone(), events.clone(), gate.clone());
+            bindings
+                .in_order("feed")
+                .on("feed", "Done", move |_, _| {
+                    let (done, gate) = (done.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = done.send("Done finished".to_owned());
+                    }
+                })
+                .on_end("feed", move |_, _| {
+                    let _ = end.send("end".to_owned());
+                    async {}
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["Done finished", "end", "settled"]);
+}

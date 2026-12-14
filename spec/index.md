@@ -8,7 +8,7 @@ bound on what the library holds. They follow from the proposals, for
 normative. The proposals hold the intentions, the outcomes, and the decisions
 behind the mechanism; these documents hold its rules, and a proposal points
 here rather than restating them. Where a rule here differs from a proposal's
-outcome or decision, the rule is corrected.
+outcome or decision, the proposal governs, and the rule here is in error.
 
 Words with a meaning of their own, and the BCP 14 key words, are in the
 [vocabulary](vocabulary.md).

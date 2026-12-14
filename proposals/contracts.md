@@ -527,7 +527,7 @@ outside the contract.
   kind's name and its messages' labels, and those are the contract's names.
   A label names one message in the whole contract, with the side that sends
   it and its fields, wherever it appears. Values travel by position, so a
-  message's fields are their sizes, in order. A contract has two sides: side
+  message's fields are their types and sizes, in order. A contract has two sides: side
   0, which sends the message whose label comes first, and side 1, which may
   send nothing. A member holds a side by its number.
 - **Fields carry types.** Each field has a type, which says which values it

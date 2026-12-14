@@ -105,7 +105,7 @@ impl Draft {
                 problem(&mut errors, Problem::BadName(message.label.clone()));
             }
             match by_label.get(message.label.as_str()) {
-                Some(seen) if (&seen.side, &seen.fields) != (&message.side, &message.fields) => {
+                Some(seen) if meaning(seen) != meaning(message) => {
                     problem(
                         &mut errors,
                         Problem::InconsistentMessage(message.label.clone()),
@@ -253,16 +253,18 @@ impl Draft {
                         );
                     }
                     *slot = Some(*number);
+                    // A reason is text, and a text field's size is at least 1; a window of 0
+                    // would grant nothing.
+                    if *number == 0 {
+                        problem(
+                            &mut errors,
+                            Problem::Zero {
+                                declaration: word.into(),
+                                kind: kind.name.clone(),
+                            },
+                        );
+                    }
                     if word == "pace" {
-                        if *number == 0 {
-                            problem(
-                                &mut errors,
-                                Problem::Zero {
-                                    declaration: word.into(),
-                                    kind: kind.name.clone(),
-                                },
-                            );
-                        }
                         let end = machine.end;
                         let leaves_open = machine.states.iter().any(|s| {
                             s.sender == Some(side) && s.transitions.iter().any(|t| t.to != end)
@@ -490,4 +492,20 @@ fn precedence(draft: &Draft, kinds: &mut [Machine], errors: &mut Vec<Error>) {
         kept.sort_unstable();
         kinds[a].below = kept.iter().map(|&b| names[b].clone()).collect();
     }
+}
+
+/// What a field is: its name, type, and size.
+type Meaning<'a> = (&'a str, FieldType, Option<u32>);
+
+/// What a message is, for comparing its repeats: its side, and each field's name, type, and
+/// size, with a type that has a size of its own given it, so that `u64` and `u64 8` are one.
+fn meaning(message: &DraftMessage) -> (&str, Vec<Meaning<'_>>) {
+    (
+        &message.side,
+        message
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty, f.size.or(f.ty.fixed_size())))
+            .collect(),
+    )
 }

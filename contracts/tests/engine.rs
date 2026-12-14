@@ -217,9 +217,10 @@ fn opening_is_refused_where_this_side_does_not_send_first() {
             label: "Stdout".into()
         })
     );
+    // The right message, without its value.
     assert_eq!(
         desk.open("run_command", "Run", vec![]),
-        Err(Refusal::NotFirst {
+        Err(Refusal::OpeningDoesNotMatch {
             kind: "run_command".into(),
             label: "Run".into()
         })

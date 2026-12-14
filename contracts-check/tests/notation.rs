@@ -230,3 +230,33 @@ fn a_value_matches_its_field() {
     assert!(text.allows_length(0) && text.allows_length(4) && !text.allows_length(5));
     assert!(flag.allows_length(1) && !flag.allows_length(0));
 }
+
+#[test]
+fn a_reason_is_text_of_at_least_one_byte() {
+    assert_eq!(
+        refuse("kind x = a:A\nlimit x 1\ncancel x a 0\n"),
+        [Problem::Zero {
+            declaration: "cancel".into(),
+            kind: "x".into()
+        }]
+    );
+}
+
+#[test]
+fn a_repeated_message_is_one_whether_or_not_its_fixed_sizes_are_written() {
+    let two = |first: &str, second: &str| {
+        format!("kind j = a:A({first}) b:B\nkind k = a:A({second}) b:B\nlimit j 1\nlimit k 1\n")
+    };
+    assert_eq!(
+        contract(&two("n u64, f bool", "n u64 8, f bool 1")),
+        contract(&two("n u64, f bool", "n u64, f bool"))
+    );
+    // A repeat with another type, or another name, is another message under one label.
+    for second in ["n exact 8", "m u64"] {
+        let text = two("n u64", second);
+        assert!(
+            matches!(refuse(&text)[..], [Problem::InconsistentMessage(_)]),
+            "{text}"
+        );
+    }
+}

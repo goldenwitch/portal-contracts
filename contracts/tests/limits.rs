@@ -118,13 +118,13 @@ fn values_keep_to_their_sizes() {
     let mut a = engine("a");
     assert_eq!(
         a.open("note", "Note", vec![b"12345".to_vec()]),
-        Err(Refusal::NotFirst {
+        Err(Refusal::OpeningDoesNotMatch {
             kind: "note".into(),
             label: "Note".into()
         })
     );
     a.open("note", "Note", vec![b"1234".to_vec()])
-        .expect("fits");
+        .expect("matches");
 
     // A message is judged from its lengths, before its values arrive.
     let mut b = engine("b");

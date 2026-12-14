@@ -207,7 +207,9 @@ pub enum Next<R> {
 }
 
 /// A conversation the action that opened it awaits, typed: its peer's messages are `R`, the
-/// kind's `Received`.
+/// kind's `Received`. No behavior starts for its entries, so dropping it unread leaves them to
+/// the runner, which takes them and starts nothing.
+#[must_use = "an awaited conversation's entries go to no behavior"]
 pub struct Awaited<R> {
     inner: crate::Awaiting,
     received: PhantomData<fn() -> R>,
@@ -215,7 +217,6 @@ pub struct Awaited<R> {
 
 impl<R: Typed> Awaited<R> {
     #[doc(hidden)]
-    #[must_use]
     pub fn new(inner: crate::Awaiting) -> Self {
         Self {
             inner,
@@ -431,8 +432,19 @@ pub mod generated {
 
         /// The context, which its kind's bindings made, so its type is theirs. A conversation
         /// whose context could not be made has none, and is ending.
+        ///
+        /// # Panics
+        ///
+        /// Where the context is of another type, which is a fault in the generated code. It is
+        /// called in the task of the binding it serves, so the panic ends that binding only.
         pub fn get<C: Send + Sync + 'static>(&self) -> Option<Arc<C>> {
-            self.0.clone()?.downcast().ok()
+            let context = self.0.clone()?;
+            Some(context.downcast().unwrap_or_else(|_| {
+                panic!(
+                    "a context is not a {}, the type its kind's bindings keep",
+                    std::any::type_name::<C>()
+                )
+            }))
         }
     }
 
@@ -451,7 +463,11 @@ pub mod generated {
 
     impl crate::Source for Ending {
         fn next(&mut self, _state: usize) -> Answer<'_> {
-            Box::pin(async { Err(Failed::default()) })
+            Box::pin(async {
+                Err(Failed {
+                    reason: b"the conversation's context could not be made".to_vec(),
+                })
+            })
         }
     }
 

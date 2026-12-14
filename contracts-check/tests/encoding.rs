@@ -340,6 +340,21 @@ fn declarations_have_an_effect() {
     read(&paced(0, 1)).expect("reads");
     assert_eq!(refused(&paced(0, 0)), "a window is 0");
     assert_eq!(
+        refused(&ask_answer(|b| b
+            .u8(1)
+            .u32(0)
+            .u8(0)
+            .u8(0)
+            .u8(0)
+            .u32(1)
+            .u32(0))),
+        "a reason's size is 0"
+    );
+    read(&ask_answer(|b| {
+        b.u8(1).u32(1).u8(0).u8(0).u8(0).u32(1).u32(0)
+    }))
+    .expect("a reason of 1");
+    assert_eq!(
         refused(&paced(1, 1)),
         "a paced side has no move that leaves the conversation open"
     );

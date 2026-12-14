@@ -249,6 +249,9 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
                 return refuse("a paced side has no move that leaves the conversation open");
             }
         }
+        if kind.cancel.contains(&Some(0)) {
+            return refuse("a reason's size is 0");
+        }
         if kind.pace.contains(&Some(0)) {
             return refuse("a window is 0");
         }

@@ -166,7 +166,7 @@ fn values_that_do_not_match_are_refused_with_nothing_sent() {
         assert!(
             matches!(
                 a.open("probe", "Ask", values),
-                Err(Refusal::NotFirst { .. })
+                Err(Refusal::OpeningDoesNotMatch { .. })
             ),
             "{n}"
         );
@@ -208,4 +208,92 @@ fn a_reason_is_text_within_its_size() {
     )
     .expect("within the conversation");
     assert_eq!(taken(&mut b), [violation()]);
+}
+
+/// A conversation whose second message is typed: a opens it, and b says a word and a number.
+const SAY: &str = "\
+kind say = a:Go b:Say(word text 4, n u64) a:Ok
+limit say 1
+";
+
+#[test]
+fn a_later_message_is_held_to_its_fields_when_sent() {
+    let mut link = support::Link::new(SAY, "a", "b");
+    let id = link.a.open("say", "Go", vec![]).expect("open");
+    link.run();
+    let theirs = support::flip(id);
+    support::journal(&mut link.b, theirs);
+    let b = &mut link.b;
+    let n = 1u64.to_le_bytes().to_vec();
+    for word in [
+        vec![0xff],
+        "abcde".as_bytes().to_vec(),
+        "ab\u{20ac}".as_bytes().to_vec(),
+    ] {
+        assert_eq!(
+            b.send(theirs, "Say", vec![word.clone(), n.clone()]),
+            Err(Refusal::ValuesDoNotMatch(theirs)),
+            "{word:?}"
+        );
+    }
+    assert_eq!(
+        b.send(theirs, "Say", vec![b"ab".to_vec(), vec![0; 7]]),
+        Err(Refusal::ValuesDoNotMatch(theirs)),
+        "a short u64"
+    );
+    // Text of exactly its size, a character of three bytes at its end.
+    b.send(theirs, "Say", vec!["a\u{20ac}".as_bytes().to_vec(), n])
+        .expect("text of four bytes");
+}
+
+/// Opens a `say` on side a, and has the peer's `Say` arrive with these lengths and bytes.
+fn said(lengths: Vec<u64>, bytes: Vec<u8>) -> Vec<Entry> {
+    let mut a = support::engine(SAY, "a");
+    let id = a.open("say", "Go", vec![]).expect("open");
+    a.receive(
+        Stream::Conversation(id),
+        Frame::Message {
+            opens: None,
+            label: "Say".into(),
+            lengths,
+        },
+    )
+    .expect("a message on an open conversation");
+    if !bytes.is_empty() {
+        a.receive(Stream::Conversation(id), Frame::Part(bytes))
+            .expect("a part");
+    }
+    std::iter::from_fn(|| a.journal(id)).collect()
+}
+
+#[test]
+fn a_later_message_of_the_peers_that_does_not_match_is_a_violation() {
+    let n = 1u64.to_le_bytes();
+    // By its lengths, as it arrives.
+    assert_eq!(said(vec![5, 8], Vec::new()).last(), Some(&violation()));
+    assert_eq!(said(vec![2, 7], Vec::new()).last(), Some(&violation()));
+    // By its bytes, once it is whole.
+    let bad = [&[0xff, 0xfe][..], &n].concat();
+    assert_eq!(said(vec![2, 8], bad).last(), Some(&violation()));
+    // An empty word matches.
+    let entries = said(vec![0, 8], n.to_vec());
+    let last = entries.last().expect("entries");
+    assert_eq!(
+        last.message.as_ref().map(|m| m.values.clone()),
+        Some(vec![vec![], n.to_vec()])
+    );
+}
+
+#[test]
+fn a_reason_of_exactly_its_size_is_allowed_and_one_a_character_takes_past_it_is_not() {
+    let mut a = engine("a");
+    let id = a.open("probe", "Ask", good()).expect("open");
+    let past = format!("{}\u{e9}", "x".repeat(15));
+    assert_eq!(past.len(), 17);
+    assert_eq!(
+        a.cancel(id, past.into_bytes()),
+        Err(Refusal::ReasonDoesNotMatch(id))
+    );
+    a.cancel(id, "x".repeat(16).into_bytes())
+        .expect("a reason of sixteen bytes");
 }
