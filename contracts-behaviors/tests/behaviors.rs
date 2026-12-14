@@ -22,8 +22,8 @@ use tokio::time::timeout;
 
 /// A feed the asker starts with how many items it wants, which the feeder sends, paced.
 const FEED: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 2
 pace feed feeder 2
 cancel feed asker 16
@@ -31,8 +31,8 @@ cancel feed asker 16
 
 /// As `FEED`, where the feeder may cancel and the asker may not.
 const FEED_FEEDER_CANCELS: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 2
 cancel feed feeder 16
 ";
@@ -574,8 +574,8 @@ async fn a_kind_taken_in_order_holds_the_peer_while_a_behavior_runs() {
 #[tokio::test(start_paused = true)]
 async fn opening_when_room_waits_for_a_conversation_to_be_let_go() {
     const ONE_AT_A_TIME: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 1
 ";
     let (made, asked) = (Arc::default(), Arc::default());

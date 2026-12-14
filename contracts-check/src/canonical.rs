@@ -10,7 +10,8 @@ use alloc::{
 };
 
 use crate::{
-    Contract, Error, Machine, Message, Problem, Side, State, Transition, encoding, graph, is_name,
+    Contract, Error, Field, FieldType, Machine, Message, Problem, Side, State, Transition,
+    encoding, graph, is_name,
 };
 
 /// Machines as their producer describes them: states in its order and with its names, sides by
@@ -31,8 +32,18 @@ pub struct DraftMessage {
     pub label: String,
     /// The name of the side that sends it.
     pub side: String,
-    /// Each field's size, in order. A contract needs a size for each field.
-    pub fields: Vec<Option<u32>>,
+    /// Its fields, in order.
+    pub fields: Vec<DraftField>,
+}
+
+/// A field of a [`DraftMessage`]: its type, and its size where given. A contract needs a size
+/// for each field; a type with a size of its own supplies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftField {
+    /// Its type.
+    pub ty: FieldType,
+    /// Its size, if given.
+    pub size: Option<u32>,
 }
 
 /// A kind of conversation of a [`Draft`]. Its state 0 is the one a conversation starts in.
@@ -165,9 +176,20 @@ impl Draft {
         for &m in &used {
             let message = by_label[labels[m]];
             let mut fields = Vec::with_capacity(message.fields.len());
-            for (field, size) in message.fields.iter().enumerate() {
-                match size {
-                    Some(size) => fields.push(*size),
+            for (field, draft) in message.fields.iter().enumerate() {
+                match draft.size.or(draft.ty.fixed_size()) {
+                    Some(size) if draft.ty.allows_size(size) => {
+                        fields.push(Field { ty: draft.ty, size })
+                    }
+                    Some(size) => problem(
+                        &mut errors,
+                        Problem::BadSize {
+                            label: message.label.clone(),
+                            field,
+                            ty: draft.ty,
+                            size,
+                        },
+                    ),
                     None => problem(
                         &mut errors,
                         Problem::Unsized {

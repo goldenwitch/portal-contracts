@@ -78,7 +78,9 @@ pub(crate) fn bound(
         contract
             .message(label)
             .filter(|m| m.side == peer)
-            .map_or(0, |m| m.fields.iter().map(|&size| u64::from(size)).sum())
+            .map_or(0, |m| {
+                m.fields.iter().map(|field| u64::from(field.size)).sum()
+            })
     };
     let mut largest_message = 0u64;
     let mut slots = 0u64;

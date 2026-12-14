@@ -68,7 +68,7 @@ async fn open(side: &Contracted<Memory>, kind: &str, label: &str, value: &[u8]) 
 /// `ack` names side `b`, which sends nothing else.
 const PRECEDENCE: &str = "\
 kind ping = a:Ping
-kind bulk = a:Blob(b 65536)
+kind bulk = a:Blob(b bytes 65536)
 kind ack = b:Ack
 limit ping 1
 limit bulk 1
@@ -93,7 +93,7 @@ async fn a_part_held_back_for_room_is_written_once_room_returns() {
 }
 
 const ONE_RUN: &str = "\
-kind run = desk:Run(argv 4096) running
+kind run = desk:Run(argv bytes 4096) running
 running = rescue:Done
 limit run 1
 ";

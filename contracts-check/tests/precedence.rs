@@ -9,8 +9,8 @@ fn check(text: &str) -> Result<Contract, Vec<Error>> {
 
 const CONTRACT: &str = "\
 kind ping = a:Ping b:Pong
-kind status = b:Status(text 64)
-kind upload = a:Begin a:Chunk(bytes 1024)* a:Done
+kind status = b:Status(text bytes 64)
+kind upload = a:Begin a:Chunk(bytes bytes 1024)* a:Done
 limit ping 4
 limit status 2
 limit upload 1

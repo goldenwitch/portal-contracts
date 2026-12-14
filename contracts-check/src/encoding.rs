@@ -4,7 +4,10 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use crate::{Contract, Error, Machine, Message, Problem, Side, State, Transition, graph, is_name};
+use crate::{
+    Contract, Error, Field, FieldType, Machine, Message, Problem, Side, State, Transition, graph,
+    is_name,
+};
 
 fn refuse<T>(rule: &'static str) -> Result<T, Error> {
     Err(Error::anywhere(Problem::Encoding(rule)))
@@ -109,10 +112,17 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
             1 => Side::One,
             _ => return refuse("a side is neither 0 nor 1"),
         };
-        let f = r.count(1)?;
+        let f = r.count(5)?;
         let mut fields = Vec::with_capacity(f);
         for _ in 0..f {
-            fields.push(r.u32()?);
+            let Some(ty) = FieldType::of_code(r.u8()?) else {
+                return refuse("a field's type is not one the encoding has");
+            };
+            let size = r.u32()?;
+            if !ty.allows_size(size) {
+                return refuse("a field's size is not one its type allows");
+            }
+            fields.push(Field { ty, size });
         }
         messages.push(Message {
             label,
@@ -316,8 +326,9 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
         text(&mut out, &message.label);
         out.push(u8::from(message.side == Side::One));
         out.extend_from_slice(&u32_of(message.fields.len()));
-        for &field in &message.fields {
-            out.extend_from_slice(&field.to_be_bytes());
+        for field in &message.fields {
+            out.push(field.ty.code());
+            out.extend_from_slice(&field.size.to_be_bytes());
         }
     }
     let message_index = |label: &str| {

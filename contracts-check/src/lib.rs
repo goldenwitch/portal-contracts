@@ -26,7 +26,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 pub use bound::{Bound, FRAGMENT, Unbounded, longest_frame};
-pub use canonical::{Canonical, Draft, DraftKind, DraftMessage, DraftState};
+pub use canonical::{Canonical, Draft, DraftField, DraftKind, DraftMessage, DraftState};
 pub use encoding::read;
 pub use session::{Session, Unfit};
 
@@ -121,16 +121,125 @@ impl Contract {
     }
 }
 
-/// A message: its label, the side that sends it, and the size of each of its fields, in order:
-/// the most bytes its value may take.
+/// A message: its label, the side that sends it, and its fields, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     /// Its label.
     pub label: String,
     /// The side that sends it.
     pub side: Side,
-    /// Each field's size, in order.
-    pub fields: Vec<u32>,
+    /// Its fields, in order.
+    pub fields: Vec<Field>,
+}
+
+/// A field's type: which values the field carries, with its size, and their reading
+/// instructions (`spec/encoding.md`, *Fields*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldType {
+    /// At most `size` bytes, read as they are.
+    Bytes,
+    /// Exactly `size` bytes, read as they are.
+    Exact,
+    /// At most `size` bytes of well-formed UTF-8, read as text.
+    Text,
+    /// Exactly 8 bytes, read as an unsigned integer, the first byte least significant.
+    U64,
+    /// Exactly 1 byte, 0 or 1, read as false or true.
+    Bool,
+}
+
+impl FieldType {
+    /// Every type, in the order of their codes.
+    pub const ALL: [Self; 5] = [Self::Bytes, Self::Exact, Self::Text, Self::U64, Self::Bool];
+
+    /// Its code in the encoding.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Bytes => 0,
+            Self::Exact => 1,
+            Self::Text => 2,
+            Self::U64 => 3,
+            Self::Bool => 4,
+        }
+    }
+
+    /// The type a code stands for, if any.
+    #[must_use]
+    pub fn of_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.code() == code)
+    }
+
+    /// Its name in the notation and the spec.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bytes => "bytes",
+            Self::Exact => "exact",
+            Self::Text => "text",
+            Self::U64 => "u64",
+            Self::Bool => "bool",
+        }
+    }
+
+    /// The type a name stands for, if any.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// The one size the type allows, where it allows one.
+    #[must_use]
+    pub fn fixed_size(self) -> Option<u32> {
+        match self {
+            Self::U64 => Some(8),
+            Self::Bool => Some(1),
+            Self::Bytes | Self::Exact | Self::Text => None,
+        }
+    }
+
+    /// Whether the type allows a field of this size. No type allows 0: every type would then
+    /// carry only the empty value.
+    #[must_use]
+    pub fn allows_size(self, size: u32) -> bool {
+        match self.fixed_size() {
+            Some(fixed) => size == fixed,
+            None => size >= 1,
+        }
+    }
+}
+
+/// A place in a message for a value: its type and its size, the most bytes a value that matches
+/// it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Field {
+    /// Its type.
+    pub ty: FieldType,
+    /// Its size.
+    pub size: u32,
+}
+
+impl Field {
+    /// Whether a value of `length` bytes can match the field, which is known from a message's
+    /// lengths, before its values arrive.
+    #[must_use]
+    pub fn allows_length(&self, length: u64) -> bool {
+        match self.ty {
+            FieldType::Bytes | FieldType::Text => length <= u64::from(self.size),
+            FieldType::Exact | FieldType::U64 | FieldType::Bool => length == u64::from(self.size),
+        }
+    }
+
+    /// Whether a value matches the field: one its type and size allow.
+    #[must_use]
+    pub fn matches(&self, value: &[u8]) -> bool {
+        self.allows_length(value.len() as u64)
+            && match self.ty {
+                FieldType::Text => core::str::from_utf8(value).is_ok(),
+                FieldType::Bool => matches!(value, [0 | 1]),
+                FieldType::Bytes | FieldType::Exact | FieldType::U64 => true,
+            }
+    }
 }
 
 /// The state machine of a kind of conversation. Its state 0 is the one a conversation of the
@@ -350,12 +459,24 @@ pub enum Problem {
         /// The name it gives.
         kind: String,
     },
-    /// A field of the message of this label has no size: the field's index.
+    /// A field of the message of this label has no size, and its type has no size of its own:
+    /// the field's index.
     Unsized {
         /// The message's label.
         label: String,
         /// The field's index.
         field: usize,
+    },
+    /// A field of the message of this label has a size its type does not allow.
+    BadSize {
+        /// The message's label.
+        label: String,
+        /// The field's index.
+        field: usize,
+        /// The field's type.
+        ty: FieldType,
+        /// The size given.
+        size: u32,
     },
     /// This kind of conversation has no limit.
     NoLimit(String),
@@ -464,6 +585,23 @@ impl fmt::Display for Problem {
             Self::Unsized { label, field } => {
                 write!(f, "field {field} of `{label}` has no size")
             }
+            Self::BadSize {
+                label,
+                field,
+                ty,
+                size,
+            } => match ty.fixed_size() {
+                Some(fixed) => write!(
+                    f,
+                    "field {field} of `{label}` is `{}`, whose size is {fixed}, not {size}",
+                    ty.name()
+                ),
+                None => write!(
+                    f,
+                    "field {field} of `{label}` is `{}`, whose size is at least 1, not {size}",
+                    ty.name()
+                ),
+            },
             Self::NoLimit(kind) => write!(f, "`{kind}` has no limit"),
             Self::PaceWithoutEffect { kind, side } => write!(
                 f,

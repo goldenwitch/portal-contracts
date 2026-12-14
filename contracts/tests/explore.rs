@@ -16,7 +16,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use contracts::check::Session;
+use contracts::check::{FieldType, Session};
 use contracts::{ConversationId, Engine, Entry, Frame, Out, Position, Stream, Who};
 
 /// One of the two engines.
@@ -127,7 +127,8 @@ fn id_for(s: S, key: Key) -> ConversationId {
     }
 }
 
-/// Values for a message: each field one byte, or none where its size is 0.
+/// Values for a message: for each field, the shortest value that matches it, of at least one
+/// byte.
 fn values(engine: &Engine, label: &str) -> Vec<Vec<u8>> {
     engine
         .contract()
@@ -135,7 +136,14 @@ fn values(engine: &Engine, label: &str) -> Vec<Vec<u8>> {
         .expect("a message")
         .fields
         .iter()
-        .map(|&size| vec![7; size.min(1) as usize])
+        .map(|field| {
+            let length = match field.ty {
+                FieldType::Bytes | FieldType::Text => 1,
+                FieldType::Exact | FieldType::U64 | FieldType::Bool => field.size as usize,
+            };
+            // The byte 1 is a value of every type: a bool, and one character of text.
+            vec![1; length]
+        })
         .collect()
 }
 
@@ -692,16 +700,16 @@ fn report(name: &str, explorer: &Explorer) {
 }
 
 const ASK: &str = "\
-kind ask = a:Req(q 4) answer
-answer = b:Yes(x 4) / b:No
+kind ask = a:Req(q bytes 4) answer
+answer = b:Yes(x bytes 4) / b:No
 limit ask 1
 cancel ask a 8
 cancel ask b 8
 ";
 
 const FEED: &str = "\
-kind feed = a:Start(q 1) items
-items = b:Item(x 1) items / b:Done
+kind feed = a:Start(q bytes 1) items
+items = b:Item(x bytes 1) items / b:Done
 limit feed 1
 pace feed b 1
 cancel feed a 4

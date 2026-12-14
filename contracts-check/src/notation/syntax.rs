@@ -4,7 +4,7 @@
 
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 
-use crate::{Error, Problem};
+use crate::{Error, FieldType, Problem};
 
 /// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
 /// conversation finishes in, and `pace`, `cancel`, `limit`, and `precede` begin declarations
@@ -78,7 +78,9 @@ pub struct Message {
 pub struct Field {
     /// The field's name.
     pub name: String,
-    /// The most bytes its value may take.
+    /// Its type.
+    pub ty: FieldType,
+    /// Its size, if written: the most bytes a value of it takes.
     pub size: Option<u32>,
 }
 
@@ -349,12 +351,23 @@ impl Parser {
 
     fn field(&mut self) -> Result<Field, Error> {
         let name = self.lower("a field name")?;
+        let types = "a field type: bytes, exact, text, u64, or bool";
+        let ty = match self.next() {
+            Some(Token::Lower(word)) => match FieldType::named(&word) {
+                Some(ty) => ty,
+                None => return Err(self.error(format!("expected {types}, found `{word}`"))),
+            },
+            Some(found) => {
+                return Err(self.error(format!("expected {types}, found {}", describe(&found))));
+            }
+            None => return Err(self.error(format!("expected {types} at the end of the rule"))),
+        };
         let size = if matches!(self.peek(), Some(Token::Number(_))) {
             Some(self.number(0, "the most bytes of a value")?)
         } else {
             None
         };
-        Ok(Field { name, size })
+        Ok(Field { name, ty, size })
     }
 
     fn lower(&mut self, what: &str) -> Result<String, Error> {
@@ -532,8 +545,8 @@ pub(crate) fn render_message(m: &Message) -> String {
             .fields
             .iter()
             .map(|field| match field.size {
-                Some(size) => format!("{} {size}", field.name),
-                None => field.name.clone(),
+                Some(size) => format!("{} {} {size}", field.name, field.ty.name()),
+                None => format!("{} {}", field.name, field.ty.name()),
             })
             .collect();
         format!("{}:{}({})", m.side, m.label, fields.join(", "))

@@ -6,8 +6,8 @@ use contracts_check::{Session, longest_frame, notation};
 #[test]
 fn the_bound_is_the_slots_times_what_each_may_hold() {
     let compiled = notation::compile(
-        "kind put = a:Put(data 100) b:Ok(n 4) (a:More(d 10))* a:Done\n\
-         kind note = b:Note(text 7)\n\
+        "kind put = a:Put(data bytes 100) b:Ok(n bytes 4) (a:More(d bytes 10))* a:Done\n\
+         kind note = b:Note(text bytes 7)\n\
          limit put 2\nlimit note 3\ncancel put a 50\n",
     )
     .expect("contract");
@@ -40,7 +40,8 @@ fn the_bound_is_the_slots_times_what_each_may_hold() {
 #[test]
 fn a_contract_whose_bound_does_not_fit_in_64_bits_is_refused() {
     let compiled =
-        notation::compile("kind ping = a:Ping(n 4) b:Pong(n 4)\nlimit ping 1\n").expect("contract");
+        notation::compile("kind ping = a:Ping(n bytes 4) b:Pong(n bytes 4)\nlimit ping 1\n")
+            .expect("contract");
     let a = compiled.side("a").expect("a");
     let huge = Session {
         stream_limit: u64::MAX,

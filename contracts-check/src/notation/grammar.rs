@@ -16,7 +16,7 @@ use alloc::{
 };
 
 use super::syntax::{self, Expr, Grammar, Message};
-use crate::{Draft, DraftKind, DraftMessage, DraftState, Error, Problem};
+use crate::{Draft, DraftField, DraftKind, DraftMessage, DraftState, Error, Problem};
 
 /// The most states the checker builds for one kind of conversation.
 const MOST_STATES: usize = 1 << 16;
@@ -216,7 +216,14 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
             .map(|m| DraftMessage {
                 label: m.label,
                 side: m.side,
-                fields: m.fields.iter().map(|f| f.size).collect(),
+                fields: m
+                    .fields
+                    .iter()
+                    .map(|f| DraftField {
+                        ty: f.ty,
+                        size: f.size,
+                    })
+                    .collect(),
             })
             .collect(),
         kinds: machines,

@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use contracts_check::{Contract, Machine, Session, Side};
+use contracts_check::{Contract, Field, FieldType, Machine, Session, Side};
 
 pub use contracts_check::FRAGMENT;
 
@@ -158,7 +158,8 @@ pub enum Refusal {
     UnknownKind(String),
     /// This side does not send first in conversations of this kind, so it cannot open one.
     NotOpener(String),
-    /// The message is not one that can open a conversation of this kind, so none was opened.
+    /// The message, with these values, is not one that can open a conversation of this kind, so
+    /// none was opened.
     NotFirst {
         /// The kind of conversation.
         kind: String,
@@ -183,10 +184,12 @@ pub enum Refusal {
     NotPaced(ConversationId),
     /// The contract does not let this side cancel this conversation; nothing was sent.
     MayNotCancel(ConversationId),
-    /// The reason is longer than the contract lets this side give; nothing was sent.
-    ReasonTooLong(ConversationId),
-    /// The values do not fit the message's fields, in number or in size; nothing was sent.
-    ValuesDoNotFit(ConversationId),
+    /// The reason is not text of at most the bytes the contract lets this side give; nothing
+    /// was sent.
+    ReasonDoesNotMatch(ConversationId),
+    /// The values do not match the message's fields, in their number or with a value its field
+    /// does not allow; nothing was sent.
+    ValuesDoNotMatch(ConversationId),
     /// As many conversations of this kind are open as the contract allows; none was opened.
     AtLimit(String),
     /// This side has opened as many streams as its session allows over its life; none was
@@ -217,16 +220,16 @@ impl fmt::Display for Refusal {
                 write!(f, "this side does not pace the peer in conversation {id:?}")
             }
             Self::MayNotCancel(id) => write!(f, "this side may not cancel conversation {id:?}"),
-            Self::ReasonTooLong(id) => {
+            Self::ReasonDoesNotMatch(id) => {
                 write!(
                     f,
-                    "the reason is too long to cancel conversation {id:?} with"
+                    "the reason is not text the contract lets conversation {id:?} be cancelled with"
                 )
             }
-            Self::ValuesDoNotFit(id) => {
+            Self::ValuesDoNotMatch(id) => {
                 write!(
                     f,
-                    "the values do not fit the message's fields in conversation {id:?}"
+                    "the values do not match the message's fields in conversation {id:?}"
                 )
             }
             Self::AtLimit(kind) => {
@@ -414,17 +417,11 @@ pub struct Engine {
     news: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
-    /// The application's check of a message's values against the types it gives its fields.
-    check: Option<Check>,
     /// The kinds whose conversations' settling the application learns of.
     settling: BTreeSet<usize>,
     /// Conversations that have settled, in order, for the application to learn of.
     settled: VecDeque<ConversationId>,
 }
-
-/// An application's check of a message's values, by its label, against the types the
-/// application gives the message's fields: whether each value decodes as its type.
-pub type Check = fn(&str, &[Vec<u8>]) -> bool;
 
 impl Engine {
     /// An engine for side `me` of `contract`.
@@ -452,22 +449,22 @@ impl Engine {
             over: false,
             news: false,
             conversation_streams: u64::MAX,
-            check: None,
             settling: BTreeSet::new(),
             settled: VecDeque::new(),
         }
     }
 
-    /// Checks each message's values with `check`, the types the application gives its fields.
-    /// A message of the peer's whose values fail it is a violation this side found, found when
-    /// the message is received; one of this side's is refused, with nothing sent.
-    pub fn set_check(&mut self, check: Check) {
-        self.check = Some(check);
-    }
-
-    /// Whether the application's check, if any, passes these values.
-    fn passes(&self, label: &str, values: &[Vec<u8>]) -> bool {
-        self.check.is_none_or(|check| check(label, values))
+    /// Whether each value matches its field of the message: one the field's type and size
+    /// allow.
+    fn matches(&self, label: &str, values: &[Vec<u8>]) -> bool {
+        self.contract.message(label).is_some_and(|message| {
+            message.fields.len() == values.len()
+                && message
+                    .fields
+                    .iter()
+                    .zip(values)
+                    .all(|(field, value)| field.matches(value))
+        })
     }
 
     /// Lets the application learn when conversations of `kind` settle ([`Engine::settled`]). A
@@ -694,7 +691,7 @@ impl Engine {
         let lengths = lengths(&values);
         let Some(to) = self
             .allowed(machine, 0, label, &lengths)
-            .filter(|_| self.passes(label, &values))
+            .filter(|_| self.matches(label, &values))
         else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
@@ -730,8 +727,8 @@ impl Engine {
         Ok(id)
     }
 
-    /// The state a message leads to from `from`, if `from` allows it and its values' lengths
-    /// match the message's fields, in number and within their sizes.
+    /// The state a message leads to from `from`, if `from` allows it and a value of each of its
+    /// lengths can match its field.
     fn allowed(
         &self,
         machine: &Machine,
@@ -743,8 +740,8 @@ impl Engine {
         self.fits(label, lengths).then_some(to)
     }
 
-    /// Whether values of these lengths fit the message's fields, in number and within their
-    /// sizes.
+    /// Whether a value of each of these lengths can match its field of the message, which is
+    /// known from a message's lengths, before its values arrive.
     fn fits(&self, label: &str, lengths: &[u64]) -> bool {
         self.contract.message(label).is_some_and(|message| {
             message.fields.len() == lengths.len()
@@ -752,7 +749,7 @@ impl Engine {
                     .fields
                     .iter()
                     .zip(lengths)
-                    .all(|(&size, &length)| length <= u64::from(size))
+                    .all(|(field, &length)| field.allows_length(length))
         })
     }
 
@@ -789,8 +786,8 @@ impl Engine {
             return Err(Refusal::Violated(id));
         };
         // Values that do not fit are the application's mistake, caught before anything leaves.
-        if !self.fits(label, &lengths(&values)) || !self.passes(label, &values) {
-            return Err(Refusal::ValuesDoNotFit(id));
+        if !self.matches(label, &values) {
+            return Err(Refusal::ValuesDoNotMatch(id));
         }
         let conversation = self.conversations.get_mut(&id).expect("live");
         if let Some(paced) = &mut conversation.paced {
@@ -849,8 +846,8 @@ impl Engine {
             .machine(conversation)
             .cancel(self.me)
             .ok_or(Refusal::MayNotCancel(id))?;
-        if reason.len() > most as usize {
-            return Err(Refusal::ReasonTooLong(id));
+        if !reason_matches(most, &reason) {
+            return Err(Refusal::ReasonDoesNotMatch(id));
         }
         self.end(
             id,
@@ -1252,7 +1249,7 @@ impl Engine {
             Frame::Part(bytes) => self.take_part(id, &bytes),
             Frame::Cancel { reason } => {
                 let most = self.machine(conversation).cancel(self.peer_side());
-                if most.is_some_and(|most| reason.len() <= most as usize) {
+                if most.is_some_and(|most| reason_matches(most, &reason)) {
                     // The peer will read nothing more of the conversation's.
                     let conversation = self.conversations.get_mut(&id).expect("open");
                     conversation.partial = None;
@@ -1398,7 +1395,7 @@ impl Engine {
             values.push(partial.bytes[at..end].to_vec());
             at = end;
         }
-        if !self.passes(&partial.label, &values) {
+        if !self.matches(&partial.label, &values) {
             self.violate(id);
             return;
         }
@@ -1746,6 +1743,16 @@ fn cost(frame: &Frame) -> u64 {
     let mut bytes = Vec::new();
     crate::wire::encode(frame, &mut bytes);
     bytes.len() as u64
+}
+
+/// Whether a reason is one a side may give where the contract allows `most` bytes: text, as a
+/// `text` field of that size carries.
+fn reason_matches(most: u32, reason: &[u8]) -> bool {
+    Field {
+        ty: FieldType::Text,
+        size: most,
+    }
+    .matches(reason)
 }
 
 fn lengths(values: &[Vec<u8>]) -> Vec<u64> {
