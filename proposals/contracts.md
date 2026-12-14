@@ -277,6 +277,12 @@ waits on its stream until one has been let go, so a member holds at most the
 limit of them unread, including while the peer keeps opening and ending
 conversations.
 
+A size is the most a value may take, not what it usually takes: a value past
+it is refused when sent, and a conversation whose side cannot send the value
+it has can only be cancelled or abandoned. Sizes are set past what the world
+gives, such as a path's at `PATH_MAX`; the bound grows with them, and is
+computed and checked before the session.
+
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.
 

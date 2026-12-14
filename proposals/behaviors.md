@@ -79,7 +79,10 @@ where the peer does. The bindings follow that split.
   or what the application derived from the opening message, on the side that
   takes it, such as the disk a write names. Every binding of the conversation
   can read it. It is what lasts across the peer's states, and since it does
-  not change, it adds no order between behaviors.
+  not change, it adds no order between behaviors. It is let go once the
+  conversation has ended on this side and no behavior of it still runs, so
+  what it holds can stand for the conversation's work still under way in the
+  world, which another conversation can wait for.
 - **A window** is a behavior bound to a selection over a conversation's
   journal, such as the newest entry for a message, rather than to each
   message, together with a trigger that says when the selection fires next:
@@ -102,7 +105,10 @@ sources supply, and are the application's ways to act on a conversation
 outside its sending states:
 
 - **open** a conversation of a kind, with what the application gives it to
-  begin with, which enters its initial state;
+  begin with, which enters its initial state; at once, refused while the kind
+  is at its limit, or once the kind has room. A conversation counts against
+  its limit until its stream is done on this side, a little after its end is
+  taken, so a side that opens one after another waits for room;
 - **grant** credit to the peer, in a conversation the protocol paces;
 - **cancel** an open conversation, with a reason, where the protocol lets this
   side cancel it;
@@ -146,7 +152,10 @@ entry not yet taken, and the credit they would return waits with them. A
 behavior that does not finish then holds back its own conversation, and no
 other. An end the library records (cancelled, violation, or lost) is taken at
 once, with whatever entries are still before it: nothing more is owed in the
-conversation.
+conversation. Those entries' behaviors are started, as any behavior that has
+what it needs to start is, and are not waited for; an application whose work
+must not run on after a conversation ends says so in the world, as a rescue
+machine holds a disk open until the last write through it has finished.
 
 *Shown by:* in conversations whose credit the library grants, a behavior that
 does not return, and one that fails, leave their conversations to reach the
@@ -262,6 +271,90 @@ accepted and run; ones whose types do not match are refused when they are
 bound; a message whose value does not decode ends its conversation as a
 violation this side found, and starts no behavior for the message; untyped
 behaviors receive the same messages as values.
+
+## Proposed
+
+Outcomes and changes that building rescue (goldenwitch/portal-rescue) showed
+the need for, written for agreement. None is agreed yet; when one is, it moves
+into the outcomes above.
+
+### Reading one's own conversation
+
+The side that opens a conversation can read its entries in order, as a stream
+it awaits, rather than binding a behavior to each message that forwards it.
+This suits a request whose answers come back to the action that asked, where
+nothing paces the answers. It runs on the one runner, as a way of taking a
+conversation's entries, and not beside it.
+
+*Shown by:* an action that opens a conversation and awaits its answers in
+order, ending with the conversation's end, needs no channel of its own; its
+answers arrive in order on a runtime of several threads.
+
+### An end after the message before it
+
+In a kind taken in order, the behaviors bound to a kind's end start once the
+behaviors of the message that led there have finished, so a binding of the end
+sees what the message's bindings did. Rescue's desk reported the last answer
+and the end from separate behaviors, and on several threads the end could be
+reported first.
+
+*Shown by:* in a kind taken in order, a behavior bound to the end sees the
+effect of a slow behavior bound to the last message.
+
+### Typed, in particular
+
+Rescue reads values by position (`values[2]`), writes its value check by
+hand, keeps one context type for all of a side's kinds, and finds its states
+by the notation's names, which the contract does not carry. *Typed* is to
+give:
+
+- fields read by name, with values of the language's own types;
+- the value check, generated from the types;
+- a context type for each kind, with no default for kinds that do not use one;
+- states and messages named in code, from one declaration with the contract,
+  so that the code and the contract cannot disagree.
+
+*Shown by:* rescue's two sides, written typed, with no value read by
+position, no value check written by hand, and no state found by name at run
+time.
+
+### Stock sources
+
+Two sources recur: one that answers once, with a message worked out when it
+is asked, and one that answers from a list and then with a last message. The
+library offers both.
+
+*Shown by:* rescue's sources for answering a reboot and for listing disks,
+written with them.
+
+### Testable without time
+
+An application tests its sides over a session in memory, on a clock that
+moves only when every task waits, with what it needs to wait until nothing can
+go on and to fail when what it awaits can no longer happen. The library
+offers these, rather than each application writing them.
+
+*Shown by:* rescue's tests, written with the library's helpers, and no test
+that compares a time.
+
+## What rescue showed
+
+Rescue's two sides were written against the untyped layer, reviewed, and
+tested with mutation testing. Its findings, and where each lands:
+
+| Finding | Where it lands |
+| --- | --- |
+| Chunk behaviors ran out of order with the check that the image is whole | Kinds taken in order (*Fired and forgotten*) |
+| The second of two actions found its kind at its limit | Opening once the kind has room (*The model*) |
+| Settling says the peer took an end, not which | An acknowledgement in the contract ([spec](../spec/conversations.md#settling)) |
+| A reboot had to wait for writes still under way | A context lives until its behaviors finish (*The model*) |
+| Chunks taken with a cancellation are written after it | Their behaviors start, and the world holds what must not overlap (*Fired and forgotten*) |
+| Each action forwarded its answers through a channel | *Proposed: Reading one's own conversation* |
+| The end was reported before the last answer on several threads | *Proposed: An end after the message before it* |
+| Values by position, a hand-written check, one context type, states by name | *Proposed: Typed, in particular* |
+| Two sources written again in each side | *Proposed: Stock sources* |
+| Each test file defined its own idle and deadlock helpers | *Proposed: Testable without time* |
+| Sizes set below what a machine gives ended conversations | A size is a maximum ([contracts](contracts.md#sizes-and-limits)) |
 
 ## Building on prior art
 
