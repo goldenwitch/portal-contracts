@@ -496,7 +496,8 @@ serves.
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding, and it holds nothing that has no effect:
 two contracts with different encodings differ in what a side is allowed to
-send, what it is required to accept, or when it is allowed to write. How a
+send, what it is required to accept, when it is allowed to write, or the
+reading instructions for a value. How a
 contract is produced, such as from a grammar or from code, is a tool's,
 outside the contract.
 
@@ -524,6 +525,11 @@ outside the contract.
   message's fields are their sizes, in order. A contract has two sides: side
   0, which sends the message whose label comes first, and side 1, which may
   send nothing. A member holds a side by its number.
+- **Fields carry types.** Each field has a type, which says which values it
+  carries and gives their reading instructions, so that two sides, in
+  whatever languages, read a value alike; `group_key` covering the encoding
+  holds both sides to the same types. A value that does not fit its field is
+  a violation ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).
   Cancellation, pacing, and limits are as declared. Precedence is held as
@@ -536,7 +542,7 @@ outside the contract.
   contract has one encoding and each encoding one contract.
 
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
-the protocol's points*.
+the protocol's points* and *Typed*.
 
 ### The journal is minimal
 

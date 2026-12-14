@@ -1,8 +1,9 @@
 # Proposal: behaviors
 
 Status: agreed intentions and outcomes: the deliverable the behavior layer is
-built to. It names no mechanism: the mechanism is designed to reach these
-outcomes, and is judged by them.
+built to. The mechanism is designed to reach them, and is judged by them; the
+decisions about it are recorded under *Decisions*, the typed layer's for
+agreement.
 
 ## Purpose
 
@@ -313,6 +314,132 @@ offers these, rather than each application writing them.
 
 *Shown by:* rescue's tests, written with the library's helpers, and no test
 that compares a time.
+
+## Decisions
+
+The typed layer's decisions, each with the outcomes it serves, for agreement.
+Their example is rescue (goldenwitch/portal-rescue), whose two sides were
+written untyped and showed what typed bindings must give; the code is
+pseudocode.
+
+### Bindings are generated from the contract
+
+A build script reads the contract, written in the notation, and generates a
+module the crate includes, as `prost-build` does for protobuf: errors in the
+contract are build errors, and the generated code is ordinary Rust. For each
+kind it generates a struct for each message, with its fields by name and of
+their types' Rust forms, and for each state an enum of the messages the state
+allows. For each side it generates a set of bindings. Nothing is found by
+name while running.
+
+```text
+// build.rs
+contracts_build::compile("rescue.contract")   // writes rescue.rs to OUT_DIR
+
+// src/lib.rs
+contracts::include_contract!("rescue")        // a module `rescue`
+
+rescue::write_image
+    struct Write  { path: String, serial: String, length: u64 }
+    struct Chunk  { offset: u64, data: Vec<u8> }
+    struct Finish { length: u64, sha256: [u8; 32] }
+    enum Deciding  { Refused(Refused), Ready }       // what the machine may send there
+    enum Sending   { Chunk(Chunk), Finish(Finish) }  // what the desk may send there
+    enum Verifying { Written, Failed(Failed) }
+```
+
+Each language would have a generator of its own, reading the same contract;
+the reading instructions, not a language, say how a value's bytes are read.
+
+| Type | Rust | TypeScript |
+| --- | --- | --- |
+| `bytes N` | `Vec<u8>` | `Uint8Array` |
+| `exact N` | `[u8; N]` | `Uint8Array` |
+| `text N` | `String` | `string` |
+| `u64` | `u64` | `bigint` |
+| `bool` | `bool` | `boolean` |
+
+The architecture is the session-type toolchains': Scribble and νScr generate
+Java, OCaml, Go, and Rust from a protocol, and Hu and Yoshida's endpoint APIs
+(FASE 2016, §3) and STScript (CC 2021) generate callbacks for a protocol's
+states, as behaviors and sources are. The tools are not reused: Scribble and
+νScr describe multiparty global types without pacing, cancellation, limits,
+precedence, or sizes; νScr says it "is not ready for production", and
+Rumpsteak that it is not for "production applications"
+([survey notes](../research/notes/multiparty-session-types-survey-2/implementations.md)).
+
+*Serves:* *Typed*, *Bound to the protocol's points*.
+
+### A field for each sending state
+
+A side's bindings are a struct with a field for each of its sending states,
+and a source returns its state's enum. A missing source is a compile error,
+and a source cannot supply a message its state does not allow. A kind's
+context has a type of its own.
+
+```text
+let running = rescue::machine::Bindings {
+    write_image: write_image::Machine {
+        in_order: true,
+        context: |write: &Write| WriteContext { target, length, opened, failed, open },
+        deciding: |cx, _write| stock::once(async {
+            match world.open(&cx.target, cx.length) {
+                Ok(disk) => { cx.opened.set(disk); Deciding::Ready }
+                Err(why) => Deciding::Refused(Refused { reason: why }),
+            }
+        }),
+        on_chunk: returning_credit(|cx, chunk: Chunk| async { write chunk.data at chunk.offset }),
+        verifying: |cx, finish: Finish| stock::once(async {
+            Verifying::Written or Verifying::Failed(Failed { reason })
+        }),
+    },
+    reboot: reboot::Machine {
+        answering: |_, _| stock::once(async { writes.none_open().await; Answering::Rebooting }),
+        on_ack: |_, _| async { writes.none_open().await; world.reboot() },
+    },
+    evidence: .., inventory: .., hello: ..,
+}.run(side)?;
+```
+
+*Serves:* *Complete before running*, *Typed*, *Stock sources*.
+
+### A kind's entries go to its behaviors or to its opener's stream
+
+Each kind's entries are taken by its behaviors, or read in order by the action
+that opened the conversation, chosen per kind; both are ways the one runner
+takes entries. `Received` holds the messages the peer sends in the kind.
+
+```text
+let mut conversation = running.write_image
+    .open_when_room(Write { path, serial, length }, image).await?;
+while let Some(entry) = conversation.next().await {
+    match entry {
+        Received::Ready => continue,
+        Received::Written => return Ok(Written::Written),
+        Received::Refused(r) => return Ok(Written::Refused(r.reason)),
+        Received::Failed(f) => return Ok(Written::Failed(f.reason)),
+        Ended(end) => return Err(Interrupted::Ended(end)),
+    }
+}
+```
+
+*Serves:* *Reading one's own conversation*.
+
+### Tests run on a clock the library pauses
+
+The library offers a session in memory, a test attribute that runs on one
+thread with the clock paused, and two helpers: `idle`, which returns once no
+task can go on, and `within`, which fails only when every task waits and what
+it awaits cannot happen.
+
+*Serves:* *Testable without time*.
+
+### Left open
+
+- **Converting an application's own types** in `bytes` fields: a hook in the
+  generated code, such as serde with postcard, or conversion in the
+  application's bindings. It waits until an application needs it.
+- **Windows** take the same generated messages, and are decided after these.
 
 ## What rescue showed
 
