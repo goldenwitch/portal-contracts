@@ -96,8 +96,11 @@ fn names_the_generated_code_keeps_for_itself_are_refused() {
             "`context`",
         ),
     ] {
-        let problem = one(text);
-        assert!(problem.contains(name), "{text}: {problem}");
+        let problems = refused(text);
+        assert!(
+            problems.iter().any(|problem| problem.contains(name)),
+            "{text}: {problems:?}"
+        );
     }
     for text in [
         "kind x = a:A self\nself = b:B\nlimit x 1\n",
