@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use contracts_behaviors::testing::{idle, sides, within};
-use contracts_behaviors::typed::{End, Next, stock};
+use contracts_behaviors::typed::{End, Given, Next, stock};
 use contracts_behaviors::{Failed, Who};
 use contracts_typed_tests::talk::{
-    self, Ask, Done, Hello, Item, No, Reply, Say, Start, Yes, check, feed, talk as chat,
+    self, Ask, Done, Hello, Item, No, Reply, Say, Start, check, feed, talk as chat,
 };
 use tokio::sync::mpsc;
 
@@ -38,10 +38,10 @@ fn asker(seen: &Seen) -> talk::asker::Bindings<[u8; 32], (), ()> {
             },
         }),
         talk: chat::Asker::new(chat::AskerSources {
-            // The asker opens talks, and gives a talk's context when it opens it, so the
-            // sources struct cannot name the context's type: a source's parameters that are
-            // used have their types written.
-            replying: |_, say: Say| {
+            // The asker opens talks, and gives a talk's context when it opens it: the marker
+            // names its type, and the sources need none written.
+            context: Given::new(),
+            replying: |_, say| {
                 stock::once(async move {
                     chat::Replying::Reply(Reply {
                         word: say.word.to_uppercase(),
@@ -87,7 +87,8 @@ fn feeder(seen: &Seen) -> talk::feeder::Bindings<mpsc::UnboundedSender<String>, 
             async {}
         }),
         check: check::Feeder::new(check::FeederSources {
-            thanking: |_, _: Yes| stock::once(async { check::Thanking::Thanks }),
+            context: Given::new(),
+            thanking: |_, _| stock::once(async { check::Thanking::Thanks }),
         })
         .on_yes(|answers: Arc<mpsc::UnboundedSender<String>>, _| {
             let _ = answers.send("yes".to_owned());
@@ -266,7 +267,8 @@ async fn a_source_that_fails_or_supplies_a_value_that_does_not_match_ends_its_co
     let mut bindings = asker(&events);
     let ended = events.clone();
     bindings.talk = chat::Asker::new(chat::AskerSources {
-        replying: |_, _: Say| {
+        context: Given::new(),
+        replying: |_, _| {
             stock::once(async {
                 chat::Replying::Reply(Reply {
                     word: "far too long".to_owned(),

@@ -2,13 +2,12 @@
 //! Bindings generated from `edge.contract` run: a source for an initial state that its own loop
 //! returns to is made from the opening, and one returned to from elsewhere too.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use contracts_behaviors::testing::{idle, sides, within};
-use contracts_behaviors::typed::{End, Next, stock};
+use contracts_behaviors::typed::{End, Given, Next, stock};
 use contracts_typed_tests::edge::{
-    self, A, Ask, Begin, Go, One, Rep, Sizes, Two, back, c, many, ring, running, sizes,
+    self, A, Ask, Begin, Go, One, Sizes, Two, back, c, many, ring, running, sizes,
 };
 use tokio::sync::mpsc;
 
@@ -18,8 +17,9 @@ type Seen = mpsc::UnboundedSender<String>;
 fn a() -> edge::a::Bindings<(), (), (), (), (), ()> {
     edge::a::Bindings {
         back: back::A::new(back::ASources {
+            context: Given::new(),
             // Entered by the loop or by `Yes`: loop once more, then ask.
-            back: |_: Arc<()>, led: back::BackFrom| {
+            back: |_, led| {
                 let answers = match led {
                     back::BackFrom::Yes => vec![back::Back::Again],
                     back::BackFrom::Again => vec![],
@@ -28,12 +28,14 @@ fn a() -> edge::a::Bindings<(), (), (), (), (), ()> {
             },
         }),
         c: c::A::new(c::ASources {
-            p0: |_: Arc<()>, _: Rep| stock::once(async { c::P0::Fin }),
+            context: Given::new(),
+            p0: |_, _| stock::once(async { c::P0::Fin }),
         }),
         many: many::A::new(),
         ring: ring::A::new(ring::ASources {
             // Made from the opening `A`, which loops: finish.
-            ring: |_: Arc<()>, _: A| stock::once(async { ring::Ring::B }),
+            context: Given::new(),
+            ring: |_, _| stock::once(async { ring::Ring::B }),
         }),
         running: running::A::new(),
         sizes: sizes::A::new(),

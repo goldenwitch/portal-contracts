@@ -148,6 +148,32 @@ where
     type Source = Q;
 }
 
+/// Names the type of a conversation's context, `C`, in the sources of a kind this side opens:
+/// the context is given when a conversation opens, so the sources struct has no other way to
+/// name it, and its sources need no types written.
+///
+/// ```text
+/// write_image::Desk::new(write_image::DeskSources {
+///     context: Given::<Image>::new(),
+///     sending: |image, _ready| ...,
+/// })
+/// ```
+pub struct Given<C>(PhantomData<fn() -> C>);
+
+impl<C> Given<C> {
+    /// The marker.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<C> Default for Given<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// How a conversation ended, for typed bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {

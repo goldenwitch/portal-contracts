@@ -455,11 +455,12 @@ let running = rescue::machine::Bindings {
 .run(machine_side)?;   // refused if the side holds another contract, or the desk
 ```
 
-On the side that takes a kind, the sources struct names the context's type,
-from `context`, so the sources in it need no types written. On the side that
-opens it, the context is given when a conversation opens, and the struct
-cannot name its type: a source's parameters that are used have their types
-written, as `|image: Arc<Image>, _: Ready|`.
+The sources struct names the context's type, so the sources in it need no
+types written. On the side that takes a kind, `context` derives the context,
+and names its type. On the side that opens it, the context is given when a
+conversation opens, and `context` is a marker that names its type,
+`Given::<Image>::new()`: Rust does not let a struct take a type parameter that
+none of its fields uses.
 
 A context is not changed by the library. What it holds can be a handle to the
 world, such as the `OnceLock` the deciding source sets with the disk it

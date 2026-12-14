@@ -24,10 +24,11 @@
 //! stay one state of the contract, and each state of the contract other than its end must have
 //! a name, so that a name in code stands for one state.
 //!
-//! On the side that takes a kind, a source's parameters need no types written: the sources
-//! struct names them, from the context the side derives. On the side that opens it, the context
-//! is given when a conversation opens, so the struct cannot name its type, and a source's
-//! parameters that are used have their types written.
+//! A source's parameters need no types written: the sources struct names them. On the side
+//! that takes a kind, it names the context's type from `context`, which derives it; on the side
+//! that opens it, the context is given when a conversation opens, and `context` is a marker,
+//! `Given<C>`, that names its type, since Rust does not let a struct take a type parameter that
+//! none of its fields uses.
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -491,7 +492,7 @@ impl Kind {
                 }
             }
             let mut fields = Names::default();
-            if self.opener != me && !self.sources[me.index()].is_empty() {
+            if !self.sources[me.index()].is_empty() {
                 fields.add(
                     "context".to_owned(),
                     format!("the context of `{kind}`'s sources for `{side}`"),
@@ -855,10 +856,17 @@ impl Out {
         // The sources, by state.
         let params: Vec<String> = (0..sources.len()).map(|i| format!("__P{i}")).collect();
         let with_context = !opens && !sources.is_empty();
+        // On the side that opens the kind, the context is given at opening, so the struct
+        // names its type with a marker, without which the sources' parameters need their types
+        // written.
+        let given = opens && !sources.is_empty();
         if !sources.is_empty() {
             let mut generics = params.clone();
             if with_context {
                 generics.insert(0, "__X".to_owned());
+            }
+            if given {
+                generics.insert(0, "__C".to_owned());
             }
             w!(self, "");
             w!(
@@ -868,7 +876,7 @@ impl Out {
                 if with_context {
                     ", and how a conversation's context is derived from its opening"
                 } else {
-                    ""
+                    ", and the type of a conversation's context"
                 }
             );
             w!(self, "    pub struct {me}Sources<{}>", generics.join(", "));
@@ -885,7 +893,25 @@ impl Out {
                     );
                 }
             }
+            if given {
+                w!(self, "    where");
+                for (state, param) in sources.iter().zip(&params) {
+                    w!(
+                        self,
+                        "        {param}: {T}::MakeSource<__C, {}, {}>,",
+                        kind.led_type(*state),
+                        kind.state_type(*state)
+                    );
+                }
+            }
             w!(self, "    {{");
+            if given {
+                w!(
+                    self,
+                    "        /// The type of a conversation's context, which opening gives."
+                );
+                w!(self, "        pub context: {T}::Given<__C>,");
+            }
             if with_context {
                 w!(
                     self,
@@ -990,6 +1016,9 @@ impl Out {
             let mut sources_args = params.clone();
             if with_context {
                 sources_args.insert(0, "__X".to_owned());
+            }
+            if given {
+                sources_args.insert(0, "__C".to_owned());
             }
             w!(self, "");
             w!(
