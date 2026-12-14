@@ -361,7 +361,7 @@ The module has, for the contract:
 contracts_build::compile("rescue.contract")   // writes rescue.rs to OUT_DIR
 
 // src/lib.rs
-contracts::include_contract!("rescue")        // a module `rescue`
+contracts_behaviors::include_contract!(rescue) // a module `rescue`
 
 rescue::Write  { path: String, serial: String, length: u64 }
 rescue::Chunk  { offset: u64, data: Vec<u8> }
@@ -451,6 +451,12 @@ let running = rescue::machine::Bindings {
 .run(machine_side)?;   // refused if the side holds another contract, or the desk
 ```
 
+On the side that takes a kind, the sources struct names the context's type,
+from `context`, so the sources in it need no types written. On the side that
+opens it, the context is given when a conversation opens, and the struct
+cannot name its type: a source's parameters that are used have their types
+written, as `|image: Arc<Image>, _: Ready|`.
+
 A context is not changed by the library. What it holds can be a handle to the
 world, such as the `OnceLock` the deciding source sets with the disk it
 opened, which changes as the world does; the order between the source and the
@@ -462,11 +468,13 @@ behaviors that read it is the kind's, here taken in order.
 
 In a kind this side opens, a conversation's journal is taken by its kind's
 behaviors, or in order by the action that opened the conversation, which
-awaits each entry; this is chosen per kind. In a kind the peer opens, it is
+awaits each entry; the action chooses when it opens the conversation, with
+`open` or `open_awaited`, so one kind can serve both. In a kind the peer opens, it is
 taken by behaviors. Both are ways the runner takes entries: an entry the
 action awaits is taken when the action receives it, which is when, in a kind
 where this side paces the peer, its credit returns. Awaiting is in order of
-itself, so *taken in order* is for kinds whose entries go to behaviors.
+itself, so *taken in order* is for conversations whose entries go to
+behaviors.
 
 The action receives each message of the peer's, as `Received`, and then the
 conversation's end, once, as `End`, after which it receives nothing; the
@@ -480,7 +488,7 @@ the conversation is let go as any other.
 // The desk.
 let running = rescue::desk::Bindings { write_image: .., reboot: .., .. }.run(desk_side)?;
 
-let mut write = running.write_image.open_when_room(Write { path, serial, length }, image).await?;
+let mut write = running.write_image.open_awaited_when_room(Write { path, serial, length }, image).await?;
 loop {
     match write.next().await {
         Next::Received(Received::Ready) => continue,
@@ -496,11 +504,12 @@ loop {
 
 ### Tests run on a clock the library pauses
 
-The library offers a session in memory, a test attribute that runs on one
-thread with the clock paused, and two helpers: `idle`, which returns once no
-task can go on, and `within`, which fails only when every task waits and what
-it awaits cannot happen. Nothing in the library reads the clock, so the paused
-clock moves only when every task waits.
+The library's `testing` feature offers both sides of a contract over a session
+in memory, and two helpers: `idle`, which returns once no task can go on, and
+`within`, which fails only when every task waits and what it awaits cannot
+happen. Tests run on one thread with the clock paused, as Tokio's
+`#[tokio::test(start_paused = true)]` runs them. Nothing in the library reads
+the clock, so the paused clock moves only when every task waits.
 
 *Serves:* *Testable without time*.
 
