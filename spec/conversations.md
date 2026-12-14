@@ -204,12 +204,13 @@ receiver has not read, is beside it.
 
 ## Cancellation
 
-A contract can let side `s` cancel conversations of kind `k`, with a reason
-of at most `r` bytes
+A contract can let side `s` cancel conversations of kind `k`, with a reason:
+text that matches a `text` field of size `r`
+([encoding](encoding.md#fields)), for people to read
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
-  the side cancel it, and the reason is at most `r` bytes. A runtime MUST
+  the side cancel it, and the reason matches a `text` field of size `r`. A runtime MUST
   refuse, with nothing sent, a cancellation these conditions do not allow.
 - A side that cancels MUST end the conversation as cancelled by this side,
   and MUST drop what it has not yet written of the conversation's frames,
@@ -217,7 +218,8 @@ of at most `r` bytes
   written, and an `Opening` not yet written is written, without its `Part`s,
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
-  reason of at most `r` bytes, ends the conversation as cancelled by the peer,
+  reason that matches a `text` field of size `r`, ends the conversation as
+  cancelled by the peer,
   with its reason, and the part of a message in progress is discarded. The
   side MUST drop what it has not yet written of the conversation's frames. A
   `Cancel` that does not meet these conditions is a violation.

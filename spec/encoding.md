@@ -151,8 +151,9 @@ conversations have one machine, and that machine one numbering
 
 ### Declarations
 
-- `reason`: the side may cancel conversations of the kind, with a reason of at
-  most `reason` bytes. A side without one may not cancel them
+- `reason`: the side may cancel conversations of the kind, with a reason that
+  matches a `text` field of size `reason` ([*Fields*](#fields)): at most
+  `reason` bytes of UTF-8, read and written as `text` is. A side without one may not cancel them
   ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
   this credit window ([conversations](conversations.md#credit)). A credit
@@ -207,7 +208,7 @@ no end can be reached does not describe a contract.
 ## Test vector
 
 A request that the other side answers in parts and then finishes, or refuses.
-Either side may cancel with a reason of at most 32 bytes, at most 4 such
+Either side may cancel with a text reason of at most 32 bytes, at most 4 such
 conversations are open at once, and the answering side is paced with a credit
 window
 of 2. `Done` comes first among the labels, so the answering side is side 0.

@@ -42,7 +42,8 @@ when, and only when, they appear in all capitals, as shown here.
   it says which values a field carries, and it gives their reading
   instructions.
 - **Size**: a number a field declares, of bytes: the most a value that
-  matches the field takes. A kind's reasons have a size of their own.
+  matches the field takes. A kind's reasons have a size of their own, as a
+  `text` field does.
 - **Reading instructions**: how a side reads a value's bytes as what it
   stands for, a number, a truth, text, or bytes, and so how it writes what it
   sends as bytes.
@@ -65,7 +66,8 @@ when, and only when, they appear in all capitals, as shown here.
   lost. On each side that took it, a conversation enters one end and no
   position after it ([conversations](conversations.md#journals)).
 - **Cancel**: to end a conversation, where the contract lets this side, with a
-  **reason** of at most as many bytes as the contract declares. It ends as
+  **reason**: text, at most as many bytes as the contract declares, for people
+  to read. It ends as
   **cancelled** on both sides where nothing crosses it
   ([conversations](conversations.md#cancellation)).
 - **Violation**: the end of a conversation in which a side finds that the
