@@ -168,7 +168,7 @@ when, and only when, they appear in all capitals, as shown here.
 - **Precedence**: a kind takes precedence over the kinds below it, and keeps
   a **reserve** of room in the session window for them
   ([conversations](conversations.md#precedence)). A contract's precedence
-  **fits** a community when every kind's reserve leaves room for a stream's
+  **fits** a community when every kind's reserve leaves room for a stream
   window.
 - **Slot**: what the library holds bytes the peer sent for: a counted
   conversation, an opening that waits, or a control stream
