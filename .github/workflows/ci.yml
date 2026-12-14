@@ -52,6 +52,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
+      # Doc tests are not among --all-targets; they hold the typed bindings'
+      # compile-time refusals.
+      - name: Doc tests
+        run: cargo test --workspace --doc
+
       # The checker is no_std, which keeps it free of I/O. On the host, std is
       # always there for a dependency to pull in; only a target without std
       # fails when one does.
@@ -70,3 +75,25 @@ jobs:
 
       - name: Check the formulas
         run: ci/math.sh
+
+  # The runner's model holds on every combination of its settings, and fails where a bug the
+  # reviews found is put back.
+  model:
+    name: Runner model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check the model
+        run: model/check.sh
+
+      - name: Check that the model can fail
+        run: python3 model/mutants.py

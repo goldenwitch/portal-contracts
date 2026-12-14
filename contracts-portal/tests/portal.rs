@@ -17,11 +17,11 @@ use portal::{End, Find, GROUP_SECRET_BYTES, Member, Portal, PortalKey};
 use portal_dropspot::{Dropspot, Settings as DropspotSettings};
 
 const CONTRACT: &str = "\
-kind run_command = desk:Run(argv 64) running
+kind run_command = desk:Run(argv bytes 64) running
 running = output running / outcome
-output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
-outcome = rescue:Exited(code 4) / rescue:Failed(reason 64)
-kind note = rescue:Note(text 64)
+output  = rescue:Stdout(bytes bytes 65536) / rescue:Stderr(bytes bytes 65536)
+outcome = rescue:Exited(code bytes 4) / rescue:Failed(reason bytes 64)
+kind note = rescue:Note(text bytes 64)
 cancel run_command desk 64
 limit run_command 2
 limit note 4

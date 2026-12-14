@@ -12,10 +12,10 @@ use support::{Link, Side, flip, journal};
 fn contract(window: u32) -> String {
     format!(
         "\
-kind run_command = desk:Run(argv 65536) running
+kind run_command = desk:Run(argv bytes 65536) running
 running = output running / outcome
-output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
-outcome = rescue:Exited(code 8) / rescue:Failed(reason 256)
+output  = rescue:Stdout(bytes bytes 65536) / rescue:Stderr(bytes bytes 65536)
+outcome = rescue:Exited(code bytes 8) / rescue:Failed(reason bytes 256)
 limit run_command 8
 pace run_command rescue {window}
 cancel run_command desk 64
@@ -129,7 +129,7 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
 #[test]
 fn a_paced_first_message_needs_no_grant() {
     let mut link = Link::new(
-        "kind upload = a:Begin a:Chunk(bytes 1024)* a:Done\nlimit upload 1\npace upload a 1\n",
+        "kind upload = a:Begin a:Chunk(bytes bytes 1024)* a:Done\nlimit upload 1\npace upload a 1\n",
         "a",
         "b",
     );
@@ -244,8 +244,8 @@ fn a_credit_behind_a_message_not_yet_taken_still_reaches_the_paced_side() {
     // Both sides send; `a` is paced with a window of one.
     let mut link = Link::new(
         "\
-kind talk = a:Say(x 1) reply
-reply = b:Back(x 1) talk / b:Bye
+kind talk = a:Say(x bytes 1) reply
+reply = b:Back(x bytes 1) talk / b:Bye
 limit talk 1
 pace talk a 1
 ",

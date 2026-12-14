@@ -3,16 +3,16 @@
 //! behaviors bound to what it records, and asks each source for a message when its conversation
 //! is in its states and its pacing allows one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use contracts::{ConversationId, Entry, Granting, Position, Refusal, Who};
 use contracts_portal::{Contracted, Session};
-use tokio::sync::{mpsc, watch};
-use tokio::task::AbortHandle;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::bindings::{Bindings, Kind};
+use crate::bindings::{Bindings, Kind, Selection, Trigger, Window, WindowBehavior};
 use crate::{End, Failed, Message, Source};
 
 /// A source that has answered, back from the task that asked it.
@@ -45,9 +45,19 @@ impl Drop for Slot {
     }
 }
 
+/// Where the entries of a conversation the action that opened it awaits go.
+struct Awaiter {
+    to: mpsc::UnboundedSender<Taken>,
+    /// The action awaits an entry it has not been given.
+    wanted: bool,
+}
+
 struct Conversation<C> {
     kind: String,
     context: Arc<C>,
+    /// The action that opened it takes its entries, and no behavior starts for them. Kept once
+    /// the action is dropped, so that the rest of its entries start nothing either.
+    awaited: Option<Awaiter>,
     slot: Option<Slot>,
     /// Counts the sources the conversation has had, so that an answer from one since dropped
     /// is not taken for the current one's.
@@ -56,6 +66,10 @@ struct Conversation<C> {
     running: usize,
     /// It has ended, and is kept until it settles.
     ended: bool,
+    /// What starts its end's behaviors, which its settling's wait for.
+    ending: Option<JoinHandle<()>>,
+    /// Its context could not be made, so it starts no behavior.
+    failed: bool,
 }
 
 impl<C> Conversation<C> {
@@ -63,17 +77,27 @@ impl<C> Conversation<C> {
         Self {
             kind,
             context: Arc::new(context),
+            awaited: None,
             slot: None,
             generation: 0,
             running: 0,
             ended: false,
+            ending: None,
+            failed: false,
         }
     }
 }
 
+/// A window of a conversation: the conversation, the label, and the window's place among those
+/// bound to the label.
+type WindowKey = (ConversationId, String, usize);
+
 struct Driver<C> {
     bindings: Bindings<C>,
     conversations: HashMap<ConversationId, Conversation<C>>,
+    /// Where each window of an open conversation is given its entries. Dropping it, as the
+    /// conversation ends, gives what the window holds to one more run.
+    windows: HashMap<WindowKey, mpsc::UnboundedSender<Message>>,
     /// Told of each behavior of a conversation taken in order that finishes.
     finished: mpsc::UnboundedSender<ConversationId>,
 }
@@ -100,16 +124,24 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         while let Some(id) = side.settled() {
             if let Some(conversation) = self.conversations.remove(&id) {
-                for behavior in &self.kind(&conversation.kind).on_settled {
-                    let (behavior, context) = (behavior.clone(), conversation.context.clone());
-                    tokio::spawn(async move { behavior(context).await });
-                }
+                let behaviors = self.kind(&conversation.kind).on_settled.clone();
+                let (context, ending) = (conversation.context, conversation.ending);
+                tokio::spawn(async move {
+                    if let Some(ending) = ending {
+                        let _ = ending.await;
+                    }
+                    for behavior in behaviors {
+                        let context = context.clone();
+                        tokio::spawn(async move { behavior(context).await });
+                    }
+                });
             }
         }
         // One that ended and waits to settle, but that the engine has let go without settling
-        // (its stream reset after its end, or the session lost first), will not settle.
+        // (its stream reset after its end), or whose session is over, will not settle.
+        let over = side.is_finished();
         self.conversations
-            .retain(|id, c| !c.ended || side.kind_of(*id).is_some());
+            .retain(|id, c| !c.ended || (!over && side.kind_of(*id).is_some()));
         for (id, state) in side.awaiting_me() {
             self.ask(side, answers, id, state);
         }
@@ -123,6 +155,18 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         let Some(conversation) = self.conversations.get(&id) else {
             return false;
         };
+        // An entry the action awaits is taken when the action asks for it; once the action is
+        // dropped, the rest are taken as they come.
+        // This side's own entries are taken as they come, so that its sources go on; once the
+        // session is over, or the journal ends with an end the library records, the rest are
+        // taken too, and wait for the action in order.
+        if let Some(awaiter) = &conversation.awaited {
+            return !awaiter.wanted
+                && !awaiter.to.is_closed()
+                && side.next_is_peers(id)
+                && !side.ends_without_message(id)
+                && !side.is_finished();
+        }
         let asking = conversation
             .slot
             .as_ref()
@@ -131,6 +175,29 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             && (conversation.running > 0 || asking)
             && !side.ends_without_message(id)
             && !side.is_finished()
+    }
+
+    /// The action awaiting a conversation asks for its next entry, or was dropped.
+    fn want(&mut self, id: ConversationId) {
+        if let Some(awaiter) = self
+            .conversations
+            .get_mut(&id)
+            .and_then(|c| c.awaited.as_mut())
+        {
+            awaiter.wanted = true;
+        }
+    }
+
+    /// Gives an entry to the action awaiting its conversation, if it still awaits.
+    fn give(&mut self, id: ConversationId, taken: Taken) {
+        if let Some(awaiter) = self
+            .conversations
+            .get_mut(&id)
+            .and_then(|c| c.awaited.as_mut())
+        {
+            awaiter.wanted = false;
+            let _ = awaiter.to.send(taken);
+        }
     }
 
     /// A behavior of a conversation taken in order finished.
@@ -147,6 +214,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         if !self.conversations.contains_key(&id) {
             // A conversation the peer opened, seen for the first time.
             let Some(kind) = side.kind_of(id) else { return };
+            let mut failed = false;
             let context = match (&self.kind(&kind).context, &message) {
                 (Some(derive), Some((_, opening))) => {
                     // A derivation that panics ends its own conversation, and no other.
@@ -159,21 +227,43 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                                 .kind(&kind)
                                 .and_then(|machine| machine.cancel(self.bindings.side));
                             fail(side, id, cancel, Failed::default());
+                            failed = true;
                             C::default()
                         }
                     }
                 }
                 _ => C::default(),
             };
-            self.conversations
-                .insert(id, Conversation::new(kind, context));
+            let mut conversation = Conversation::new(kind, context);
+            conversation.failed = failed;
+            self.conversations.insert(id, conversation);
         }
         let conversation = &self.conversations[&id];
         let (kind_name, context) = (conversation.kind.clone(), conversation.context.clone());
+        let awaited = conversation.awaited.is_some();
+        // A conversation whose context could not be made starts no behavior: none has a context
+        // to run with.
+        let failed = conversation.failed;
+        // The behaviors of the message, where the kind is taken in order, which its end's
+        // behaviors wait for.
+        let mut started = Vec::new();
         if let Some((Who::Peer, message)) = &message {
-            let started = self.received(side, id, &kind_name, &context, message);
-            if let Some(conversation) = self.conversations.get_mut(&id) {
-                conversation.running += started;
+            if failed {
+                // It is being cancelled, or abandoned, already.
+            } else if awaited {
+                // Where the message ends the conversation, the end is given after it, below.
+                self.give(id, Taken::Received(message.clone()));
+                // Where the application returns the kind's credit, its behaviors would; the
+                // action has none, and taking the message is its credit's return.
+                if self.kind(&kind_name).returns_credit() {
+                    let _ = side.grant(id, 1);
+                }
+            } else {
+                started = self.received(side, id, &kind_name, &context, message);
+                if let Some(conversation) = self.conversations.get_mut(&id) {
+                    conversation.running += started.len();
+                }
+                self.windowed(id, &kind_name, &context, message);
             }
         }
         let machine = self
@@ -212,23 +302,67 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             Position::Lost => End::Lost,
         };
         let settles = matches!(end, End::Finished(_) | End::Cancelled { .. });
-        let kind = self.kind(&kind_name);
-        for behavior in &kind.on_end {
-            let (behavior, context, end) = (behavior.clone(), context.clone(), end.clone());
-            tokio::spawn(async move { behavior(context, end).await });
+        self.windows.retain(|key, _| key.0 != id);
+        if awaited {
+            self.give(id, Taken::End(end.clone()));
         }
+        let kind = self.kind(&kind_name);
         // The context lasts until the conversation settles, where something waits for that.
-        let wait = settles && !kind.on_settled.is_empty();
+        let wait = settles && !awaited && !failed && !kind.on_settled.is_empty();
+        let mut ending = None;
+        if !awaited && !failed && (!kind.on_end.is_empty() || (wait && !started.is_empty())) {
+            let behaviors = kind.on_end.clone();
+            // In a kind taken in order, the end's behaviors see what the message's did; settling,
+            // which follows the end, waits for the end's behaviors to finish.
+            ending = Some(tokio::spawn(async move {
+                for behavior in started {
+                    let _ = behavior.await;
+                }
+                let ends: Vec<_> = behaviors
+                    .into_iter()
+                    .map(|behavior| {
+                        let (context, end) = (context.clone(), end.clone());
+                        // Each in a task of its own, so that one that panics stops no other.
+                        tokio::spawn(async move { behavior(context, end).await })
+                    })
+                    .collect();
+                for end in ends {
+                    let _ = end.await;
+                }
+            }));
+        }
         let conversation = self.conversations.get_mut(&id).expect("held");
         conversation.slot = None;
         conversation.ended = true;
+        conversation.ending = ending;
         if !wait {
             self.conversations.remove(&id);
         }
     }
 
+    /// Gives a message of the peer's to each window bound to its label.
+    fn windowed(&mut self, id: ConversationId, kind: &str, context: &Arc<C>, message: &Message) {
+        let bound = self
+            .kind(kind)
+            .windows
+            .get(&message.label)
+            .cloned()
+            .unwrap_or_default();
+        for (index, (window, behavior)) in bound.into_iter().enumerate() {
+            let to = self
+                .windows
+                .entry((id, message.label.clone(), index))
+                .or_insert_with(|| {
+                    let (to, entries) = mpsc::unbounded_channel();
+                    tokio::spawn(run_window(window, behavior, context.clone(), entries));
+                    to
+                });
+            let _ = to.send(message.clone());
+        }
+    }
+
     /// Starts the behaviors bound to a message of the peer's, and returns its credit: as they
-    /// start, or, for those that return it, once they have all finished. Returns how many it
+    /// start, or, for those that return it, once they have all finished. Returns those it
     /// started that the conversation waits for, where it is taken in order.
     fn received<S: Session>(
         &self,
@@ -237,7 +371,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         kind_name: &str,
         context: &Arc<C>,
         message: &Message,
-    ) -> usize {
+    ) -> Vec<oneshot::Receiver<()>> {
         let kind = self.kind(kind_name);
         let behaviors = kind
             .on
@@ -245,6 +379,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let mut returning = Vec::new();
+        let mut waited = Vec::new();
         for (behavior, returns) in behaviors {
             // Called in its own task, so that it neither runs under the runner's lock nor stops
             // the runner if it panics.
@@ -252,10 +387,13 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             let run = async move { behavior(context, message).await };
             let task = if kind.in_order {
                 let finished = self.finished.clone();
+                let (done, finishes) = oneshot::channel::<()>();
+                waited.push(finishes);
                 tokio::spawn(async move {
                     // A behavior that failed has finished too.
                     let _ = tokio::spawn(run).await;
                     let _ = finished.send(id);
+                    let _ = done.send(());
                 })
             } else {
                 tokio::spawn(run)
@@ -264,7 +402,6 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                 returning.push(task);
             }
         }
-        let waited = if kind.in_order { behaviors.len() } else { 0 };
         if !kind.returns_credit() {
             return waited;
         }
@@ -338,22 +475,22 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                     return;
                 }
             };
-            match answer {
+            let failed = match answer {
                 Ok(message) => match side.send(id, &message.label, message.values) {
                     // A message the state does not allow ends the conversation as a violation;
                     // one that ended meanwhile owes nothing.
                     Ok(())
-                    | Err(Refusal::Violated(_) | Refusal::Ended(_) | Refusal::SessionOver) => {}
-                    Err(refusal) => fail(
-                        &side,
-                        id,
-                        cancel,
-                        Failed {
-                            reason: refusal.to_string().into_bytes(),
-                        },
-                    ),
+                    | Err(Refusal::Violated(_) | Refusal::Ended(_) | Refusal::SessionOver) => None,
+                    Err(refusal) => Some(Failed {
+                        reason: refusal.to_string().into_bytes(),
+                    }),
                 },
-                Err(failed) => fail(&side, id, cancel, failed),
+                Err(failed) => Some(failed),
+            };
+            // A source that failed is not asked again: its conversation is ending.
+            if let Some(failed) = failed {
+                fail(&side, id, cancel, failed);
+                return;
             }
             let _ = answers.send(Returned {
                 id,
@@ -375,18 +512,196 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
     }
 }
 
+/// Runs a window of one conversation: it holds the entries its selection keeps, and gives them to
+/// its behavior when its trigger says, until the conversation ends, when what it holds goes to
+/// one more run. What it passes over was taken, and its credit granted, as it arrived.
+async fn run_window<C: Send + Sync + 'static>(
+    window: Window,
+    behavior: WindowBehavior<C>,
+    context: Arc<C>,
+    mut entries: mpsc::UnboundedReceiver<Message>,
+) {
+    let keep = match window.selection {
+        Selection::Newest => 1,
+        Selection::Last(n) => n,
+        Selection::All => usize::MAX,
+    };
+    let mut held: VecDeque<Message> = VecDeque::new();
+    let hold = |held: &mut VecDeque<Message>, entry: Message| {
+        held.push_back(entry);
+        while held.len() > keep {
+            held.pop_front();
+        }
+    };
+    // A run is called in a task of its own, so that one that panics stops no other.
+    let run = |held: &mut VecDeque<Message>| {
+        let entries: Vec<Message> = held.drain(..).collect();
+        tokio::spawn(behavior(context.clone(), entries))
+    };
+    match window.trigger {
+        Trigger::PreviousRunFinished => loop {
+            if held.is_empty() {
+                match entries.recv().await {
+                    Some(entry) => hold(&mut held, entry),
+                    None => return,
+                }
+            }
+            // Everything that arrived while the previous run went on, as the selection keeps it.
+            while let Ok(entry) = entries.try_recv() {
+                hold(&mut held, entry);
+            }
+            // A run that fails has finished too.
+            let _ = run(&mut held).await;
+        },
+        Trigger::Entries(n) => {
+            let mut since = 0;
+            while let Some(entry) = entries.recv().await {
+                hold(&mut held, entry);
+                since += 1;
+                if since >= n {
+                    run(&mut held);
+                    since = 0;
+                }
+            }
+            if !held.is_empty() {
+                run(&mut held);
+            }
+        }
+    }
+}
+
 /// A source that cannot supply a message ends its conversation: as a cancellation, with its
 /// reason, where this side may cancel, and otherwise as one this side cannot keep to.
+///
+/// The reason is text: bytes that are not UTF-8 are read as it reads them, and it is cut, at a
+/// character, to the most the contract allows. Where the cancellation is refused all the same,
+/// the conversation is abandoned, so that it ends either way.
 fn fail<S: Session>(side: &Contracted<S>, id: ConversationId, cancel: Option<u32>, failed: Failed) {
-    match cancel {
-        Some(most) => {
-            let mut reason = failed.reason;
-            reason.truncate(most as usize);
-            let _ = side.cancel(id, reason);
+    let cancelled = cancel.is_some_and(|most| {
+        let reason = String::from_utf8_lossy(&failed.reason).into_owned();
+        side.cancel(id, cut(reason, most as usize).into_bytes())
+            .is_ok()
+    });
+    if !cancelled {
+        let _ = side.abandon(id);
+    }
+}
+
+/// Text cut, at a character, to at most `most` bytes.
+fn cut(mut text: String, most: usize) -> String {
+    let mut at = text.len().min(most);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text.truncate(at);
+    text
+}
+
+/// What the action awaiting a conversation it opened is given: each message of the peer's, then
+/// the conversation's end, once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// A message of the peer's.
+    Received(Message),
+    /// How the conversation ended. Nothing follows it.
+    End(End),
+}
+
+/// A conversation the action that opened it awaits: it takes the conversation's journal in
+/// order, and no behavior starts for it. Dropped, it leaves the rest of the journal to the
+/// runner, which takes it and starts nothing.
+#[must_use = "an awaited conversation's entries go to no behavior"]
+pub struct Awaiting {
+    id: ConversationId,
+    taken: mpsc::UnboundedReceiver<Taken>,
+    demand: mpsc::UnboundedSender<ConversationId>,
+    /// An entry has been asked for and not yet received, so that a call dropped while it waits
+    /// does not ask for a second.
+    asked: bool,
+    end: Option<End>,
+}
+
+impl Awaiting {
+    /// The conversation.
+    #[must_use]
+    pub fn id(&self) -> ConversationId {
+        self.id
+    }
+
+    /// The next message of the peer's, or the conversation's end, which is given again to each
+    /// call after it. Asking takes the next message, which returns its credit; a call dropped
+    /// while it waits leaves the message for the next call.
+    pub async fn next(&mut self) -> Taken {
+        if let Some(end) = &self.end {
+            return Taken::End(end.clone());
         }
-        None => {
-            let _ = side.abandon(id);
+        if !self.asked {
+            self.asked = true;
+            let _ = self.demand.send(self.id);
         }
+        // The runner gives the end before it lets the conversation go; without one it stopped,
+        // which ends every conversation as lost.
+        let taken = self.taken.recv().await.unwrap_or(Taken::End(End::Lost));
+        self.asked = false;
+        if let Taken::End(end) = &taken {
+            self.end = Some(end.clone());
+        }
+        taken
+    }
+}
+
+impl Drop for Awaiting {
+    fn drop(&mut self) {
+        // Wakes the runner, which takes the rest of the journal.
+        let _ = self.demand.send(self.id);
+    }
+}
+
+/// What an application reads of a side its bindings run over: its state, and not what the
+/// runner takes from it.
+pub struct SideView<'a, S: Session>(&'a Contracted<S>);
+
+impl<S: Session> SideView<'_, S> {
+    /// The side's number in the contract.
+    #[must_use]
+    pub fn side(&self) -> contracts::Side {
+        self.0.side()
+    }
+
+    /// The contract the side holds.
+    #[must_use]
+    pub fn contract(&self) -> contracts::check::Contract {
+        self.0.contract()
+    }
+
+    /// The session the side runs over, to watch its state.
+    #[must_use]
+    pub fn session(&self) -> &S {
+        self.0.session()
+    }
+
+    /// The kind of an open conversation.
+    #[must_use]
+    pub fn kind_of(&self, id: ConversationId) -> Option<String> {
+        self.0.kind_of(id)
+    }
+
+    /// Whether a conversation is open.
+    #[must_use]
+    pub fn is_open(&self, id: ConversationId) -> bool {
+        self.0.is_open(id)
+    }
+
+    /// Whether the session has finished.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    /// The violations of the session found so far.
+    #[must_use]
+    pub fn violations(&self) -> Vec<contracts::SessionViolation> {
+        self.0.violations()
     }
 }
 
@@ -394,6 +709,7 @@ fn fail<S: Session>(side: &Contracted<S>, id: ConversationId, cancel: Option<u32
 pub struct Running<S: Session, C> {
     side: Arc<Contracted<S>>,
     driver: Arc<Mutex<Driver<C>>>,
+    demand: mpsc::UnboundedSender<ConversationId>,
     finished: watch::Receiver<bool>,
 }
 
@@ -417,24 +733,80 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         let driver = Arc::new(Mutex::new(Driver {
             bindings,
             conversations: HashMap::new(),
+            windows: HashMap::new(),
             finished: behavior_finished,
         }));
         let (done, finished) = watch::channel(false);
+        let (demand, demands) = mpsc::unbounded_channel();
         tokio::spawn(drive(
             side.clone(),
             driver.clone(),
             done,
             behaviors_finished,
+            demands,
         ));
         Self {
             side,
             driver,
+            demand,
             finished,
         }
     }
 
+    /// Opens a conversation, and keeps it with its context; one the action awaits gets where
+    /// its entries go. The driver does not see the conversation's first entry before then.
+    fn try_open(
+        &self,
+        kind: &str,
+        message: &Message,
+        context: &mut Option<C>,
+        awaited: bool,
+    ) -> Result<(ConversationId, Option<Awaiting>), Refusal> {
+        let mut driver = lock(&self.driver);
+        let id = self
+            .side
+            .open(kind, &message.label, message.values.clone())?;
+        let mut conversation =
+            Conversation::new(kind.to_owned(), context.take().expect("opened once"));
+        let awaiting = awaited.then(|| {
+            let (to, taken) = mpsc::unbounded_channel();
+            conversation.awaited = Some(Awaiter { to, wanted: false });
+            Awaiting {
+                id,
+                taken,
+                demand: self.demand.clone(),
+                asked: false,
+                end: None,
+            }
+        });
+        driver.conversations.insert(id, conversation);
+        Ok((id, awaiting))
+    }
+
+    /// As [`Running::try_open`], waiting while the kind is at its limit.
+    async fn open_waiting(
+        &self,
+        kind: &str,
+        message: Message,
+        context: C,
+        awaited: bool,
+    ) -> Result<(ConversationId, Option<Awaiting>), Refusal> {
+        let mut changes = self.side.subscribe();
+        let mut context = Some(context);
+        loop {
+            changes.borrow_and_update();
+            match self.try_open(kind, &message, &mut context, awaited) {
+                Err(Refusal::AtLimit(_)) => {}
+                opened => return opened,
+            }
+            if changes.changed().await.is_err() {
+                return Err(Refusal::SessionOver);
+            }
+        }
+    }
+
     /// Opens a conversation of `kind` with its first message, and `context`, which each of its
-    /// bindings reads.
+    /// bindings reads. Its entries go to the kind's behaviors.
     ///
     /// # Errors
     ///
@@ -445,13 +817,8 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         message: Message,
         context: C,
     ) -> Result<ConversationId, Refusal> {
-        // The driver does not see the conversation's first entry before it has its context.
-        let mut driver = lock(&self.driver);
-        let id = self.side.open(kind, &message.label, message.values)?;
-        driver
-            .conversations
-            .insert(id, Conversation::new(kind.to_owned(), context));
-        Ok(id)
+        self.try_open(kind, &message, &mut Some(context), false)
+            .map(|(id, _)| id)
     }
 
     /// Opens a conversation as [`Running::open`] does, waiting while as many conversations of
@@ -467,28 +834,43 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         message: Message,
         context: C,
     ) -> Result<ConversationId, Refusal> {
-        let mut changes = self.side.subscribe();
-        let mut context = Some(context);
-        loop {
-            changes.borrow_and_update();
-            {
-                let mut driver = lock(&self.driver);
-                match self.side.open(kind, &message.label, message.values.clone()) {
-                    Ok(id) => {
-                        let context = context.take().expect("opened once");
-                        driver
-                            .conversations
-                            .insert(id, Conversation::new(kind.to_owned(), context));
-                        return Ok(id);
-                    }
-                    Err(Refusal::AtLimit(_)) => {}
-                    Err(refusal) => return Err(refusal),
-                }
-            }
-            if changes.changed().await.is_err() {
-                return Err(Refusal::SessionOver);
-            }
-        }
+        self.open_waiting(kind, message, context, false)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    /// Opens a conversation as [`Running::open`] does, whose entries the caller awaits in
+    /// order, rather than the kind's behaviors taking them. Its sources are asked as in any
+    /// other conversation.
+    ///
+    /// # Errors
+    ///
+    /// As the Portal adapter's `open`.
+    pub fn open_awaited(
+        &self,
+        kind: &str,
+        message: Message,
+        context: C,
+    ) -> Result<Awaiting, Refusal> {
+        self.try_open(kind, &message, &mut Some(context), true)
+            .map(|(_, awaiting)| awaiting.expect("awaited"))
+    }
+
+    /// Opens a conversation as [`Running::open_awaited`] does, waiting while its kind is at
+    /// its limit, as [`Running::open_when_room`] does.
+    ///
+    /// # Errors
+    ///
+    /// As the Portal adapter's `open`, except that its kind being at its limit is waited out.
+    pub async fn open_awaited_when_room(
+        &self,
+        kind: &str,
+        message: Message,
+        context: C,
+    ) -> Result<Awaiting, Refusal> {
+        self.open_waiting(kind, message, context, true)
+            .await
+            .map(|(_, awaiting)| awaiting.expect("awaited"))
     }
 
     /// Cancels a conversation, telling the peer why.
@@ -505,10 +887,11 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         self.side.close();
     }
 
-    /// The side the bindings run over.
+    /// The side the bindings run over, to read its state. The runner takes its journals, learns
+    /// of what settles, and grants where the bindings say, so the view offers none of these.
     #[must_use]
-    pub fn side(&self) -> &Contracted<S> {
-        &self.side
+    pub fn side(&self) -> SideView<'_, S> {
+        SideView(&self.side)
     }
 
     /// Resolves once the session has finished and every entry has been taken.
@@ -523,6 +906,7 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
     driver: Arc<Mutex<Driver<C>>>,
     done: watch::Sender<bool>,
     mut behaviors_finished: mpsc::UnboundedReceiver<ConversationId>,
+    mut demands: mpsc::UnboundedReceiver<ConversationId>,
 ) {
     let mut changes = side.subscribe();
     let (answers, mut returned) = mpsc::unbounded_channel();
@@ -537,6 +921,7 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
             changed = changes.changed() => if changed.is_err() { return },
             Some(back) = returned.recv() => lock(&driver).returned(back),
             Some(id) = behaviors_finished.recv() => lock(&driver).behavior_finished(id),
+            Some(id) = demands.recv() => lock(&driver).want(id),
         }
     }
 }

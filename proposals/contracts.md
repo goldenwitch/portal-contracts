@@ -250,10 +250,10 @@ how much a side may hold unacknowledged across its streams, the community's
 `session_window_bytes`: a backlog that fills it, in a conversation whose
 receiver has not read what it was sent, makes every conversation's messages
 wait for room. Precedence keeps room for the kinds that take precedence: the
-kinds below them may fill the window only up to what leaves each conversation
-of the kinds above a stream's window, `stream_window_bytes`. So a backlog in
+kinds below them may fill the session window only up to what leaves each conversation
+of the kinds above a stream window, `stream_window_bytes`. So a backlog in
 kinds below does not make the kinds above wait for room. This needs room for
-them that fits within the window, counted from their limits; a contract whose
+them that fits within the session window, counted from their limits; a contract whose
 precedence does not fit its community is reported, naming the kinds, and is
 not run in it, since the kinds below would wait for room that cannot be left.
 Precedence has no cycles, and kinds at one level share what is left.
@@ -262,13 +262,14 @@ credit is refused, whatever its kind's precedence.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
-whose receiver reads nothing fill the window, a small message is still sent;
+whose receiver reads nothing fill the session window, a small message is still sent;
 in the second, the same backlog makes every conversation wait for room.
 
 ### Sizes and limits
 
-A protocol says how large each value it carries may be, and how many
-conversations of each kind may be open at once. It cannot leave either open:
+A protocol says what each value it carries is, and so how it is read, how
+large it may be, and how many conversations of each kind may be open at once.
+It cannot leave a size or a limit open:
 together they bound what the library holds for a member (*Foundation*). Each
 side counts a conversation against its kind's limit until it has taken what
 was sent in it and its stream is done
@@ -276,6 +277,12 @@ was sent in it and its stream is done
 waits on its stream until one has been let go, so a member holds at most the
 limit of them unread, including while the peer keeps opening and ending
 conversations.
+
+A size is the most a value may take, not what it usually takes: a value past
+it is refused when sent, and a conversation whose side cannot send the value
+it has can only be cancelled or abandoned. Sizes are set past what the world
+gives, such as a path's at `PATH_MAX`; the bound grows with them, and is
+computed and checked before the session.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.
@@ -413,13 +420,13 @@ and one member's memory. The foundation's safety, no deadlock within a
 conversation and no message a position does not expect, holds for a contract
 when each of its parts holds it. A guarantee about bounds is checked on the
 contract as a whole, including how its conversations share credit and the
-session's window, since parts that each hold it may not hold it together. A
+session window, since parts that each hold it may not hold it together. A
 guarantee a contract does not hold is reported with the part, or the
 interaction between parts, that keeps it from holding.
 
 Within the protocol layer, conversations delay one another, and none waits on
 another's state. Each conversation has a stream of its own, so a message that
-may be sent waits for room in the session's window, which *Precedence* shares,
+may be sent waits for room in the session window, which *Precedence* shares,
 and not behind another conversation's bytes; an opening is refused, or waits,
 while its kind is at its limit, by *Sizes and limits*, before the conversation
 exists. The results under *One sender per state* are stated for asynchronous
@@ -454,8 +461,10 @@ conversations, and builds on this from the protocol layer:
   machine passes through its states, once for each state entered. The
   library's ends, cancelled, violation, and lost, are entries, as the
   protocol's states are.
-  The behavior layer consumes each entry when it starts the behaviors bound to
-  it, and does not wait for them.
+  The behavior layer takes each entry as its bindings say: when it starts the
+  behaviors bound to it, not waiting for them, or, in a kind taken in order,
+  once the previous entry's behaviors have finished, or when the action that
+  opened the conversation receives it ([behaviors](behaviors.md#fired-and-forgotten)).
 - **Asking for messages.** In a sending state of this side, once the
   protocol's pacing allows a message, the protocol layer asks the behavior
   layer's source for the next one. It checks that the state allows the
@@ -469,11 +478,13 @@ conversations, and builds on this from the protocol layer:
   protocol lets this side cancel it, and close the session.
 
 The protocol layer goes on reading while application code runs, so how long
-that code takes does not hold back the session. Entries are consumed as their
-behaviors start, so a journal holds the entries whose behaviors have yet to
-start, with pacing or without it. Without pacing, the peer is not held back
-by how far the application's behaviors have got: what those behaviors cost is
-the application's, and the protocol layer does not depend on them. An
+that code takes does not hold back the session. A journal holds the entries
+the behavior layer has yet to take, with pacing or without it. Where entries
+are taken as their behaviors start, the peer is not held back by how far the
+application's behaviors have got: what those behaviors cost is the
+application's, and the protocol layer does not depend on them. Where the
+application takes them in order, or awaits them, the peer waits in its stream
+window and its credit, as the application chooses. An
 application that grants credit itself, such as when a write it started
 completes, makes the peer's pace follow what it has done in the world. The
 protocol layer journals each message it receives; an application that wants
@@ -490,7 +501,8 @@ serves.
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding, and it holds nothing that has no effect:
 two contracts with different encodings differ in what a side is allowed to
-send, what it is required to accept, or when it is allowed to write. How a
+send, what it is required to accept, when it is allowed to write, or the
+reading instructions for a value. How a
 contract is produced, such as from a grammar or from code, is a tool's,
 outside the contract.
 
@@ -515,9 +527,15 @@ outside the contract.
   kind's name and its messages' labels, and those are the contract's names.
   A label names one message in the whole contract, with the side that sends
   it and its fields, wherever it appears. Values travel by position, so a
-  message's fields are their sizes, in order. A contract has two sides: side
+  message's fields are their types and sizes, in order. A contract has two sides: side
   0, which sends the message whose label comes first, and side 1, which may
   send nothing. A member holds a side by its number.
+- **Fields carry types.** Each field has a type, which says which values it
+  carries and gives their reading instructions, so that two sides, in
+  whatever languages, read a value alike; `group_key` covering the encoding
+  holds both sides to the same types. A value of the peer's that does not
+  match its field is a violation, and one this side's application gives is
+  refused ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).
   Cancellation, pacing, and limits are as declared. Precedence is held as
@@ -530,7 +548,7 @@ outside the contract.
   contract has one encoding and each encoding one contract.
 
 *Serves:* *State machines*, the foundation, and the behavior layer's *Bound to
-the protocol's points*.
+the protocol's points* and *Typed*.
 
 ### The journal is minimal
 
@@ -565,15 +583,15 @@ decisions they rest on:
 - **A violation resets the conversation's stream,** which Portal carries to
   the peer without the conversation's help.
 - **A side reads a stream only as its journal is taken,** so that the peer's
-  bytes wait in Portal's window, not in the library (*Foundation*).
+  bytes wait in Portal's stream window, not in the library (*Foundation*).
 - **A conversation counts against its kind's limit until the library lets it
   go** and Portal reports its stream done for that side, on each side. A reset makes a
   stream done at once, so counting to done alone would let a peer that answers
   and resets keep answers held past the limit. Counting to done on both sides
   lets each learn that the conversation *settled*: its stream ended without a
   reset, so the peer took the conversation's end.
-- **Precedence keeps room in the session's window,** counted from the limits
-  of the kinds above, because the window is what conversations on separate
+- **Precedence keeps room in the session window,** counted from the limits
+  of the kinds above, because the session window is what conversations on separate
   streams still share.
 - **Each side has a control stream,** its stream 1, for what belongs to the
   session: its close, and a violation of the session.
@@ -604,7 +622,7 @@ in flight, and checks that cannot pass for every machine.
   interaction with the conversations' machines needs its own invariants.
 - **Precedence as reserved room.** The prior art the survey found treats
   precedence as advice (RFC 9218); *Precedence* promises that the kinds that
-  take precedence do not wait for room in the session's window that a backlog
+  take precedence do not wait for room in the session window that a backlog
   of the kinds below holds.
 - **Bounds by declaration, in bytes.** The literature the survey read bounds
   messages for peers that follow the protocol, and gives no bound for a loop

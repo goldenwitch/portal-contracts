@@ -8,8 +8,8 @@ use contracts::{ConversationId, Engine, Entry, Frame, Position, Refusal, Stream,
 use support::{Link, Side, flip as theirs, journal};
 
 const CONTRACT: &str = "\
-kind job = a:Start(spec 8) b:Done
-kind note = a:Note(text 4)
+kind job = a:Start(spec bytes 8) b:Done
+kind note = a:Note(text bytes 4)
 limit note 8
 cancel job a 4
 limit job 2
@@ -73,7 +73,7 @@ fn only_a_side_the_contract_lets_cancel_may_cancel() {
     // a may, within its reason's size, and b learns why.
     assert_eq!(
         link.a.cancel(job, b"too long".to_vec()),
-        Err(Refusal::ReasonTooLong(job))
+        Err(Refusal::ReasonDoesNotMatch(job))
     );
     link.a.cancel(job, b"stop".to_vec()).expect("cancel");
     link.flow(Side::A);
@@ -118,13 +118,13 @@ fn values_keep_to_their_sizes() {
     let mut a = engine("a");
     assert_eq!(
         a.open("note", "Note", vec![b"12345".to_vec()]),
-        Err(Refusal::NotFirst {
+        Err(Refusal::OpeningDoesNotMatch {
             kind: "note".into(),
             label: "Note".into()
         })
     );
     a.open("note", "Note", vec![b"1234".to_vec()])
-        .expect("fits");
+        .expect("matches");
 
     // A message is judged from its lengths, before its values arrive.
     let mut b = engine("b");
@@ -280,10 +280,10 @@ fn values_that_do_not_fit_are_refused_with_nothing_sent() {
     link.run();
     let theirs = support::flip(id);
     journal(&mut link.b, theirs);
-    // `Done` has no fields: a value for it does not fit, which is the application's mistake.
+    // `Done` has no fields: a value for it does not match, which is the application's mistake.
     assert_eq!(
         link.b.send(theirs, "Done", vec![b"x".to_vec()]),
-        Err(Refusal::ValuesDoNotFit(theirs))
+        Err(Refusal::ValuesDoNotMatch(theirs))
     );
     assert!(
         link.b.is_open(theirs),

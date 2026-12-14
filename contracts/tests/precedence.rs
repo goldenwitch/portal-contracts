@@ -7,8 +7,8 @@ use contracts::check::Session;
 use contracts::{Engine, FRAGMENT, Frame, Out, Stream};
 
 const CONTRACT: &str = "\
-kind ping = a:Ping(n 8) b:Pong
-kind upload = a:Begin a:Chunk(bytes 65536)* a:Done
+kind ping = a:Ping(n bytes 8) b:Pong
+kind upload = a:Begin a:Chunk(bytes bytes 65536)* a:Done
 limit ping 1
 limit upload 1
 precede ping upload
@@ -61,14 +61,15 @@ fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
 
 #[test]
 fn without_precedence_every_kind_may_fill_the_window() {
-    let contract =
-        support::compile("kind upload = a:Begin a:Chunk(bytes 65536)* a:Done\nlimit upload 1\n")
-            .into_contract();
+    let contract = support::compile(
+        "kind upload = a:Begin a:Chunk(bytes bytes 65536)* a:Done\nlimit upload 1\n",
+    )
+    .into_contract();
     let mut a = Engine::new(
         contract,
         support::side(
             &support::compile(
-                "kind upload = a:Begin a:Chunk(bytes 65536)* a:Done\nlimit upload 1\n",
+                "kind upload = a:Begin a:Chunk(bytes bytes 65536)* a:Done\nlimit upload 1\n",
             ),
             "a",
         ),
@@ -86,7 +87,7 @@ fn without_precedence_every_kind_may_fill_the_window() {
 #[test]
 fn messages_with_no_fields_are_held_for_the_room_kept_for_those_above() {
     const CHATTER: &str = "\
-kind ping = a:Ping(n 8) b:Pong
+kind ping = a:Ping(n bytes 8) b:Pong
 kind chatter = a:Start talk
 talk = a:Say talk / a:Stop
 limit ping 1

@@ -6,10 +6,10 @@
 //!
 //! ```text
 //! # A comment runs to the end of its line.
-//! kind run_command = desk:Run(argv 4096) running
+//! kind run_command = desk:Run(argv bytes 4096) running
 //! running = output running / outcome
-//! output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
-//! outcome = rescue:Exited(code 4) / rescue:Failed(reason 256)
+//! output  = rescue:Stdout(bytes bytes 65536) / rescue:Stderr(bytes bytes 65536)
+//! outcome = rescue:Exited(code u64) / rescue:Failed(reason text 256)
 //! limit run_command 8
 //! ```
 //!
@@ -25,24 +25,27 @@
 //! numbers its states, and two writings that differ only in their names are one contract.
 //! Side names are the notation's too: [`Compiled::side`] gives each one's number.
 //!
-//! A field can say the most bytes its value may take, after its name: `Stdout(bytes 65536)`.
+//! A field is its name, its type, and its size: `Stdout(bytes bytes 65536)`. The types are
+//! `bytes`, `exact`, `text`, `u64`, and `bool`, as `spec/encoding.md` defines them. A `u64`
+//! is 8 bytes and a `bool` 1, so their size can be left out; a size written for them must be
+//! that one. Each other type needs a size of at least 1.
 //!
 //! Four kinds of line declare more about a kind of conversation:
 //!
 //! - `cancel kind side reason`: `side` may cancel conversations of `kind`, with a reason of at
-//!   most `reason` bytes. A side without one may not; a side that only cancels is a side of the
-//!   contract too.
+//!   most `reason` bytes of text. A side without one may not; a side that only cancels is a side
+//!   of the contract too.
 //! - `limit kind most`: at most `most` conversations of `kind` are open at once.
 //! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
-//!   takes precedence over. A side keeps room in the session's window for each conversation of
+//!   takes precedence over. A side keeps room in the session window for each conversation of
 //!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). No kind
 //!   takes precedence over itself, directly or through a chain of these lines.
-//! - `pace kind side window`, below.
+//! - `pace kind side credit`, below.
 //!
-//! A line `pace kind side window` paces `side`'s messages in conversations of `kind` with credit:
+//! A line `pace kind side credit` paces `side`'s messages in conversations of `kind` with credit:
 //! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
-//! The peer may grant at most `window` messages beyond those it has consumed, and starts with
-//! `window` granted, so the side's first message does not wait for a grant.
+//! The peer may grant at most `credit` messages beyond those it has consumed, its credit window,
+//! and starts with `credit` granted, so the side's first message does not wait for a grant.
 //!
 //! ```text
 //! cancel run_command desk 64

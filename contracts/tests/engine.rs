@@ -10,12 +10,12 @@ use contracts::{
 use support::{Link, Side, flip as peer, journal};
 
 const CONTRACT: &str = "\
-kind run_command = desk:Run(argv 65536) running
+kind run_command = desk:Run(argv bytes 65536) running
 running = output running / outcome
-output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
-outcome = rescue:Exited(code 8) / rescue:Failed(reason 256)
+output  = rescue:Stdout(bytes bytes 65536) / rescue:Stderr(bytes bytes 65536)
+outcome = rescue:Exited(code bytes 8) / rescue:Failed(reason bytes 256)
 limit run_command 8
-kind note = rescue:Note(text 64)
+kind note = rescue:Note(text bytes 64)
 limit note 8
 cancel run_command desk 64
 cancel run_command rescue 64
@@ -217,9 +217,10 @@ fn opening_is_refused_where_this_side_does_not_send_first() {
             label: "Stdout".into()
         })
     );
+    // The right message, without its value.
     assert_eq!(
         desk.open("run_command", "Run", vec![]),
-        Err(Refusal::NotFirst {
+        Err(Refusal::OpeningDoesNotMatch {
             kind: "run_command".into(),
             label: "Run".into()
         })
@@ -948,52 +949,6 @@ fn opening_past_the_streams_a_session_allows_is_refused() {
         desk.open("run_command", "Run", vec![b"ls".to_vec()]),
         Err(Refusal::OutOfStreams)
     );
-}
-
-/// The application's types: an exit code is one byte.
-fn exit_codes(label: &str, values: &[Vec<u8>]) -> bool {
-    label != "Exited" || values.iter().all(|value| value.len() == 1)
-}
-
-#[test]
-fn a_value_that_fails_the_applications_check_is_a_violation_when_received() {
-    let mut link = link();
-    link.a.set_check(exit_codes);
-    let id = link
-        .a
-        .open("run_command", "Run", vec![b"ls".to_vec()])
-        .expect("open");
-    link.flow(Side::A);
-    journal(&mut link.a, id);
-    journal(&mut link.b, peer(id));
-
-    // The peer has no such check, and sends a code of two bytes, which its contract allows.
-    link.b
-        .send(peer(id), "Exited", vec![b"10".to_vec()])
-        .expect("Exited");
-    link.flow(Side::B);
-    assert_eq!(
-        journal(&mut link.a, id),
-        [ended(Position::Violation { found_by: Who::Me })],
-        "found before the journal records the message"
-    );
-}
-
-#[test]
-fn values_that_fail_the_applications_check_are_refused_with_nothing_sent() {
-    let mut link = link();
-    link.b.set_check(exit_codes);
-    let id = link
-        .a
-        .open("run_command", "Run", vec![b"ls".to_vec()])
-        .expect("open");
-    link.flow(Side::A);
-    journal(&mut link.b, peer(id));
-    assert_eq!(
-        link.b.send(peer(id), "Exited", vec![b"10".to_vec()]),
-        Err(Refusal::ValuesDoNotFit(peer(id)))
-    );
-    assert!(link.b.is_open(peer(id)));
 }
 
 #[test]

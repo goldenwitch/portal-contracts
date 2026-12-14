@@ -4,12 +4,14 @@ A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding
 ([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
 A reader MUST NOT accept a contract in another encoding, and each rule below
-is a check it makes. Each rule has one of two reasons, given with it: it keeps
+is a check it makes, except those that say what a side does, which are marked
+as such. Each rule has one of two reasons, given with it: it keeps
 the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
 encodings have different effects: they differ in what a side is allowed to
-send, what it is required to accept, or when it is allowed to write.
+send, what it is required to accept, when it is allowed to write, or the
+reading instructions for a value it sends or receives.
 
 ## Encoding
 
@@ -21,11 +23,11 @@ A contract is:
 contract = U32(m) message{m} U32(k) kind{k}
 
 message  = Text(label) U8(side) U32(f) field{f}
-field    = U32(size)
+field    = U8(type) U32(size)
 
 kind     = Text(name) U32(n) state{n}
            Opt(U32(reason)) Opt(U32(reason))   ; side 0 and side 1 may cancel
-           Opt(U32(window)) Opt(U32(window))   ; side 0 and side 1 are paced
+           Opt(U32(credit)) Opt(U32(credit))   ; side 0 and side 1 are paced
            U32(most)                           ; the kind's limit
            U32(b) U32(below){b}                ; kinds directly below this one
 
@@ -42,7 +44,8 @@ counted from 0.
 
 - A reader MUST consume the whole input, and MUST refuse an input that ends
   early, has bytes after the contract, or has an index out of range, a `U8`
-  flag other than 0 or 1, or a side other than 0 or 1.
+  flag other than 0 or 1, a side other than 0 or 1, a type other than those
+  of [*Fields*](#fields), or a size its type does not allow.
 - A reader MUST refuse an input that breaks a rule below.
 
 ## Names
@@ -64,12 +67,44 @@ kind and a message may share a name.
   label comes first, is sent by side 0. A contract has two sides, 0 and 1,
   even where side 1 sends no message. Without this rule, exchanging the two
   sides would give a second encoding of one contract.
-- A field is its size: the most bytes its value may take. Values travel by
-  position, so fields have no names. Every field has a size, so that every
-  message has a largest size ([bounds](bounds.md)).
+- A field is its type and its size ([*Fields*](#fields)). Values travel by
+  position, so fields have no names. Every field has a size, so that every message has a largest size
+  ([bounds](bounds.md)).
 - Each message is the message of at least one transition. A message no
   transition uses
   would have no effect.
+
+## Fields
+
+A value is the bytes a message carries for one of its fields
+([vocabulary](vocabulary.md)). A field's type and size say which values it
+carries, and its type gives the reading instructions for them: how a side reads a value's bytes as what the value
+stands for, a number, a truth, text, or bytes, and so how it writes what it
+sends as bytes. Two sides, in whatever language each is written, follow the
+same instructions, and so read a value alike. A value matches its field when
+it is one the field's type and size allow:
+
+| Type | Encoded as | Sizes allowed | A value that matches | Reading instructions |
+| --- | --- | --- | --- | --- |
+| `bytes` | 0 | 1 and up | at most `size` bytes | read the bytes as they are |
+| `exact` | 1 | 1 and up | exactly `size` bytes | read the bytes as they are |
+| `text` | 2 | 1 and up | at most `size` bytes of well-formed UTF-8 ([RFC 3629](https://www.rfc-editor.org/rfc/rfc3629)) | read the bytes as UTF-8, each code point as it is |
+| `u64` | 3 | 8 | exactly 8 bytes | read an unsigned integer, the first byte least significant |
+| `bool` | 4 | 1 | exactly 1 byte, 0 or 1 | read 0 as false and 1 as true |
+
+- A field's size is the most bytes a value that matches it takes. A size
+  of 0 is not allowed: every type would then carry only the empty value, and
+  the types would differ in encoding and not in effect.
+- A side reads and writes `text` byte for byte: it does not add, remove, or
+  change a code point, such as a byte order mark, and does not normalize.
+  Any Unicode scalar value is allowed, U+0000 among them. Whether a
+  value is well-formed is decided on the whole value, not on each `Part`.
+- `u64` and `exact 8` carry the same bytes and differ in their reading
+  instructions, so they are two types: a number is written as `u64`, and 8
+  bytes that are not a number as `exact 8`.
+- A side sends only values that match their fields, and treats a value of
+  the peer's that does not as a violation
+  ([conversations](conversations.md#receiving)).
 
 ## Kinds
 
@@ -83,9 +118,8 @@ kind and a message may share a name.
 
 - A state's transitions are in strictly ascending order of their messages'
   indices, so a state allows a label at most once.
-- A state's transitions are messages of one side, the state's *sender*. A
-  state is a *sending state* for its sender and a *receiving state* for the
-  other side
+- A state's transitions are messages of one side, the state's sender, for
+  which it is a sending state, and a receiving state for the other side
   ([*One sender per state*](../proposals/contracts.md#building-on-prior-art)).
 - A state with no transitions is the kind's *end*. From every state, a
   sequence of transitions MUST lead to a state with no transitions
@@ -118,10 +152,13 @@ conversations have one machine, and that machine one numbering
 ### Declarations
 
 - `reason`: the side may cancel conversations of the kind, with a reason of at
-  most `reason` bytes. A side without one may not cancel them
+  most `reason` bytes of well-formed UTF-8, read and written as `text` is
+  ([*Fields*](#fields)). A `reason` of 0 lets the side cancel with no reason.
+  A side without one may not cancel them
   ([conversations](conversations.md#cancellation)).
-- `window`: the side's messages in conversations of the kind are paced, with
-  this window ([conversations](conversations.md#credit)). A window is at least
+- `credit`: the side's messages in conversations of the kind are paced, with
+  this credit window ([conversations](conversations.md#credit)). A credit
+  window is at least
   1, and a side that is paced sends, in some state of the kind, a message
   whose transition leads to a state other than the kind's end. A side's first message does not wait for credit, and
   the peer cannot raise its grant before it has taken one of the side's
@@ -172,16 +209,17 @@ no end can be reached does not describe a contract.
 ## Test vector
 
 A request that the other side answers in parts and then finishes, or refuses.
-Either side may cancel with a reason of at most 32 bytes, at most 4 such
-conversations are open at once, and the answering side is paced with a window
+Either side may cancel with a text reason of at most 32 bytes, at most 4 such
+conversations are open at once, and the answering side is paced with a credit
+window
 of 2. `Done` comes first among the labels, so the answering side is side 0.
 
 | Message | Label | Side | Fields |
 | --- | --- | --- | --- |
 | 0 | `Done` | 0 | none |
-| 1 | `Part` | 0 | one, of at most 1024 bytes |
+| 1 | `Part` | 0 | one `bytes`, of at most 1024 bytes |
 | 2 | `Refuse` | 0 | none |
-| 3 | `Request` | 1 | one, of at most 64 bytes |
+| 3 | `Request` | 1 | one `text`, of at most 64 bytes |
 
 | Kind `ask` | Sender | Transitions |
 | --- | --- | --- |
@@ -194,9 +232,9 @@ Its encoding, in hexadecimal, one part of the grammar to a line:
 ```text
 00000004
 00000004 446f6e65 00 00000000
-00000004 50617274 00 00000001 00000400
+00000004 50617274 00 00000001 00 00000400
 00000006 526566757365 00 00000000
-00000007 52657175657374 01 00000001 00000040
+00000007 52657175657374 01 00000001 02 00000040
 00000001
 00000003 61736b 00000003
 00000001 00000003 00000001

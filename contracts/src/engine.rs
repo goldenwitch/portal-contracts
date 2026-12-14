@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use contracts_check::{Contract, Machine, Session, Side};
+use contracts_check::{Contract, Field, FieldType, Machine, Session, Side};
 
 pub use contracts_check::FRAGMENT;
 
@@ -165,6 +165,14 @@ pub enum Refusal {
         /// The message's label.
         label: String,
     },
+    /// The opening message's values do not match its fields, in their number or with a value
+    /// its field does not allow, so none was opened.
+    OpeningDoesNotMatch {
+        /// The kind of conversation.
+        kind: String,
+        /// The message's label.
+        label: String,
+    },
     /// No conversation has this id.
     UnknownConversation(ConversationId),
     /// The conversation has ended.
@@ -183,10 +191,12 @@ pub enum Refusal {
     NotPaced(ConversationId),
     /// The contract does not let this side cancel this conversation; nothing was sent.
     MayNotCancel(ConversationId),
-    /// The reason is longer than the contract lets this side give; nothing was sent.
-    ReasonTooLong(ConversationId),
-    /// The values do not fit the message's fields, in number or in size; nothing was sent.
-    ValuesDoNotFit(ConversationId),
+    /// The reason is not text of at most the bytes the contract lets this side give; nothing
+    /// was sent.
+    ReasonDoesNotMatch(ConversationId),
+    /// The values do not match the message's fields, in their number or with a value its field
+    /// does not allow; nothing was sent.
+    ValuesDoNotMatch(ConversationId),
     /// As many conversations of this kind are open as the contract allows; none was opened.
     AtLimit(String),
     /// This side has opened as many streams as its session allows over its life; none was
@@ -202,6 +212,10 @@ impl fmt::Display for Refusal {
             Self::NotFirst { kind, label } => {
                 write!(f, "`{label}` cannot open a conversation of `{kind}`")
             }
+            Self::OpeningDoesNotMatch { kind, label } => write!(
+                f,
+                "the values do not match `{label}`'s fields, so no conversation of `{kind}` opened"
+            ),
             Self::UnknownConversation(id) => write!(f, "no conversation is {id:?}"),
             Self::Ended(id) => write!(f, "conversation {id:?} has ended"),
             Self::Closed => f.write_str("this side has closed"),
@@ -217,16 +231,16 @@ impl fmt::Display for Refusal {
                 write!(f, "this side does not pace the peer in conversation {id:?}")
             }
             Self::MayNotCancel(id) => write!(f, "this side may not cancel conversation {id:?}"),
-            Self::ReasonTooLong(id) => {
+            Self::ReasonDoesNotMatch(id) => {
                 write!(
                     f,
-                    "the reason is too long to cancel conversation {id:?} with"
+                    "the reason is not text the contract lets conversation {id:?} be cancelled with"
                 )
             }
-            Self::ValuesDoNotFit(id) => {
+            Self::ValuesDoNotMatch(id) => {
                 write!(
                     f,
-                    "the values do not fit the message's fields in conversation {id:?}"
+                    "the values do not match the message's fields in conversation {id:?}"
                 )
             }
             Self::AtLimit(kind) => {
@@ -301,7 +315,7 @@ impl std::error::Error for SessionViolation {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Granting {
     /// The engine grants as the journal's entries for the peer's messages are taken, up to the
-    /// kind's window. This is the default.
+    /// kind's credit window. This is the default.
     Library,
     /// The application grants, through [`Engine::grant`].
     Application,
@@ -399,7 +413,7 @@ pub struct Engine {
     /// The conversation whose frame was written last, so that the next write goes to the one
     /// after it.
     cursor: Option<ConversationId>,
-    /// The session's window, and the room each kind keeps free in it for the kinds above it.
+    /// The session window, and the room each kind keeps free in it for the kinds above it.
     window: u64,
     reserves: Vec<u64>,
     /// The bytes this side holds unacknowledged across the session's streams, as last reported,
@@ -414,17 +428,11 @@ pub struct Engine {
     news: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
-    /// The application's check of a message's values against the types it gives its fields.
-    check: Option<Check>,
     /// The kinds whose conversations' settling the application learns of.
     settling: BTreeSet<usize>,
     /// Conversations that have settled, in order, for the application to learn of.
     settled: VecDeque<ConversationId>,
 }
-
-/// An application's check of a message's values, by its label, against the types the
-/// application gives the message's fields: whether each value decodes as its type.
-pub type Check = fn(&str, &[Vec<u8>]) -> bool;
 
 impl Engine {
     /// An engine for side `me` of `contract`.
@@ -452,22 +460,22 @@ impl Engine {
             over: false,
             news: false,
             conversation_streams: u64::MAX,
-            check: None,
             settling: BTreeSet::new(),
             settled: VecDeque::new(),
         }
     }
 
-    /// Checks each message's values with `check`, the types the application gives its fields.
-    /// A message of the peer's whose values fail it is a violation this side found, found when
-    /// the message is received; one of this side's is refused, with nothing sent.
-    pub fn set_check(&mut self, check: Check) {
-        self.check = Some(check);
-    }
-
-    /// Whether the application's check, if any, passes these values.
-    fn passes(&self, label: &str, values: &[Vec<u8>]) -> bool {
-        self.check.is_none_or(|check| check(label, values))
+    /// Whether each value matches its field of the message: one the field's type and size
+    /// allow.
+    fn matches(&self, label: &str, values: &[Vec<u8>]) -> bool {
+        self.contract.message(label).is_some_and(|message| {
+            message.fields.len() == values.len()
+                && message
+                    .fields
+                    .iter()
+                    .zip(values)
+                    .all(|(field, value)| field.matches(value))
+        })
     }
 
     /// Lets the application learn when conversations of `kind` settle ([`Engine::settled`]). A
@@ -498,7 +506,7 @@ impl Engine {
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
     /// contract's precedence asks for: it holds back a part of a message of a kind below others
     /// until what this side holds unacknowledged, with the part, leaves that room in the
-    /// session's window. Until it is given them, it keeps no room. It also refuses to open a
+    /// session window. Until it is given them, it keeps no room. It also refuses to open a
     /// conversation once this side has opened `stream_total` streams, its control stream
     /// among them; until it is given them, it sets no such number.
     pub fn set_session(&mut self, session: &Session) {
@@ -634,7 +642,7 @@ impl Engine {
     }
 
     /// Grants the peer credit for up to `count` more messages in a conversation this side paces,
-    /// within the kind's window beyond the peer's messages whose entries have been taken from the
+    /// within the kind's credit window beyond the peer's messages whose entries have been taken from the
     /// journal. Returns how many it granted.
     ///
     /// # Errors
@@ -663,7 +671,8 @@ impl Engine {
     ///
     /// Refuses when the session is over, this side has closed, the contract has no such kind,
     /// this side does not send first in it, as many of the kind are open as its limit allows, or
-    /// the message is not one its first state allows; in each case no conversation is opened.
+    /// the message is not one its first state allows, or its values do not match its fields; in
+    /// each case no conversation is opened.
     pub fn open(
         &mut self,
         kind: &str,
@@ -691,23 +700,25 @@ impl Engine {
         if self.next_mine >= self.conversation_streams {
             return Err(Refusal::OutOfStreams);
         }
-        let lengths = lengths(&values);
-        let Some(to) = self
-            .allowed(machine, 0, label, &lengths)
-            .filter(|_| self.passes(label, &values))
-        else {
+        let Some(to) = machine.step(0, label) else {
             return Err(Refusal::NotFirst {
                 kind: kind.to_owned(),
                 label: label.to_owned(),
             });
         };
+        if !self.matches(label, &values) {
+            return Err(Refusal::OpeningDoesNotMatch {
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+            });
+        }
         let id = ConversationId {
             opener: Who::Me,
             number: self.next_mine,
         };
         self.next_mine += 1;
         let mut conversation = self.fresh(index);
-        // A window is at least one message, so the first is within the credit.
+        // A credit window is at least one message, so the first is within the credit.
         if let Some(paced) = &mut conversation.paced {
             paced.sent = 1;
         }
@@ -730,8 +741,8 @@ impl Engine {
         Ok(id)
     }
 
-    /// The state a message leads to from `from`, if `from` allows it and its values' lengths
-    /// match the message's fields, in number and within their sizes.
+    /// The state a message leads to from `from`, if `from` allows it and a value of each of its
+    /// lengths can match its field.
     fn allowed(
         &self,
         machine: &Machine,
@@ -740,19 +751,19 @@ impl Engine {
         lengths: &[u64],
     ) -> Option<usize> {
         let to = machine.step(from, label)?;
-        self.fits(label, lengths).then_some(to)
+        self.lengths_can_match(label, lengths).then_some(to)
     }
 
-    /// Whether values of these lengths fit the message's fields, in number and within their
-    /// sizes.
-    fn fits(&self, label: &str, lengths: &[u64]) -> bool {
+    /// Whether a value of each of these lengths can match its field of the message, which is
+    /// known from a message's lengths, before its values arrive.
+    fn lengths_can_match(&self, label: &str, lengths: &[u64]) -> bool {
         self.contract.message(label).is_some_and(|message| {
             message.fields.len() == lengths.len()
                 && message
                     .fields
                     .iter()
                     .zip(lengths)
-                    .all(|(&size, &length)| length <= u64::from(size))
+                    .all(|(field, &length)| field.allows_length(length))
         })
     }
 
@@ -761,7 +772,7 @@ impl Engine {
     /// # Errors
     ///
     /// Refuses when the session is over or the conversation is unknown or has ended, and, with
-    /// nothing sent, when the values do not fit the message's fields, or when the peer paces this
+    /// nothing sent, when the values do not match the message's fields, or when the peer paces this
     /// side and has granted no credit for the message. When the message is not one the
     /// conversation's state allows, including when this side does not send in that state, the
     /// conversation ends as a violation this side found, the peer is told, and the refusal says
@@ -788,9 +799,9 @@ impl Engine {
             self.violate(id);
             return Err(Refusal::Violated(id));
         };
-        // Values that do not fit are the application's mistake, caught before anything leaves.
-        if !self.fits(label, &lengths(&values)) || !self.passes(label, &values) {
-            return Err(Refusal::ValuesDoNotFit(id));
+        // Values that do not match are the application's mistake, caught before anything leaves.
+        if !self.matches(label, &values) {
+            return Err(Refusal::ValuesDoNotMatch(id));
         }
         let conversation = self.conversations.get_mut(&id).expect("live");
         if let Some(paced) = &mut conversation.paced {
@@ -849,8 +860,8 @@ impl Engine {
             .machine(conversation)
             .cancel(self.me)
             .ok_or(Refusal::MayNotCancel(id))?;
-        if reason.len() > most as usize {
-            return Err(Refusal::ReasonTooLong(id));
+        if !reason_matches(most, &reason) {
+            return Err(Refusal::ReasonDoesNotMatch(id));
         }
         self.end(
             id,
@@ -1252,7 +1263,7 @@ impl Engine {
             Frame::Part(bytes) => self.take_part(id, &bytes),
             Frame::Cancel { reason } => {
                 let most = self.machine(conversation).cancel(self.peer_side());
-                if most.is_some_and(|most| reason.len() <= most as usize) {
+                if most.is_some_and(|most| reason_matches(most, &reason)) {
                     // The peer will read nothing more of the conversation's.
                     let conversation = self.conversations.get_mut(&id).expect("open");
                     conversation.partial = None;
@@ -1398,7 +1409,7 @@ impl Engine {
             values.push(partial.bytes[at..end].to_vec());
             at = end;
         }
-        if !self.passes(&partial.label, &values) {
+        if !self.matches(&partial.label, &values) {
             self.violate(id);
             return;
         }
@@ -1652,6 +1663,12 @@ impl Engine {
         entry
     }
 
+    /// The next entry of a conversation's journal, without taking it.
+    #[must_use]
+    pub fn peek_next(&self, id: ConversationId) -> Option<&Entry> {
+        self.conversations.get(&id)?.journal.front()
+    }
+
     /// The last entry in a conversation's journal, without taking any.
     #[must_use]
     pub fn peek_last(&self, id: ConversationId) -> Option<&Entry> {
@@ -1746,6 +1763,16 @@ fn cost(frame: &Frame) -> u64 {
     let mut bytes = Vec::new();
     crate::wire::encode(frame, &mut bytes);
     bytes.len() as u64
+}
+
+/// Whether a reason is one a side may give where the contract allows `most` bytes: text, as a
+/// `text` field of that size carries.
+fn reason_matches(most: u32, reason: &[u8]) -> bool {
+    Field {
+        ty: FieldType::Text,
+        size: most,
+    }
+    .matches(reason)
 }
 
 fn lengths(values: &[Vec<u8>]) -> Vec<u64> {

@@ -9,11 +9,11 @@ use contracts_portal::Contracted;
 use contracts_portal::memory::{Memory, lose, pair};
 
 const CONTRACT: &str = "\
-kind run_command = desk:Run(argv 4096) running
+kind run_command = desk:Run(argv bytes 4096) running
 running = output running / outcome
-output  = rescue:Stdout(bytes 65536) / rescue:Stderr(bytes 65536)
-outcome = rescue:Exited(code 8) / rescue:Failed(reason 256)
-kind note = rescue:Note(text 4096)
+output  = rescue:Stdout(bytes bytes 65536) / rescue:Stderr(bytes bytes 65536)
+outcome = rescue:Exited(code bytes 8) / rescue:Failed(reason bytes 256)
+kind note = rescue:Note(text bytes 4096)
 cancel run_command desk 64
 limit run_command 1
 limit note 4
@@ -195,7 +195,7 @@ async fn losing_the_session_ends_open_conversations_as_lost() {
 #[tokio::test]
 async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
     let contract = contracts::check::notation::compile(
-        "kind ping = a:Ping\nkind bulk = a:Blob(b 65536)\nlimit ping 20\nlimit bulk 1\nprecede ping bulk\n",
+        "kind ping = a:Ping\nkind bulk = a:Blob(b bytes 65536)\nlimit ping 20\nlimit bulk 1\nprecede ping bulk\n",
     )
     .expect("contract")
     .into_contract();

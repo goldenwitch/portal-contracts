@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 use contracts::check::{Session as Settings, Unbounded, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
-    Check, Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
+    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
     Stream as Named, Who,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -396,12 +396,6 @@ impl<S: Session> Contracted<S> {
         self.with_if_some(Engine::settled)
     }
 
-    /// Checks each message's values with the application's types, as [`Engine::set_check`]
-    /// does.
-    pub fn set_check(&self, check: Check) {
-        self.with(|engine| engine.set_check(check));
-    }
-
     /// Abandons a conversation this side cannot keep to, as [`Engine::abandon`] does.
     ///
     /// # Errors
@@ -463,6 +457,17 @@ impl<S: Session> Contracted<S> {
             .engine
             .peek_last(id)
             .is_some_and(|entry| entry.message.is_none())
+    }
+
+    /// Whether a conversation's next journal entry is a message of the peer's.
+    #[must_use]
+    pub fn next_is_peers(&self, id: ConversationId) -> bool {
+        self.shared
+            .lock()
+            .engine
+            .peek_next(id)
+            .and_then(|entry| entry.message.as_ref())
+            .is_some_and(|message| message.by == Who::Peer)
     }
 
     /// The conversations whose journals have entries waiting.

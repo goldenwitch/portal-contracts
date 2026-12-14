@@ -13,6 +13,6 @@ pub mod wire;
 
 pub use contracts_check::{self as check, Contract, Side};
 pub use engine::{
-    Check, ConversationId, Engine, Entry, FRAGMENT, Frame, Granting, Out, Position, Refusal, Sent,
+    ConversationId, Engine, Entry, FRAGMENT, Frame, Granting, Out, Position, Refusal, Sent,
     SessionViolation, Stream, Who,
 };

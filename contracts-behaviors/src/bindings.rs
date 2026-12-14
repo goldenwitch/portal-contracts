@@ -17,6 +17,63 @@ pub(crate) type EndBehavior<C> = Arc<dyn Fn(Arc<C>, End) -> BoxFuture<()> + Send
 pub(crate) type SettledBehavior<C> = Arc<dyn Fn(Arc<C>) -> BoxFuture<()> + Send + Sync>;
 pub(crate) type MakeSource<C> = Arc<dyn Fn(Arc<C>, Message) -> Box<dyn Source> + Send + Sync>;
 pub(crate) type MakeContext<C> = Arc<dyn Fn(&Message) -> C + Send + Sync>;
+pub(crate) type WindowBehavior<C> =
+    Arc<dyn Fn(Arc<C>, Vec<Message>) -> BoxFuture<()> + Send + Sync>;
+
+/// Which of a window's entries a run is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// The newest.
+    Newest,
+    /// The newest `n`, oldest first.
+    Last(usize),
+    /// Every one since the previous run, oldest first.
+    All,
+}
+
+/// When a window's behavior runs next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// Once its previous run has finished, so that no two runs overlap.
+    PreviousRunFinished,
+    /// Each time `n` more entries have arrived since its previous run.
+    Entries(usize),
+}
+
+/// A span of a conversation's journal, for one message of the peer's, that a behavior is bound
+/// to rather than to each entry: its selection and its trigger. Entries it passes over without
+/// giving them to a run are consumed, and their credit is granted, as for any entry; once the
+/// conversation ends, the entries it holds are given to one more run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub selection: Selection,
+    pub trigger: Trigger,
+}
+
+impl Window {
+    /// The newest entry, each time the previous run finishes.
+    #[must_use]
+    pub fn newest() -> Self {
+        Self {
+            selection: Selection::Newest,
+            trigger: Trigger::PreviousRunFinished,
+        }
+    }
+
+    /// Every entry since the previous run, each time it finishes.
+    #[must_use]
+    pub fn all_since_previous() -> Self {
+        Self {
+            selection: Selection::All,
+            trigger: Trigger::PreviousRunFinished,
+        }
+    }
+
+    /// Whether it ever gives a run an entry.
+    pub(crate) fn gives(self) -> bool {
+        self.selection != Selection::Last(0) && self.trigger != Trigger::Entries(0)
+    }
+}
 
 /// A binding that cannot be run, as [`Bindings::run`] reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +90,8 @@ pub enum Unbound {
     NoSource { kind: String, state: usize },
     /// A sending state of this side's has more than one source.
     TwoSources { kind: String, state: usize },
+    /// A window that never gives a run an entry: it selects the last 0, or runs every 0 entries.
+    EmptyWindow { kind: String, label: String },
     /// The side to run over holds another contract, or the other side of this one.
     OtherSide,
 }
@@ -57,6 +116,12 @@ impl fmt::Display for Unbound {
             Self::TwoSources { kind, state } => {
                 write!(f, "state {state} of `{kind}` has more than one source")
             }
+            Self::EmptyWindow { kind, label } => {
+                write!(
+                    f,
+                    "a window on `{label}` in `{kind}` never gives a run an entry"
+                )
+            }
             Self::OtherSide => f.write_str(
                 "the side holds another contract, or the other side of the bindings' contract",
             ),
@@ -71,6 +136,8 @@ pub(crate) struct Kind<C> {
     /// Behaviors bound to each message of the peer's, each with whether its message's credit
     /// returns when it finishes.
     pub(crate) on: BTreeMap<String, Vec<(Behavior<C>, bool)>>,
+    /// Behaviors bound through windows to each message of the peer's.
+    pub(crate) windows: BTreeMap<String, Vec<(Window, WindowBehavior<C>)>>,
     pub(crate) on_end: Vec<EndBehavior<C>>,
     pub(crate) on_settled: Vec<SettledBehavior<C>>,
     /// Sources, each with the states it is bound to.
@@ -84,6 +151,7 @@ impl<C> Default for Kind<C> {
     fn default() -> Self {
         Self {
             on: BTreeMap::new(),
+            windows: BTreeMap::new(),
             on_end: Vec::new(),
             on_settled: Vec::new(),
             sources: Vec::new(),
@@ -206,6 +274,46 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
         let behavior: Behavior<C> =
             Arc::new(move |context, message| Box::pin(behavior(context, message)) as BoxFuture<()>);
         self.on_with(kind, label, behavior, true);
+        self
+    }
+
+    /// Binds `behavior` to a window over the entries of `label`, a message the peer sends in
+    /// `kind`: it runs with the entries the window selects, when its trigger says, with the
+    /// conversation's context. The runner takes each entry as it arrives, so the peer is not held
+    /// back by entries the window passes over. A window does not hold back a kind taken in order.
+    pub fn window<F, Fut>(
+        &mut self,
+        kind: &str,
+        label: &str,
+        window: Window,
+        behavior: F,
+    ) -> &mut Self
+    where
+        F: Fn(Arc<C>, Vec<Message>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if self.machine(kind).is_some() && !self.peers(kind, label) {
+            self.problems.push(Unbound::NotThePeers {
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+            });
+        }
+        if !window.gives() {
+            self.problems.push(Unbound::EmptyWindow {
+                kind: kind.to_owned(),
+                label: label.to_owned(),
+            });
+        }
+        if let Some(bound) = self.kind(kind) {
+            let behavior: WindowBehavior<C> = Arc::new(move |context, entries| {
+                Box::pin(behavior(context, entries)) as BoxFuture<()>
+            });
+            bound
+                .windows
+                .entry(label.to_owned())
+                .or_default()
+                .push((window, behavior));
+        }
         self
     }
 

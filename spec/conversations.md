@@ -21,8 +21,8 @@ conversation's journal records.
   conversation ([*Violations of the session*](#violations-of-the-session)).
   Where neither can open one, they are not found out, and the session idles.
 - "This side" is the member following these rules, and "the peer" is the
-  other. A state is a *sending state* for its sender and a *receiving state*
-  for the other side ([encoding](encoding.md#states-and-transitions)).
+  other. Sending and receiving states are as the
+  [vocabulary](vocabulary.md) defines them.
 
 ## Streams
 
@@ -73,9 +73,9 @@ shortest form. `U8` is as in Portal's
   `kind` or `label` that is not UTF-8, or a stream that ends part-way through
   a frame. A side MUST NOT read a stream further
   once it becomes unreadable.
-- $`F`$ is the longest frame the contract allows, its length included
-  ([bounds](bounds.md#the-numbers)). A side MUST read each frame of at most
-  $`F`$ bytes. It MUST take a stream as unreadable once a frame's length says
+- $`F`$ is the bound [bounds](bounds.md#the-numbers) computes on the frames
+  the contract allows, its length included. A side MUST read each frame of at most
+  $`F`$ bytes. It MUST treat a stream as unreadable once a frame's length says
   the frame is longer than $`F`$, before it holds the body; on a stream's
   first frame this is a violation of the session
   ([*Violations of the session*](#violations-of-the-session)).
@@ -92,8 +92,8 @@ values total 0 bytes has no `Part`s.
 
 A side MUST NOT send a message in a conversation unless the conversation is
 open, its state is a sending state of this side, the state allows the
-message's label, and the message has a value for each of its fields, each
-within the field's size. A message is sent when the runtime accepts it from
+message's label, and the message has a value for each of its fields, each of
+which matches its field ([encoding](encoding.md#fields)). A message is sent when the runtime accepts it from
 its application, before its frames are written. A conversation's position
 changes then: the conversation enters the state the message leads to, and
 the side's journal records it ([*Journals*](#journals)). The two sides'
@@ -103,28 +103,19 @@ Between a message's first frame and its last `Part`, a side MUST NOT write
 on that conversation's stream a frame other than that message's `Part`s, a
 `Credit`, or a `Cancel`.
 
-A runtime MUST refuse, with nothing sent, a message its application asks for
-whose values do not fit its fields, in number or in size, or that the peer's
-credit does not allow ([*Credit*](#credit)); whether to keep such a message
-and try again is the application's. A runtime MUST end the conversation as a
-violation this side found when its application asks for a message in a state
-that is not a sending state of this side, or with a label the state does not
-allow, or abandons the conversation as one it cannot keep to
-([*Violations*](#violations)).
-
-### Checking values
-
-An application can give a side a check of a message's values against the
-types it gives the message's fields, such as a `u64` of 8 bytes. Where it does:
-
-- A message of the peer's whose values fail the check is a violation this
-  side found, found when the message is received, before its journal records
-  it ([*Violations*](#violations)).
-- A runtime MUST refuse, with nothing sent, a message of its application's
-  whose values fail the check.
-
-The check is the application's: it is not part of the contract, and the peer
-does not see it except as a violation.
+A runtime MUST end the conversation as a violation this side found when its
+application asks for a message in a state that is not a sending state of this
+side, or with a label the state does not allow, including a label the contract
+does not have, or when it abandons the conversation as one it cannot keep to
+([*Violations*](#violations)). A runtime MUST refuse, with nothing sent, a message in a
+conversation that is not open, or once the session is over. Otherwise, a
+runtime MUST refuse, with nothing
+sent, a message whose values do not match its fields, in their number or with
+a value its field does not allow, or that the peer's credit does not allow
+([*Credit*](#credit)); whether to keep such a message and try again is the
+application's. What its application gives for a field that the runtime cannot
+write as a value of the field's type, such as text that is not well-formed,
+does not match.
 
 ### Receiving
 
@@ -133,13 +124,16 @@ In a conversation open on this side:
 - A `Message` that arrives while no message of the peer's is in progress
   begins one. It is a violation unless the state is a sending state of the
   peer's, the state allows its label, it has one length for each of the
-  message's fields, each length is within its field's size, the lengths' sum
-  is below $2^{64}$, and, where this side paces the peer, credit allows it.
+  message's fields, each length is one a value that matches its field can have
+  ([encoding](encoding.md#fields)), the lengths' sum is below $2^{64}$, and,
+  where this side paces the peer, credit allows it. A length is checked as
+  the `Message` arrives, before its `Part`s.
 - A `Part` adds to the message in progress. It is a violation when no message
   is in progress, or when the bytes it brings would pass the sum of the
   message's lengths. A message is received once its `Part`s have brought the
-  sum of its lengths: the conversation then enters the state it leads to, and
-  the journal records it.
+  sum of its lengths. It is a violation unless each value matches its field;
+  otherwise the conversation then enters the state it leads to, and the
+  journal records it.
 - A `Cancel` and a `Credit` are as [*Cancellation*](#cancellation) and
   [*Credit*](#credit) say, and either can arrive while a message is in
   progress.
@@ -159,7 +153,8 @@ A side opens a conversation of a kind by sending its first message in an
 
 - A side MUST NOT open a conversation of a kind unless it is the sender of the
   kind's initial state, the message is one that state allows, it has not
-  closed ([*Closing*](#closing)), it counts fewer than the kind's limit
+  closed ([*Closing*](#closing)), each of the message's values matches its
+  field ([encoding](encoding.md#fields)), it counts fewer than the kind's limit
   ([*Limits*](#limits)), and it has opened fewer than `stream_total` streams,
   its control stream among them. A runtime MUST refuse, with nothing sent, an
   opening these conditions do not allow: a conversation counted in this side's
@@ -168,14 +163,17 @@ A side opens a conversation of a kind by sending its first message in an
   be an `Opening`, of a kind the contract has, whose initial state the peer
   is the sender of, on a stream numbered no higher than its `Close` allows
   ([*Closing*](#closing)). A first frame that breaks this is a violation of
-  the session. The `Opening`'s message is then received as in
-  [*Receiving*](#receiving), and one the state does not allow is a violation
-  of the new conversation.
+  the session.
+- When the side takes the conversation, at once or once its kind has room
+  ([*Limits*](#limits)), the `Opening`'s message is received as a `Message`
+  is in [*Receiving*](#receiving): its label and its lengths are checked
+  then, and one the state does not allow, or whose lengths no matching value
+  can have, is a violation of the conversation.
 
 ## Credit
 
-Where a contract paces side `s` in conversations of kind `k`, with window
-`w`, credit paces `s`'s messages
+Where a contract paces side `s` in conversations of kind `k`, with credit
+window `w`, credit paces `s`'s messages
 ([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
 
 Credit is a *total*: the number of messages `s` may send in the conversation
@@ -196,7 +194,7 @@ has decided to grant. Both start at `w`.
 - Unless its application grants credit for the kind, a side MUST raise its
   granted total to the messages it has consumed plus `w` each time it
   consumes one while the conversation is open on this side.
-- `s` takes a `Credit` as its received total. A `Credit` that does not raise
+- `s` sets its received total to a `Credit`'s total. A `Credit` that does not raise
   the received total, that raises it past the messages `s` has sent plus `w`,
   or that arrives in a conversation where `s` is not paced, is a violation.
 - A message of `s` numbered past the peer's granted total is a violation. The
@@ -210,12 +208,13 @@ receiver has not read, is beside it.
 
 ## Cancellation
 
-A contract can let side `s` cancel conversations of kind `k`, with a reason
-of at most `r` bytes
+A contract can let side `s` cancel conversations of kind `k`, with a reason:
+at most `r` bytes of well-formed UTF-8, read and written as `text` is
+([encoding](encoding.md#declarations)), for people to read
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
-  the side cancel it, and the reason is within its size. A runtime MUST
+  the side cancel it, and the reason is at most `r` bytes of well-formed UTF-8. A runtime MUST
   refuse, with nothing sent, a cancellation these conditions do not allow.
 - A side that cancels MUST end the conversation as cancelled by this side,
   and MUST drop what it has not yet written of the conversation's frames,
@@ -223,7 +222,8 @@ of at most `r` bytes
   written, and an `Opening` not yet written is written, without its `Part`s,
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
-  reason within its size, ends the conversation as cancelled by the peer,
+  reason of at most `r` bytes of well-formed UTF-8, ends the conversation as
+  cancelled by the peer,
   with its reason, and the part of a message in progress is discarded. The
   side MUST drop what it has not yet written of the conversation's frames. A
   `Cancel` that does not meet these conditions is a violation.
@@ -241,7 +241,7 @@ own application, broke the contract in it
   this side found, MUST drop the conversation's frames it has not yet written
   and the part of a message in progress, and MUST reset the conversation's
   stream with code 1 at once. A reset needs nothing of the peer, so a peer in
-  violation cannot hold the stream, its slot, or room in the session's window.
+  violation cannot hold the stream, its slot, or room in the session window.
   Where the conversation is this side's and its stream is not open yet, the
   side MUST open the stream and reset it, in its order among its streams
   ([*Streams*](#streams)), so that the peer's count of this side's streams
@@ -268,7 +268,7 @@ conversation that frame if it is a `Credit`: otherwise a paced side could wait
 for credit that waits behind a message its application has yet to take. It MUST read the
 peer's control stream as its frames arrive. A side MUST NOT hold more of
 a stream's bytes, read and not yet given to its conversation or session, than
-the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
+$`F`$ ([bounds](bounds.md#the-numbers)). So
 the peer's bytes wait in Portal's stream window, and not in the side's memory,
 while the side's application has yet to take what it was sent
 ([bounds](bounds.md)).
@@ -345,7 +345,7 @@ side within the limit then too.
 
 ## Precedence
 
-Precedence keeps room in the session's window, `session_window_bytes`,
+Precedence keeps room in the session window, `session_window_bytes`,
 for the kinds that take precedence
 ([*Precedence*](../proposals/contracts.md#precedence)). With the community's
 `stream_window_bytes` and `session_window_bytes`:
@@ -397,7 +397,7 @@ conversation, and the conversations open on its side go on to their ends.
 ## Violations of the session
 
 A break that is not within one conversation ends the session. A side MUST
-take each of these as a violation of the session:
+treat each of these as a violation of the session:
 
 - the first frame of a stream of the peer's, other than its stream 1, is not
   an `Opening`, or the stream is unreadable before it;
@@ -427,7 +427,7 @@ reads no more from Portal. Each conversation takes the whole messages among
 them, as it would have otherwise: one the contract does not allow ends it as
 a violation this side found. Each conversation still open then ends as lost. A
 message whose `Part`s have not all arrived is discarded. The frames read ahead
-are at most the longest frame of each stream ([*Reading*](#reading)), so the
+are at most $`F`$ bytes of each stream ([*Reading*](#reading)), so the
 bound holds to the end of the session ([bounds](bounds.md)). Nothing more is
 sent.
 

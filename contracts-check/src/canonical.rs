@@ -10,7 +10,8 @@ use alloc::{
 };
 
 use crate::{
-    Contract, Error, Machine, Message, Problem, Side, State, Transition, encoding, graph, is_name,
+    Contract, Error, Field, FieldType, Machine, Message, Problem, Side, State, Transition,
+    encoding, graph, is_name,
 };
 
 /// Machines as their producer describes them: states in its order and with its names, sides by
@@ -31,8 +32,21 @@ pub struct DraftMessage {
     pub label: String,
     /// The name of the side that sends it.
     pub side: String,
-    /// Each field's size, in order. A contract needs a size for each field.
-    pub fields: Vec<Option<u32>>,
+    /// Its fields, in order.
+    pub fields: Vec<DraftField>,
+}
+
+/// A field of a [`DraftMessage`]: its name, its type, and its size where given. A contract needs
+/// a size for each field; a type with a size of its own supplies it. The name does not cross the
+/// wire: it is for what is generated from the draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftField {
+    /// Its name.
+    pub name: String,
+    /// Its type.
+    pub ty: FieldType,
+    /// Its size, if given.
+    pub size: Option<u32>,
 }
 
 /// A kind of conversation of a [`Draft`]. Its state 0 is the one a conversation starts in.
@@ -44,7 +58,7 @@ pub struct DraftKind {
     pub states: Vec<DraftState>,
     /// The sides that may cancel it, by name, each with the most bytes of its reason.
     pub cancel: Vec<(String, u32)>,
-    /// The sides it paces, by name, each with its window.
+    /// The sides it paces, by name, each with its credit window.
     pub pace: Vec<(String, u32)>,
     /// The most conversations of it open at once. A contract needs one.
     pub limit: Option<u32>,
@@ -90,8 +104,19 @@ impl Draft {
             if !is_name(message.label.as_bytes()) {
                 problem(&mut errors, Problem::BadName(message.label.clone()));
             }
+            for (at, field) in message.fields.iter().enumerate() {
+                if message.fields[..at].iter().any(|f| f.name == field.name) {
+                    problem(
+                        &mut errors,
+                        Problem::DuplicateField {
+                            label: message.label.clone(),
+                            field: field.name.clone(),
+                        },
+                    );
+                }
+            }
             match by_label.get(message.label.as_str()) {
-                Some(seen) if (&seen.side, &seen.fields) != (&message.side, &message.fields) => {
+                Some(seen) if meaning(seen) != meaning(message) => {
                     problem(
                         &mut errors,
                         Problem::InconsistentMessage(message.label.clone()),
@@ -165,9 +190,20 @@ impl Draft {
         for &m in &used {
             let message = by_label[labels[m]];
             let mut fields = Vec::with_capacity(message.fields.len());
-            for (field, size) in message.fields.iter().enumerate() {
-                match size {
-                    Some(size) => fields.push(*size),
+            for (field, draft) in message.fields.iter().enumerate() {
+                match draft.size.or(draft.ty.fixed_size()) {
+                    Some(size) if draft.ty.allows_size(size) => {
+                        fields.push(Field { ty: draft.ty, size })
+                    }
+                    Some(size) => problem(
+                        &mut errors,
+                        Problem::BadSize {
+                            label: message.label.clone(),
+                            field,
+                            ty: draft.ty,
+                            size,
+                        },
+                    ),
                     None => problem(
                         &mut errors,
                         Problem::Unsized {
@@ -229,6 +265,7 @@ impl Draft {
                     }
                     *slot = Some(*number);
                     if word == "pace" {
+                        // A credit window of 0 would grant nothing.
                         if *number == 0 {
                             problem(
                                 &mut errors,
@@ -465,4 +502,20 @@ fn precedence(draft: &Draft, kinds: &mut [Machine], errors: &mut Vec<Error>) {
         kept.sort_unstable();
         kinds[a].below = kept.iter().map(|&b| names[b].clone()).collect();
     }
+}
+
+/// What a field is: its name, type, and size.
+type Meaning<'a> = (&'a str, FieldType, Option<u32>);
+
+/// What a message is, for comparing its repeats: its side, and each field's name, type, and
+/// size, with a type that has a size of its own given it, so that `u64` and `u64 8` are one.
+fn meaning(message: &DraftMessage) -> (&str, Vec<Meaning<'_>>) {
+    (
+        &message.side,
+        message
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty, f.size.or(f.ty.fixed_size())))
+            .collect(),
+    )
 }

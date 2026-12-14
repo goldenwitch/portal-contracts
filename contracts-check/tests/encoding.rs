@@ -5,8 +5,8 @@ use contracts_check::{Problem, Side, notation, read};
 
 /// The contract of `spec/encoding.md`'s test vector.
 const VECTOR: &str = "\
-kind ask = asker:Request(q 64) answer
-answer = answerer:Part(chunk 1024) answer / answerer:Done / answerer:Refuse
+kind ask = asker:Request(q text 64) answer
+answer = answerer:Part(chunk bytes 1024) answer / answerer:Done / answerer:Refuse
 cancel ask asker 32
 cancel ask answerer 32
 limit ask 4
@@ -126,6 +126,41 @@ fn the_input_is_read_whole_and_no_further() {
     let mut longer = good.clone();
     longer.push(0);
     assert_eq!(refused(&longer), "bytes follow the contract");
+}
+
+#[test]
+fn fields_have_a_type_the_encoding_has_and_a_size_it_allows() {
+    let with_field = |ty: u8, size: u32| {
+        let b = Bytes::default()
+            .u32(2)
+            .text("A")
+            .u8(0)
+            .u32(1)
+            .u8(ty)
+            .u32(size)
+            .message("B", 1)
+            .u32(1)
+            .text("k")
+            .u32(3)
+            .state(&[(0, 1)])
+            .state(&[(1, 2)])
+            .state(&[]);
+        b.plain().0
+    };
+    for (ty, size) in [(0, 1), (1, 1), (2, 1), (3, 8), (4, 1)] {
+        read(&with_field(ty, size)).expect("a field the encoding allows");
+    }
+    assert_eq!(
+        refused(&with_field(5, 1)),
+        "a field's type is not one the encoding has"
+    );
+    for (ty, size) in [(0, 0), (1, 0), (2, 0), (3, 4), (4, 2)] {
+        assert_eq!(
+            refused(&with_field(ty, size)),
+            "a field's size is not one its type allows",
+            "type {ty}, size {size}"
+        );
+    }
 }
 
 #[test]
@@ -303,7 +338,12 @@ fn declarations_have_an_effect() {
     };
     // Side 0's `A` leaves the conversation open; side 1's only message ends it.
     read(&paced(0, 1)).expect("reads");
-    assert_eq!(refused(&paced(0, 0)), "a window is 0");
+    assert_eq!(refused(&paced(0, 0)), "a credit window is 0");
+    // A reason of at most 0 bytes: the side may cancel, with no reason.
+    read(&ask_answer(|b| {
+        b.u8(1).u32(0).u8(0).u8(0).u8(0).u32(1).u32(0)
+    }))
+    .expect("a reason of 0");
     assert_eq!(
         refused(&paced(1, 1)),
         "a paced side has no move that leaves the conversation open"

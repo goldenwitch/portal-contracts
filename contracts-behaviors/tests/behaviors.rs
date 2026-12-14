@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use contracts::check::Session as Settings;
 use contracts::check::notation::{self, Compiled};
-use contracts_behaviors::{Answer, Bindings, End, Failed, Message, Running, Source, Unbound, Who};
+use contracts_behaviors::{
+    Answer, Bindings, End, Failed, Message, Running, Selection, Source, Taken, Trigger, Unbound,
+    Who, Window,
+};
 use contracts_portal::Contracted;
 use contracts_portal::memory::{Memory, lose, pair};
 use tokio::sync::{Semaphore, mpsc};
@@ -22,8 +25,8 @@ use tokio::time::timeout;
 
 /// A feed the asker starts with how many items it wants, which the feeder sends, paced.
 const FEED: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 2
 pace feed feeder 2
 cancel feed asker 16
@@ -31,8 +34,8 @@ cancel feed asker 16
 
 /// As `FEED`, where the feeder may cancel and the asker may not.
 const FEED_FEEDER_CANCELS: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 2
 cancel feed feeder 16
 ";
@@ -574,8 +577,8 @@ async fn a_kind_taken_in_order_holds_the_peer_while_a_behavior_runs() {
 #[tokio::test(start_paused = true)]
 async fn opening_when_room_waits_for_a_conversation_to_be_let_go() {
     const ONE_AT_A_TIME: &str = "\
-kind feed = asker:Start(count 1) items
-items = feeder:Item(x 4) items / feeder:Done
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
 limit feed 1
 ";
     let (made, asked) = (Arc::default(), Arc::default());
@@ -739,4 +742,695 @@ async fn a_source_that_panics_while_made_ends_its_own_conversation() {
     got.sort_by_key(|(which, _)| *which);
     assert!(matches!(got[0].1, End::Cancelled { by: Who::Peer, .. }));
     assert!(matches!(got[1].1, End::Finished(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_a_kind_taken_in_order_the_end_follows_the_message_before_it() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (done, end, gate) = (events.clone(), events.clone(), gate.clone());
+            bindings
+                .in_order("feed")
+                .on("feed", "Done", move |_, _| {
+                    let (done, gate) = (done.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = done.send("Done finished".to_owned());
+                    }
+                })
+                .on_end("feed", move |_, _| {
+                    let _ = end.send("end".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["Done finished", "end"]);
+}
+
+/// Binds the asker's `Item` to count the times it starts, which an awaited conversation never
+/// does.
+fn counts_items(started: &Arc<AtomicUsize>) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    let started = started.clone();
+    move |bindings, _| {
+        bindings.on("feed", "Item", move |_, _| {
+            started.fetch_add(1, Ordering::SeqCst);
+            async {}
+        });
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_awaits_the_conversation_it_opened_in_order_and_then_its_end() {
+    let (made, asked, started) = (Arc::default(), Arc::default(), Arc::default());
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(3), ()).expect("open");
+    for left in [2, 1, 0] {
+        assert_eq!(
+            within(feed.next()).await,
+            Taken::Received(Message::new("Item", vec![vec![left]]))
+        );
+    }
+    assert_eq!(
+        within(feed.next()).await,
+        Taken::Received(Message::new("Done", vec![]))
+    );
+    let end = Taken::End(End::Finished(Message::new("Done", vec![])));
+    assert_eq!(within(feed.next()).await, end);
+    assert_eq!(within(feed.next()).await, end, "the end, again");
+    assert_eq!(started.load(Ordering::SeqCst), 0, "no behavior started");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_an_action_awaits_is_taken_when_it_asks_and_the_rest_when_it_is_dropped() {
+    let (made, asked, started) = (
+        Arc::default(),
+        Arc::<AtomicUsize>::default(),
+        Arc::default(),
+    );
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(10), ()).expect("open");
+    // Nothing is taken until the action asks, so the feeder is held to its window of two.
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    // Taking one returns its credit.
+    assert!(matches!(within(feed.next()).await, Taken::Received(_)));
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    // Dropped, the rest are taken, and start nothing.
+    drop(feed);
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 11, "ten items, then Done");
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_awaited_conversation_is_in_order_on_several_threads() {
+    let (made, asked, started) = (Arc::default(), Arc::default(), Arc::default());
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    for _ in 0..20 {
+        let mut feed = asker
+            .open_awaited_when_room("feed", start(100), ())
+            .await
+            .expect("open");
+        let mut got = Vec::new();
+        loop {
+            match feed.next().await {
+                Taken::Received(m) if m.label == "Item" => got.push(m.values[0][0]),
+                Taken::Received(_) => {}
+                Taken::End(end) => {
+                    assert!(matches!(end, End::Finished(_)), "{end:?}");
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, (0..100).rev().collect::<Vec<u8>>());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_awaited_conversation_returns_credit_where_the_kinds_behaviors_would() {
+    // The asker returns `Item`'s credit when its behavior finishes, so the kind's credit is the
+    // application's; an awaited conversation has no behavior, and taking returns it.
+    let returning = |bindings: &mut Bindings<()>, _: &Compiled| {
+        bindings.on_returning_credit("feed", "Item", |_, _| async {});
+    };
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (asker, _feeder, _) = run(FEED, returning, feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(5), ()).expect("open");
+    let mut items = 0;
+    loop {
+        match within(feed.next()).await {
+            Taken::Received(m) if m.label == "Item" => items += 1,
+            Taken::Received(_) => {}
+            Taken::End(end) => {
+                assert!(matches!(end, End::Finished(_)), "{end:?}");
+                break;
+            }
+        }
+    }
+    assert_eq!(items, 5);
+
+    // Dropped unread, the rest are taken, and their credit returns too.
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (asker, _feeder, _) = run(FEED, returning, feeds(&made, &asked)).await;
+    drop(asker.open_awaited("feed", start(5), ()).expect("open"));
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 6, "five items, then Done");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_awaited_conversation_held_unread_does_not_keep_the_side_from_finishing() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (asker, _feeder, observer) =
+        run(FEED, |_: &mut Bindings<()>, _| {}, feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(100), ()).expect("open");
+    idle().await;
+    lose(&observer);
+    within(asker.finished()).await;
+    // What the action had not read waits for it, in order, and then the end.
+    assert!(matches!(within(feed.next()).await, Taken::Received(_)));
+    while let Taken::Received(_) = within(feed.next()).await {}
+    assert_eq!(within(feed.next()).await, Taken::End(End::Lost));
+}
+
+#[tokio::test(start_paused = true)]
+async fn this_sides_own_messages_in_an_awaited_conversation_go_on_without_the_action() {
+    const PUSH: &str = "\
+kind push = asker:Start(count bytes 1) more
+more = asker:More(x bytes 1) more / asker:Stop
+limit push 1
+";
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let compiled = compile(PUSH);
+    let contract = compiled.contract().clone();
+    let side = compiled.side("asker").expect("asker");
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let a = Contracted::start(a, contract.clone(), side, &settings)
+        .await
+        .expect("asker");
+    let b = Contracted::start(b, contract.clone(), side.other(), &settings)
+        .await
+        .expect("the other side");
+    let mut bindings = Bindings::<()>::new(&contract, side);
+    let more = compiled.state("push", "more").expect("more");
+    bindings.source("push", &[more], move |_, _| Pushing {
+        left: 3,
+        asked: counted.clone(),
+    });
+    let asker = bindings.run(a).expect("complete");
+    let _other = Bindings::<()>::new(&contract, side.other())
+        .run(b)
+        .expect("complete");
+    let mut push = asker.open_awaited("push", start(3), ()).expect("open");
+    // The action has not asked, and the asker's source is asked all the same.
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 4, "three, then Stop");
+    assert!(matches!(
+        within(push.next()).await,
+        Taken::End(End::Finished(_))
+    ));
+}
+
+/// Sends `More` until none are left, then `Stop`, counting how often it is asked.
+struct Pushing {
+    left: u8,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Source for Pushing {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.left == 0 {
+                return Ok(Message::new("Stop", vec![]));
+            }
+            self.left -= 1;
+            Ok(Message::new("More", vec![vec![self.left]]))
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_a_kind_taken_in_order_settling_follows_the_end() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (done, end, settled, gate) =
+                (events.clone(), events.clone(), events.clone(), gate.clone());
+            bindings
+                .in_order("feed")
+                .on("feed", "Done", move |_, _| {
+                    let (done, gate) = (done.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = done.send("Done finished".to_owned());
+                    }
+                })
+                .on_end("feed", move |_, _| {
+                    let _ = end.send("end".to_owned());
+                    async {}
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["Done finished", "end", "settled"]);
+}
+
+/// Fails with a reason of 17 bytes, whose last character straddles the 16th.
+struct FailingAtLength(Arc<AtomicUsize>);
+
+impl Source for FailingAtLength {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(Failed {
+                reason: format!("{}\u{e9}", "a".repeat(15)).into_bytes(),
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reason_past_its_size_is_cut_at_a_character_and_the_source_is_not_asked_again() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED_FEEDER_CANCELS,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            let asked = asked.clone();
+            bindings.source("feed", &[items], move |_, _| FailingAtLength(asked.clone()));
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Cancelled {
+            by: Who::Peer,
+            reason: "a".repeat(15).into_bytes()
+        })
+    );
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settling_waits_for_the_ends_behaviors_to_finish() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (end, settled, gate) = (events.clone(), events.clone(), gate.clone());
+            bindings
+                .on_end("feed", move |_, _| {
+                    let (end, gate) = (end.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = end.send("end finished".to_owned());
+                    }
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["end finished", "settled"]);
+}
+
+/// A context that says when it is let go.
+#[derive(Default)]
+struct Watched(Option<mpsc::UnboundedSender<&'static str>>);
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some(to) = &self.0 {
+            let _ = to.send("let go");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_context_waiting_to_settle_is_let_go_once_the_session_is_lost() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    let (asker, _feeder, observer) = run(
+        FEED,
+        move |bindings: &mut Bindings<Watched>, _| {
+            bindings
+                .in_order("feed")
+                .on("feed", "Item", move |_, _| {
+                    let held = held.clone();
+                    async move { held.acquire().await.expect("open").forget() }
+                })
+                .on_settled("feed", |_| async {});
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    let (to, mut let_go) = mpsc::unbounded_channel();
+    asker
+        .open("feed", start(1), Watched(Some(to)))
+        .expect("open");
+    // The item's behavior holds the conversation's end back until the session is lost; then
+    // the end is taken, and the conversation waits to settle, which it will not.
+    idle().await;
+    lose(&observer);
+    within(asker.finished()).await;
+    gate.add_permits(1);
+    idle().await;
+    assert_eq!(let_go.try_recv(), Ok("let go"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_whose_context_cannot_be_made_starts_no_behavior() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let started = Arc::new(AtomicUsize::new(0));
+    let counted = started.clone();
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED_FEEDER_CANCELS,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            feeds(&made, &asked)(bindings, compiled);
+            let (on_start, on_end) = (counted.clone(), counted.clone());
+            bindings
+                .context("feed", |_| panic!("no context"))
+                .on("feed", "Start", move |_, _| {
+                    on_start.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                })
+                .on_end("feed", move |_, _| {
+                    on_end.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                });
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert!(matches!(
+        within(ended.recv()).await,
+        Some(End::Cancelled { by: Who::Peer, .. })
+    ));
+    idle().await;
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+/// As `FEED`, with more credit, so that the feeder can run ahead of a slow asker.
+const FEED_AHEAD: &str = "\
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
+limit feed 2
+pace feed feeder 4
+";
+
+/// Binds the asker's `Item` through `window`: each run says which items it has, waits for its
+/// gate, and counts how many runs are under way at once.
+fn windowed(
+    window: Window,
+    runs: mpsc::UnboundedSender<Vec<u8>>,
+    gate: Arc<Semaphore>,
+    overlap: Arc<AtomicUsize>,
+) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    move |bindings, _| {
+        let under_way = Arc::new(AtomicUsize::new(0));
+        bindings.window("feed", "Item", window, move |_, items| {
+            let (runs, gate, overlap, under_way) = (
+                runs.clone(),
+                gate.clone(),
+                overlap.clone(),
+                under_way.clone(),
+            );
+            async move {
+                let now = under_way.fetch_add(1, Ordering::SeqCst) + 1;
+                overlap.fetch_max(now, Ordering::SeqCst);
+                let _ = runs.send(items.iter().map(|m| m.values[0][0]).collect());
+                gate.acquire().await.expect("open").forget();
+                under_way.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+async fn runs_so_far(runs: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<Vec<u8>> {
+    idle().await;
+    std::iter::from_fn(|| runs.try_recv().ok()).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_on_the_newest_entry_runs_with_it_and_does_not_hold_the_sender_back() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let (gate, overlap) = (Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(Window::newest(), to, gate.clone(), overlap.clone()),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    // The first run has the first item and is held at its gate; the feeder is not held back.
+    assert_eq!(runs_so_far(&mut runs).await, [vec![19]]);
+    assert_eq!(asked.load(Ordering::SeqCst), 21, "twenty items, then Done");
+    // The next run has the newest, the items between passed over.
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, [vec![0]]);
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, Vec::<Vec<u8>>::new());
+    assert_eq!(overlap.load(Ordering::SeqCst), 1, "no two runs overlap");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_on_every_entry_since_the_previous_run_leaves_none_out_and_gives_none_twice() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let (gate, overlap) = (Arc::new(Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(
+            Window::all_since_previous(),
+            to,
+            gate.clone(),
+            overlap.clone(),
+        ),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    assert_eq!(runs_so_far(&mut runs).await, [vec![19]]);
+    assert_eq!(asked.load(Ordering::SeqCst), 21);
+    gate.add_permits(1);
+    assert_eq!(
+        runs_so_far(&mut runs).await,
+        [(0..19).rev().collect::<Vec<u8>>()]
+    );
+    gate.add_permits(1);
+    assert_eq!(runs_so_far(&mut runs).await, Vec::<Vec<u8>>::new());
+    assert_eq!(overlap.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bound_to_each_message_the_same_receiver_starts_a_run_for_each() {
+    let (made, asked) = (Arc::default(), Arc::<AtomicUsize>::default());
+    let started = Arc::new(AtomicUsize::new(0));
+    let counted = started.clone();
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        move |bindings: &mut Bindings<()>, _| {
+            bindings.on("feed", "Item", move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>()
+            });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(20), ()).expect("open");
+    idle().await;
+    assert_eq!(started.load(Ordering::SeqCst), 20);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_every_n_entries_runs_with_each_batch_and_then_with_the_rest() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (to, mut runs) = mpsc::unbounded_channel();
+    let window = Window {
+        selection: Selection::All,
+        trigger: Trigger::Entries(3),
+    };
+    let (gate, overlap) = (Arc::new(Semaphore::new(100)), Arc::new(AtomicUsize::new(0)));
+    let (asker, _feeder, _) = run(
+        FEED_AHEAD,
+        windowed(window, to, gate, overlap),
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(7), ()).expect("open");
+    assert_eq!(
+        runs_so_far(&mut runs).await,
+        [vec![6, 5, 4], vec![3, 2, 1], vec![0]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_would_never_run_is_refused() {
+    let compiled = compile(FEED);
+    let mut bindings =
+        Bindings::<()>::new(compiled.contract(), compiled.side("asker").expect("asker"));
+    bindings.window(
+        "feed",
+        "Item",
+        Window {
+            selection: Selection::Last(0),
+            trigger: Trigger::PreviousRunFinished,
+        },
+        |_, _| async {},
+    );
+    let (a, _b) = pair();
+    let side = Contracted::start(
+        a,
+        compiled.contract().clone(),
+        compiled.side("asker").expect("asker"),
+        &Settings::default(),
+    )
+    .await
+    .expect("asker");
+    assert!(matches!(
+        bindings.run(side).err().as_deref(),
+        Some([Unbound::EmptyWindow { .. }])
+    ));
+}
+
+/// Answers with `Start`, a message no state of the feeder's allows.
+struct Wrong;
+
+impl Source for Wrong {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { Ok(Message::new("Start", vec![vec![0]])) })
+    }
+}
+
+/// Panics when asked.
+struct Panicking;
+
+impl Source for Panicking {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { panic!("the source broke") })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_untyped_source_that_answers_with_a_message_its_state_does_not_allow_ends_it() {
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Wrong);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Violation {
+            found_by: Who::Peer
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_panics_while_asked_ends_its_conversation_and_no_other() {
+    for (text, expected) in [
+        (
+            FEED_FEEDER_CANCELS,
+            End::Cancelled {
+                by: Who::Peer,
+                reason: Vec::new(),
+            },
+        ),
+        (
+            FEED,
+            End::Violation {
+                found_by: Who::Peer,
+            },
+        ),
+    ] {
+        let (ends, mut ended) = mpsc::unbounded_channel();
+        let (asker, _feeder, _) = run(
+            text,
+            |bindings: &mut Bindings<()>, _| {
+                bindings.on_end("feed", move |_, end| {
+                    let _ = ends.send(end);
+                    async {}
+                });
+            },
+            |bindings: &mut Bindings<()>, compiled| {
+                let items = compiled.state("feed", "items").expect("items");
+                bindings.source("feed", &[items], |_, _| Panicking);
+            },
+        )
+        .await;
+        asker.open("feed", start(1), ()).expect("open");
+        assert_eq!(within(ended.recv()).await, Some(expected));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_that_ends_as_a_violation_does_not_settle() {
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (end, settled) = (events.clone(), events.clone());
+            bindings
+                .on_end("feed", move |_, end_| {
+                    let _ = end.send(format!("{end_:?}"));
+                    async {}
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Failing);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        so_far(&mut seen).await,
+        ["Violation { found_by: Peer }"],
+        "its stream is reset, so it does not settle"
+    );
 }

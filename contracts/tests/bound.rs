@@ -10,9 +10,9 @@ use contracts::check::Session;
 use contracts::{ConversationId, Engine, Frame, Stream, Who};
 
 const CONTRACT: &str = "\
-kind run_command = desk:Run(argv 16) running
-running = rescue:Stdout(bytes 100) running / rescue:Exited(code 4)
-kind note = rescue:Note(text 100)
+kind run_command = desk:Run(argv bytes 16) running
+running = rescue:Stdout(bytes bytes 100) running / rescue:Exited(code bytes 4)
+kind note = rescue:Note(text bytes 100)
 limit run_command 2
 limit note 1
 cancel run_command rescue 8

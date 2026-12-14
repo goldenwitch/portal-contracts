@@ -1,0 +1,22 @@
+# Two sides, an asker and a feeder, in three kinds of conversation.
+
+# The asker asks for items, which the feeder sends, paced.
+kind feed = asker:Start(count u64, note text 16) items
+items = feeder:Item(x u64, last bool) items / feeder:Done
+limit feed 2
+pace feed feeder 2
+cancel feed asker 16
+cancel feed feeder 16
+
+# The feeder asks the asker to check a digest, and thanks it for a yes.
+kind check = feeder:Ask(digest exact 32, blob exact 100) answering
+answering = asker:Yes thanking / asker:No(reason text 64)
+thanking = feeder:Thanks
+limit check 1
+
+# A conversation the asker opens, and both sides take turns in: the feeder's turn is reached
+# from the opening and from the asker's reply.
+kind talk = asker:Hello talking
+talking = feeder:Say(word text 8) replying / feeder:Bye
+replying = asker:Reply(word text 8) talking
+limit talk 1

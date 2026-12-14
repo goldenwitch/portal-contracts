@@ -1,0 +1,22 @@
+[package]
+name = "contracts-typed-tests"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Typed bindings generated from a contract file, run against the contract."
+
+[lints]
+workspace = true
+
+[dependencies]
+contracts-behaviors = { path = "../contracts-behaviors" }
+contracts-portal = { path = "../contracts-portal" }
+
+[build-dependencies]
+contracts-build = { path = "../contracts-build" }
+
+[dev-dependencies]
+contracts-behaviors = { path = "../contracts-behaviors", features = ["testing"] }
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time", "test-util"] }
