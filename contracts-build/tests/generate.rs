@@ -78,3 +78,38 @@ fn exact_fields_past_64_bytes_are_boxed() {
     assert!(code.contains("pub small: [u8; 64]"));
     assert!(code.contains("pub large: ::std::boxed::Box<[u8; 65]>"));
 }
+
+#[test]
+fn names_the_generated_code_keeps_for_itself_are_refused() {
+    for (text, name) in [
+        ("kind x = a:ENCODING\nlimit x 1\n", "`ENCODING`"),
+        ("kind x = a:A y\ny = b:End\nlimit x 1\n", "`on_end`"),
+        ("kind x = a:A y\ny = b:Settled\nlimit x 1\n", "`on_settled`"),
+        ("kind x = a:A y\ny = b:A_B / b:AB\nlimit x 1\n", "`on_a_b`"),
+        (
+            "kind x = a:A y\ny = b:F y / b:FReturningCredit y / b:G\nlimit x 1\npace x b 1\n",
+            "`on_f_returning_credit`",
+        ),
+        (
+            "kind x = a:A context\ncontext = b:B\nlimit x 1\n",
+            "`context`",
+        ),
+    ] {
+        let problem = one(text);
+        assert!(problem.contains(name), "{text}: {problem}");
+    }
+    for text in [
+        "kind x = a:A self\nself = b:B\nlimit x 1\n",
+        "kind x = a:A self_\nself_ = b:B\nlimit x 1\n",
+    ] {
+        assert!(refused(text).iter().any(|p| p.contains("Rust")), "{text}");
+    }
+}
+
+#[test]
+fn a_credit_returning_behavior_is_offered_only_where_credit_is_still_owed() {
+    let code = generate("kind x = a:A y\ny = b:Item y / b:Done\nlimit x 1\npace x b 2\n")
+        .expect("generated");
+    assert!(code.contains("pub fn on_item_returning_credit"));
+    assert!(!code.contains("pub fn on_done_returning_credit"));
+}

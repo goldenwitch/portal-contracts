@@ -40,7 +40,15 @@ pub use contracts::Who;
 #[macro_export]
 macro_rules! include_contract {
     ($name:ident) => {
-        #[allow(clippy::all, clippy::pedantic, missing_docs, unused_qualifications)]
+        #[allow(
+            clippy::all,
+            clippy::pedantic,
+            missing_docs,
+            unused_qualifications,
+            non_camel_case_types,
+            non_snake_case,
+            non_upper_case_globals
+        )]
         pub mod $name {
             include!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".rs"));
         }

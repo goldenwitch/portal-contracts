@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! Typed bindings generated from `talk.contract`, for the tests to run.
+//! Typed bindings generated from `talk.contract` and `edge.contract`, for the tests to run.
 //!
 //! A side's bindings of a kind need a source for each of its sending states, by name; one left
 //! out does not compile, and the error names it:
@@ -23,3 +23,4 @@
 //! ```
 
 contracts_behaviors::include_contract!(talk);
+contracts_behaviors::include_contract!(edge);

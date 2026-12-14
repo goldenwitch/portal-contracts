@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 fn main() {
-    if let Err(error) = contracts_build::compile("talk.contract") {
-        panic!("{error}");
+    for contract in ["talk.contract", "edge.contract"] {
+        if let Err(error) = contracts_build::compile(contract) {
+            panic!("{error}");
+        }
     }
 }

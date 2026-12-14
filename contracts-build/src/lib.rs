@@ -116,6 +116,13 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
     };
 
     let mut top = Names::default();
+    for item in ["ENCODING", "contract"] {
+        top.add(
+            item.to_owned(),
+            format!("the generated `{item}`"),
+            &mut problems,
+        );
+    }
     for message in contract.messages() {
         check_ident(&message.label, &mut problems);
         top.add(
@@ -157,7 +164,7 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
         top.add(name.clone(), format!("the side `{name}`"), &mut problems);
     }
     for kind in &kinds {
-        kind.check_names(&mut problems);
+        kind.check_names(contract, &mut problems);
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -184,7 +191,11 @@ struct Names(BTreeMap<String, String>);
 impl Names {
     /// Notes that the generated code names `what` `name`.
     fn add(&mut self, name: String, what: String, problems: &mut Vec<String>) {
-        if let Some(other) = self.0.get(&name) {
+        if NOT_RAW.contains(&name.as_str()) || name.starts_with(|c: char| c.is_ascii_digit()) {
+            problems.push(format!(
+                "{what} would be named `{name}`, which Rust cannot use"
+            ));
+        } else if let Some(other) = self.0.get(&name) {
             problems.push(format!(
                 "the generated code would name both {other} and {what} `{name}`"
             ));
@@ -226,6 +237,14 @@ fn state_names(
                 state.name
             )),
             (true, Some(number)) => match &names[*number] {
+                _ if NOT_RAW.contains(&state.name.as_str())
+                    || state.name.starts_with(|c: char| c.is_ascii_digit()) =>
+                {
+                    problems.push(format!(
+                        "`{kind}`: the state `{}` is not a name Rust can use",
+                        state.name
+                    ));
+                }
                 Some(other) if *other != state.name => problems.push(format!(
                     "`{kind}`: the states `{other}` and `{}` are one state of the contract, so \
                      neither name stands for one state",
@@ -265,6 +284,8 @@ struct Kind {
     opener: Side,
     /// Each state's labels, in the contract's order.
     labels: Vec<Vec<String>>,
+    /// Where each of those labels leads.
+    moves: Vec<Vec<usize>>,
     /// For each state that needs a source, the labels that lead into it from another state.
     led: BTreeMap<usize, Vec<String>>,
     /// Each side's sending states that need a source.
@@ -294,7 +315,10 @@ impl Kind {
             let mut into: Vec<String> = Vec::new();
             for (from, other) in machine.states().iter().enumerate() {
                 for t in other.transitions() {
-                    if t.to == number && from != number && !into.contains(&t.label) {
+                    // Opening enters the initial state, so a message that loops on it leads
+                    // into it there.
+                    let enters = from != number || number == 0;
+                    if t.to == number && enters && !into.contains(&t.label) {
                         into.push(t.label.clone());
                     }
                 }
@@ -316,6 +340,11 @@ impl Kind {
                 .states()
                 .iter()
                 .map(|s| s.transitions().iter().map(|t| t.label.clone()).collect())
+                .collect(),
+            moves: machine
+                .states()
+                .iter()
+                .map(|s| s.transitions().iter().map(|t| t.to).collect())
                 .collect(),
             led,
             sources,
@@ -368,7 +397,7 @@ impl Kind {
     }
 
     /// Checks that each name the kind's module would have stands for one thing.
-    fn check_names(&self, problems: &mut Vec<String>) {
+    fn check_names(&self, contract: &Contract, problems: &mut Vec<String>) {
         let mut names = Names::default();
         let kind = &self.name;
         let mut add = |name: String, what: String| names.add(name, what, problems);
@@ -398,6 +427,71 @@ impl Kind {
                 format!("`{kind}`'s sources for `{side}`"),
             );
         }
+        // Each side's bindings: their methods, and their sources' fields.
+        for (index, side) in self.side_names.iter().enumerate() {
+            let Some(side) = side else { continue };
+            let me = if index == 0 { Side::Zero } else { Side::One };
+            let mut methods = Names::default();
+            for method in [
+                "new",
+                "with_context",
+                "in_order",
+                "on_end",
+                "on_settled",
+                "into_ops",
+                "empty",
+                "bind",
+            ] {
+                methods.add(
+                    method.to_owned(),
+                    format!("`{kind}`'s `{side}` method `{method}`"),
+                    problems,
+                );
+            }
+            for label in self.sent_by(contract, me.other()) {
+                let method = format!("on_{}", snake(&label));
+                methods.add(
+                    method.clone(),
+                    format!("the behavior method for `{label}` in `{kind}`"),
+                    problems,
+                );
+                if self.returns_credit(me, &label) {
+                    methods.add(
+                        format!("{method}_returning_credit"),
+                        format!("the credit-returning behavior method for `{label}` in `{kind}`"),
+                        problems,
+                    );
+                }
+            }
+            let mut fields = Names::default();
+            if self.opener != me && !self.sources[me.index()].is_empty() {
+                fields.add(
+                    "context".to_owned(),
+                    format!("the context of `{kind}`'s sources for `{side}`"),
+                    problems,
+                );
+            }
+            for state in &self.sources[me.index()] {
+                fields.add(
+                    self.states[*state].clone(),
+                    format!("the source for `{kind}`'s state `{}`", self.states[*state]),
+                    problems,
+                );
+            }
+        }
+    }
+
+    /// Whether `side` can bind a behavior to `label` that returns its credit: it paces the
+    /// peer in the kind, and some move of `label` leaves the conversation open, so credit is
+    /// still owed for it.
+    fn returns_credit(&self, side: Side, label: &str) -> bool {
+        self.paced[side.other().index()]
+            && self.labels.iter().zip(&self.moves).any(|(labels, moves)| {
+                labels
+                    .iter()
+                    .zip(moves)
+                    .any(|(l, to)| l == label && *to != self.end)
+            })
     }
 }
 
@@ -708,25 +802,25 @@ impl Out {
         w!(self, "");
         w!(
             self,
-            "    /// The side `{side_name}`'s bindings of `{}`, with `C` the type of each \
+            "    /// The side `{side_name}`'s bindings of `{}`, with `__C` the type of each \
              conversation's context.",
             kind.name
         );
-        w!(self, "    pub struct {me}<C> {{");
+        w!(self, "    pub struct {me}<__C> {{");
         w!(self, "        ops: ::std::vec::Vec<{op}>,");
         w!(
             self,
-            "        context: ::std::marker::PhantomData<fn() -> C>,"
+            "        context: ::std::marker::PhantomData<fn() -> __C>,"
         );
         w!(self, "    }}");
 
         // The sources, by state.
-        let params: Vec<String> = (0..sources.len()).map(|i| format!("P{i}")).collect();
+        let params: Vec<String> = (0..sources.len()).map(|i| format!("__P{i}")).collect();
         let with_context = !opens && !sources.is_empty();
         if !sources.is_empty() {
             let mut generics = params.clone();
             if with_context {
-                generics.insert(0, "X".to_owned());
+                generics.insert(0, "__X".to_owned());
             }
             w!(self, "");
             w!(
@@ -743,11 +837,11 @@ impl Out {
             if with_context {
                 let opening = kind.opening_type();
                 w!(self, "    where");
-                w!(self, "        X: {T}::Derive<{opening}>,");
+                w!(self, "        __X: {T}::Derive<{opening}>,");
                 for (state, param) in sources.iter().zip(&params) {
                     w!(
                         self,
-                        "        {param}: {T}::MakeSource<<X as {T}::Derive<{opening}>>::Context, {}, {}>,",
+                        "        {param}: {T}::MakeSource<<__X as {T}::Derive<{opening}>>::Context, {}, {}>,",
                         kind.led_type(*state),
                         kind.state_type(*state)
                     );
@@ -759,7 +853,7 @@ impl Out {
                     self,
                     "        /// Derives a conversation's context from its opening message."
                 );
-                w!(self, "        pub context: X,");
+                w!(self, "        pub context: __X,");
             }
             for (state, param) in sources.iter().zip(&params) {
                 w!(
@@ -780,7 +874,7 @@ impl Out {
         w!(self, "");
         w!(
             self,
-            "    impl<C: ::std::marker::Send + ::std::marker::Sync + 'static> {me}<C> {{"
+            "    impl<__C: ::std::marker::Send + ::std::marker::Sync + 'static> {me}<__C> {{"
         );
         w!(self, "        fn empty() -> Self {{");
         w!(
@@ -802,7 +896,7 @@ impl Out {
         w!(self, "            self.ops");
         w!(self, "        }}");
         let opening = kind.opening_type();
-        let context_bound = format!("X: {T}::Derive<{opening}, Context = C>");
+        let context_bound = format!("__X: {T}::Derive<{opening}, Context = __C>");
         if sources.is_empty() {
             w!(self, "");
             if opens {
@@ -822,7 +916,10 @@ impl Out {
                 );
                 w!(self, "        /// opening message.");
                 w!(self, "        #[must_use]");
-                w!(self, "        pub fn with_context<X>(context: X) -> Self");
+                w!(
+                    self,
+                    "        pub fn with_context<__X>(context: __X) -> Self"
+                );
                 w!(self, "        where");
                 w!(self, "            {context_bound},");
                 w!(self, "        {{");
@@ -832,7 +929,7 @@ impl Out {
                 );
                 w!(
                     self,
-                    "                {G}::bind_context::<{opening}, X>(b, KIND, context);"
+                    "                {G}::bind_context::<{opening}, __X>(b, KIND, context);"
                 );
                 w!(self, "            }}))");
                 w!(self, "        }}");
@@ -841,20 +938,20 @@ impl Out {
             let mut generics = Vec::new();
             let mut bounds = Vec::new();
             if with_context {
-                generics.push("X".to_owned());
+                generics.push("__X".to_owned());
                 bounds.push(context_bound.clone());
             }
             for (i, state) in sources.iter().enumerate() {
-                generics.push(format!("P{i}"));
+                generics.push(format!("__P{i}"));
                 bounds.push(format!(
-                    "P{i}: {T}::MakeSource<C, {}, {}>",
+                    "__P{i}: {T}::MakeSource<__C, {}, {}>",
                     kind.led_type(*state),
                     kind.state_type(*state)
                 ));
             }
             let mut sources_args = params.clone();
             if with_context {
-                sources_args.insert(0, "X".to_owned());
+                sources_args.insert(0, "__X".to_owned());
             }
             w!(self, "");
             w!(
@@ -882,7 +979,7 @@ impl Out {
                 );
                 w!(
                     self,
-                    "                {G}::bind_context::<{opening}, X>(b, KIND, context);"
+                    "                {G}::bind_context::<{opening}, __X>(b, KIND, context);"
                 );
                 w!(self, "            }}));");
             }
@@ -895,7 +992,7 @@ impl Out {
                 );
                 w!(
                     self,
-                    "                {G}::bind_source::<C, {}, {}, _>(b, KIND, {state}, make);",
+                    "                {G}::bind_source::<__C, {}, {}, _>(b, KIND, {state}, make);",
                     kind.led_type(*state),
                     kind.state_type(*state)
                 );
@@ -924,8 +1021,8 @@ impl Out {
         w!(self, "                b.in_order(KIND);");
         w!(self, "            }}))");
         w!(self, "        }}");
-        let paced = kind.paced[side.other().index()];
         for label in kind.sent_by(contract, side.other()) {
+            let paced = kind.returns_credit(side, &label);
             let method = snake(&label);
             let ty = format!("super::{}", ident(&label));
             let mut variants = vec![(String::new(), "false")];
@@ -952,16 +1049,16 @@ impl Out {
                 w!(self, "        #[must_use]");
                 w!(
                     self,
-                    "        pub fn on_{method}{suffix}<F, Fut>(self, behavior: F) -> Self"
+                    "        pub fn on_{method}{suffix}<__F, __Fut>(self, behavior: __F) -> Self"
                 );
                 w!(self, "        where");
                 w!(
                     self,
-                    "            F: ::std::ops::Fn(::std::sync::Arc<C>, {ty}) -> Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
+                    "            __F: ::std::ops::Fn(::std::sync::Arc<__C>, {ty}) -> __Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
                 );
                 w!(
                     self,
-                    "            Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
+                    "            __Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
                 );
                 w!(self, "        {{");
                 w!(
@@ -970,7 +1067,7 @@ impl Out {
                 );
                 w!(
                     self,
-                    "                {G}::bind_on::<C, {ty}, F, Fut>(b, KIND, {label:?}, {returns}, behavior);"
+                    "                {G}::bind_on::<__C, {ty}, __F, __Fut>(b, KIND, {label:?}, {returns}, behavior);"
                 );
                 w!(self, "            }}))");
                 w!(self, "        }}");
@@ -984,16 +1081,16 @@ impl Out {
         w!(self, "        #[must_use]");
         w!(
             self,
-            "        pub fn on_end<F, Fut>(self, behavior: F) -> Self"
+            "        pub fn on_end<__F, __Fut>(self, behavior: __F) -> Self"
         );
         w!(self, "        where");
         w!(
             self,
-            "            F: ::std::ops::Fn(::std::sync::Arc<C>, {T}::End) -> Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
+            "            __F: ::std::ops::Fn(::std::sync::Arc<__C>, {T}::End) -> __Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
         );
         w!(
             self,
-            "            Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
+            "            __Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
         );
         w!(self, "        {{");
         w!(
@@ -1002,7 +1099,7 @@ impl Out {
         );
         w!(
             self,
-            "                {G}::bind_end::<C, F, Fut>(b, KIND, behavior);"
+            "                {G}::bind_end::<__C, __F, __Fut>(b, KIND, behavior);"
         );
         w!(self, "            }}))");
         w!(self, "        }}");
@@ -1014,16 +1111,16 @@ impl Out {
         w!(self, "        #[must_use]");
         w!(
             self,
-            "        pub fn on_settled<F, Fut>(self, behavior: F) -> Self"
+            "        pub fn on_settled<__F, __Fut>(self, behavior: __F) -> Self"
         );
         w!(self, "        where");
         w!(
             self,
-            "            F: ::std::ops::Fn(::std::sync::Arc<C>) -> Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
+            "            __F: ::std::ops::Fn(::std::sync::Arc<__C>) -> __Fut + ::std::marker::Send + ::std::marker::Sync + 'static,"
         );
         w!(
             self,
-            "            Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
+            "            __Fut: ::std::future::Future<Output = ()> + ::std::marker::Send + 'static,"
         );
         w!(self, "        {{");
         w!(
@@ -1032,7 +1129,7 @@ impl Out {
         );
         w!(
             self,
-            "                {G}::bind_settled::<C, F, Fut>(b, KIND, behavior);"
+            "                {G}::bind_settled::<__C, __F, __Fut>(b, KIND, behavior);"
         );
         w!(self, "            }}))");
         w!(self, "        }}");
@@ -1068,8 +1165,15 @@ impl Out {
         w!(self, "");
         w!(
             self,
-            "    /// The side's bindings: a field for each kind of conversation."
+            "    /// The side's bindings: a field for each kind of conversation. Each type"
         );
+        w!(
+            self,
+            "    /// parameter is the context of one kind, in the contract's order of kinds:"
+        );
+        for (i, kind) in kinds.iter().enumerate() {
+            w!(self, "    /// `C{i}` for `{}`.", kind.name);
+        }
         w!(self, "    pub struct Bindings<{}> {{", params.join(", "));
         for (i, kind) in kinds.iter().enumerate() {
             w!(self, "        /// `{}`.", kind.name);
@@ -1084,7 +1188,11 @@ impl Out {
         w!(self, "");
         w!(
             self,
-            "    /// The side's bindings running, with a way to open each kind it opens."
+            "    /// The side's bindings running, with a way to open each kind it opens. Its"
+        );
+        w!(
+            self,
+            "    /// type parameters are the contexts of those kinds, as `Bindings` numbers them."
         );
         let mut running_generics = vec![format!("S: {G}::Session")];
         running_generics.extend(running_params.iter().cloned());

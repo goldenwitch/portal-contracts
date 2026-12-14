@@ -1,0 +1,26 @@
+# Contracts the generator once got wrong, so that their bindings compile and run.
+
+# The initial state loops on itself: opening enters it, and so does its loop.
+kind ring = a:A ring / a:B
+limit ring 1
+
+# The initial state is returned to, from itself and from elsewhere.
+kind back = a:Again back / a:Ask asked
+asked = b:Yes back / b:No
+limit back 1
+
+# States named as the generator's own type parameters are.
+kind c = a:Go x
+x = b:Rep p0
+p0 = a:Fin
+limit c 1
+
+# An initial state that allows several messages, the taker's context derived from either, and a
+# label with an underscore.
+kind many = a:One then / a:Two then
+then = b:Done_It
+limit many 1
+
+# Fields at the edge of a box.
+kind sizes = a:Sizes(small exact 64, large exact 65, flag bool, n u64)
+limit sizes 1

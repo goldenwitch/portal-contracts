@@ -268,7 +268,8 @@ where
     }
 
     /// Opens a conversation with its first message, and `context`, which each of its bindings
-    /// reads. Its entries go to the kind's behaviors.
+    /// reads, as an `Arc<C>` the runtime makes: a context that is already shared need not be
+    /// wrapped again. Its entries go to the kind's behaviors.
     ///
     /// # Errors
     ///
