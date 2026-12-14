@@ -250,10 +250,10 @@ how much a side may hold unacknowledged across its streams, the community's
 `session_window_bytes`: a backlog that fills it, in a conversation whose
 receiver has not read what it was sent, makes every conversation's messages
 wait for room. Precedence keeps room for the kinds that take precedence: the
-kinds below them may fill the window only up to what leaves each conversation
-of the kinds above a stream's window, `stream_window_bytes`. So a backlog in
+kinds below them may fill the session window only up to what leaves each conversation
+of the kinds above a stream window, `stream_window_bytes`. So a backlog in
 kinds below does not make the kinds above wait for room. This needs room for
-them that fits within the window, counted from their limits; a contract whose
+them that fits within the session window, counted from their limits; a contract whose
 precedence does not fit its community is reported, naming the kinds, and is
 not run in it, since the kinds below would wait for room that cannot be left.
 Precedence has no cycles, and kinds at one level share what is left.
@@ -262,7 +262,7 @@ credit is refused, whatever its kind's precedence.
 
 *Shown by:* a protocol whose small messages take precedence over its bulk
 transfers, and one whose kinds share one level; in the first, while transfers
-whose receiver reads nothing fill the window, a small message is still sent;
+whose receiver reads nothing fill the session window, a small message is still sent;
 in the second, the same backlog makes every conversation wait for room.
 
 ### Sizes and limits
@@ -420,13 +420,13 @@ and one member's memory. The foundation's safety, no deadlock within a
 conversation and no message a position does not expect, holds for a contract
 when each of its parts holds it. A guarantee about bounds is checked on the
 contract as a whole, including how its conversations share credit and the
-session's window, since parts that each hold it may not hold it together. A
+session window, since parts that each hold it may not hold it together. A
 guarantee a contract does not hold is reported with the part, or the
 interaction between parts, that keeps it from holding.
 
 Within the protocol layer, conversations delay one another, and none waits on
 another's state. Each conversation has a stream of its own, so a message that
-may be sent waits for room in the session's window, which *Precedence* shares,
+may be sent waits for room in the session window, which *Precedence* shares,
 and not behind another conversation's bytes; an opening is refused, or waits,
 while its kind is at its limit, by *Sizes and limits*, before the conversation
 exists. The results under *One sender per state* are stated for asynchronous
@@ -582,15 +582,15 @@ decisions they rest on:
 - **A violation resets the conversation's stream,** which Portal carries to
   the peer without the conversation's help.
 - **A side reads a stream only as its journal is taken,** so that the peer's
-  bytes wait in Portal's window, not in the library (*Foundation*).
+  bytes wait in Portal's stream window, not in the library (*Foundation*).
 - **A conversation counts against its kind's limit until the library lets it
   go** and Portal reports its stream done for that side, on each side. A reset makes a
   stream done at once, so counting to done alone would let a peer that answers
   and resets keep answers held past the limit. Counting to done on both sides
   lets each learn that the conversation *settled*: its stream ended without a
   reset, so the peer took the conversation's end.
-- **Precedence keeps room in the session's window,** counted from the limits
-  of the kinds above, because the window is what conversations on separate
+- **Precedence keeps room in the session window,** counted from the limits
+  of the kinds above, because the session window is what conversations on separate
   streams still share.
 - **Each side has a control stream,** its stream 1, for what belongs to the
   session: its close, and a violation of the session.
@@ -621,7 +621,7 @@ in flight, and checks that cannot pass for every machine.
   interaction with the conversations' machines needs its own invariants.
 - **Precedence as reserved room.** The prior art the survey found treats
   precedence as advice (RFC 9218); *Precedence* promises that the kinds that
-  take precedence do not wait for room in the session's window that a backlog
+  take precedence do not wait for room in the session window that a backlog
   of the kinds below holds.
 - **Bounds by declaration, in bytes.** The literature the survey read bounds
   messages for peers that follow the protocol, and gives no bound for a loop

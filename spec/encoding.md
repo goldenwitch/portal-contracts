@@ -155,7 +155,8 @@ conversations have one machine, and that machine one numbering
   most `reason` bytes. A side without one may not cancel them
   ([conversations](conversations.md#cancellation)).
 - `window`: the side's messages in conversations of the kind are paced, with
-  this window ([conversations](conversations.md#credit)). A window is at least
+  this credit window ([conversations](conversations.md#credit)). A credit
+  window is at least
   1, and a side that is paced sends, in some state of the kind, a message
   whose transition leads to a state other than the kind's end. A side's first message does not wait for credit, and
   the peer cannot raise its grant before it has taken one of the side's
@@ -207,7 +208,8 @@ no end can be reached does not describe a contract.
 
 A request that the other side answers in parts and then finishes, or refuses.
 Either side may cancel with a reason of at most 32 bytes, at most 4 such
-conversations are open at once, and the answering side is paced with a window
+conversations are open at once, and the answering side is paced with a credit
+window
 of 2. `Done` comes first among the labels, so the answering side is side 0.
 
 | Message | Label | Side | Fields |

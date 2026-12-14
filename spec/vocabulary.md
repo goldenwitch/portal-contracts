@@ -154,7 +154,10 @@ when, and only when, they appear in all capitals, as shown here.
 ## Pacing, limits, and precedence
 
 - **Paced**: a side whose messages in a kind need credit from the peer, with
-  a **window** of messages ([conversations](conversations.md#credit)).
+  a **credit window**: the most messages the peer may grant beyond those it
+  has consumed ([conversations](conversations.md#credit)). Portal's byte
+  windows are the **stream window** and the **session window**, always so
+  named; a bare *window* is the behavior layer's.
 - **Credit**: the number of messages a paced side may send in a conversation
   in all, a **total**. The paced side keeps its **received total**, and its
   peer its **granted total**.
@@ -163,7 +166,7 @@ when, and only when, they appear in all capitals, as shown here.
 - **Grant**: to raise the granted total, and send it in a `Credit`.
 - **Limit**: the most conversations of a kind open at once.
 - **Precedence**: a kind takes precedence over the kinds below it, and keeps
-  a **reserve** of room in the session's window for them
+  a **reserve** of room in the session window for them
   ([conversations](conversations.md#precedence)). A contract's precedence
   **fits** a community when every kind's reserve leaves room for a stream's
   window.
@@ -192,8 +195,10 @@ From [the behavior proposal](../proposals/behaviors.md#the-model).
 - **Context**: a conversation's own data, read by every binding of the
   conversation. The library does not change it; what it holds can be a
   handle to the world, which changes as the world does.
-- **Window**: a behavior bound to a selection over a conversation's journal,
-  with a trigger that says when it fires next.
+- **Window**: a span of a conversation's journal, chosen by a **selection**,
+  such as the newest entry, the last *n*, or every entry since the previous
+  run, with a behavior that runs with every entry the window holds when its
+  **trigger** fires, such as its previous run finishing.
 - **Meta-action**: open, grant, cancel, or close: an application's ways to act
   on a conversation outside its sending states.
 - **Taken in order**: a kind whose behaviors take each conversation's next

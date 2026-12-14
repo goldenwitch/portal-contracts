@@ -83,11 +83,13 @@ where the peer does. The bindings follow that split.
   conversation has ended on this side and no behavior of it still runs, so
   what it holds can stand for the conversation's work still under way in the
   world, which another conversation can wait for.
-- **A window** is a behavior bound to a selection over a conversation's
-  journal, such as the newest entry for a message, rather than to each
-  message, together with a trigger that says when the selection fires next:
-  when its previous run finishes, on a timer, or after a number of entries.
-  Entries the window passes over are consumed, and their credit returns,
+- **A window** is a span of a conversation's journal with a behavior bound to
+  it, rather than to each message. Its selection chooses the span, such as
+  the newest entry for a message, the last *n*, or every entry since the
+  previous run, and its trigger says when the behavior runs next: when its
+  previous run finishes, on a timer, or after a number of entries. The
+  behavior runs with every entry the window holds. Entries the window passes
+  over without giving them to a run are consumed, and their credit returns,
   without starting anything. A window is local to this side: it changes which
   entries start behaviors, not what the protocol does, so it is written in the
   application and not in the contract. A window whose trigger is its previous
@@ -200,18 +202,21 @@ the library, is sent messages as fast as it starts behaviors.
 ### Windows
 
 A behavior can be bound to a window over its conversation's journal: a
-selection, such as the newest entry for a message, and a trigger, such as its
-previous run finishing. The window starts its behavior with what the selection
-holds when the trigger fires, and consumes the entries it passes over, which
-returns their credit. The protocol layer journals each message either way, so
+selection, such as the newest entry for a message, the last *n*, or every
+entry since the previous run, and a trigger, such as its previous run
+finishing. When the trigger fires, the window starts its behavior with every
+entry it holds, and consumes the entries it passes over, which returns their
+credit. The protocol layer journals each message either way, so
 both sides' positions are the same with a window as without one.
 
 *Shown by:* a receiver slower than its sender, in a conversation paced with
 several messages of credit, bound through a window to the newest entry each
 time its previous run finishes: each run has the newest entry, no two runs
 overlap, and the sender, its credit returned for the entries passed over, is
-not held back by them; the same receiver bound to each message instead starts
-a run for each.
+not held back by them; the same receiver, bound through a window to every
+entry since its previous run, runs with all of them at once, none twice and
+none left out; and the same receiver bound to each message instead starts a
+run for each.
 
 ### Complete before running
 

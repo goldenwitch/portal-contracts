@@ -168,8 +168,8 @@ A side opens a conversation of a kind by sending its first message in an
 
 ## Credit
 
-Where a contract paces side `s` in conversations of kind `k`, with window
-`w`, credit paces `s`'s messages
+Where a contract paces side `s` in conversations of kind `k`, with credit
+window `w`, credit paces `s`'s messages
 ([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
 
 Credit is a *total*: the number of messages `s` may send in the conversation
@@ -235,7 +235,7 @@ own application, broke the contract in it
   this side found, MUST drop the conversation's frames it has not yet written
   and the part of a message in progress, and MUST reset the conversation's
   stream with code 1 at once. A reset needs nothing of the peer, so a peer in
-  violation cannot hold the stream, its slot, or room in the session's window.
+  violation cannot hold the stream, its slot, or room in the session window.
   Where the conversation is this side's and its stream is not open yet, the
   side MUST open the stream and reset it, in its order among its streams
   ([*Streams*](#streams)), so that the peer's count of this side's streams
@@ -339,7 +339,7 @@ side within the limit then too.
 
 ## Precedence
 
-Precedence keeps room in the session's window, `session_window_bytes`,
+Precedence keeps room in the session window, `session_window_bytes`,
 for the kinds that take precedence
 ([*Precedence*](../proposals/contracts.md#precedence)). With the community's
 `stream_window_bytes` and `session_window_bytes`:
