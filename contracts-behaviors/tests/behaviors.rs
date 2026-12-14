@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use contracts::check::Session as Settings;
 use contracts::check::notation::{self, Compiled};
-use contracts_behaviors::{Answer, Bindings, End, Failed, Message, Running, Source, Unbound, Who};
+use contracts_behaviors::{
+    Answer, Bindings, End, Failed, Message, Running, Source, Taken, Unbound, Who,
+};
 use contracts_portal::Contracted;
 use contracts_portal::memory::{Memory, lose, pair};
 use tokio::sync::{Semaphore, mpsc};
@@ -739,4 +741,116 @@ async fn a_source_that_panics_while_made_ends_its_own_conversation() {
     got.sort_by_key(|(which, _)| *which);
     assert!(matches!(got[0].1, End::Cancelled { by: Who::Peer, .. }));
     assert!(matches!(got[1].1, End::Finished(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_a_kind_taken_in_order_the_end_follows_the_message_before_it() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (done, end, gate) = (events.clone(), events.clone(), gate.clone());
+            bindings
+                .in_order("feed")
+                .on("feed", "Done", move |_, _| {
+                    let (done, gate) = (done.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = done.send("Done finished".to_owned());
+                    }
+                })
+                .on_end("feed", move |_, _| {
+                    let _ = end.send("end".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["Done finished", "end"]);
+}
+
+/// Binds the asker's `Item` to count the times it starts, which an awaited conversation never
+/// does.
+fn counts_items(started: &Arc<AtomicUsize>) -> impl FnOnce(&mut Bindings<()>, &Compiled) {
+    let started = started.clone();
+    move |bindings, _| {
+        bindings.on("feed", "Item", move |_, _| {
+            started.fetch_add(1, Ordering::SeqCst);
+            async {}
+        });
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_action_awaits_the_conversation_it_opened_in_order_and_then_its_end() {
+    let (made, asked, started) = (Arc::default(), Arc::default(), Arc::default());
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(3), ()).expect("open");
+    for left in [2, 1, 0] {
+        assert_eq!(
+            within(feed.next()).await,
+            Taken::Received(Message::new("Item", vec![vec![left]]))
+        );
+    }
+    assert_eq!(
+        within(feed.next()).await,
+        Taken::Received(Message::new("Done", vec![]))
+    );
+    let end = Taken::End(End::Finished(Message::new("Done", vec![])));
+    assert_eq!(within(feed.next()).await, end);
+    assert_eq!(within(feed.next()).await, end, "the end, again");
+    assert_eq!(started.load(Ordering::SeqCst), 0, "no behavior started");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_an_action_awaits_is_taken_when_it_asks_and_the_rest_when_it_is_dropped() {
+    let (made, asked, started) = (
+        Arc::default(),
+        Arc::<AtomicUsize>::default(),
+        Arc::default(),
+    );
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    let mut feed = asker.open_awaited("feed", start(10), ()).expect("open");
+    // Nothing is taken until the action asks, so the feeder is held to its window of two.
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    // Taking one returns its credit.
+    assert!(matches!(within(feed.next()).await, Taken::Received(_)));
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    // Dropped, the rest are taken, and start nothing.
+    drop(feed);
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 11, "ten items, then Done");
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_awaited_conversation_is_in_order_on_several_threads() {
+    let (made, asked, started) = (Arc::default(), Arc::default(), Arc::default());
+    let (asker, _feeder, _) = run(FEED, counts_items(&started), feeds(&made, &asked)).await;
+    for _ in 0..20 {
+        let mut feed = asker
+            .open_awaited_when_room("feed", start(100), ())
+            .await
+            .expect("open");
+        let mut got = Vec::new();
+        loop {
+            match feed.next().await {
+                Taken::Received(m) if m.label == "Item" => got.push(m.values[0][0]),
+                Taken::Received(_) => {}
+                Taken::End(end) => {
+                    assert!(matches!(end, End::Finished(_)), "{end:?}");
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, (0..100).rev().collect::<Vec<u8>>());
+    }
 }

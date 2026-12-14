@@ -220,6 +220,7 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
                     .fields
                     .iter()
                     .map(|f| DraftField {
+                        name: f.name.clone(),
                         ty: f.ty,
                         size: f.size,
                     })

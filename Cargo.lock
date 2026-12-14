@@ -264,6 +264,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "contracts-build"
+version = "0.1.0"
+dependencies = [
+ "contracts-check",
+]
+
+[[package]]
 name = "contracts-check"
 version = "0.1.0"
 
@@ -274,6 +281,16 @@ dependencies = [
  "contracts",
  "portal",
  "portal-dropspot",
+ "tokio",
+]
+
+[[package]]
+name = "contracts-typed-tests"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
  "tokio",
 ]
 

@@ -18,15 +18,34 @@
 
 mod bindings;
 mod running;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod typed;
 
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
 pub use bindings::{Bindings, Unbound};
-pub use running::Running;
+pub use running::{Awaiting, Running, Taken};
 
 pub use contracts::Who;
+
+/// Includes the bindings `contracts-build` generated from the contract file `<name>.<ext>`, as
+/// the module `name`.
+///
+/// ```text
+/// contracts_behaviors::include_contract!(rescue);
+/// ```
+#[macro_export]
+macro_rules! include_contract {
+    ($name:ident) => {
+        #[allow(clippy::all, clippy::pedantic, missing_docs, unused_qualifications)]
+        pub mod $name {
+            include!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".rs"));
+        }
+    };
+}
 
 /// A future that runs on its own.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;

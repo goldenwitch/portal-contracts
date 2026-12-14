@@ -36,10 +36,13 @@ pub struct DraftMessage {
     pub fields: Vec<DraftField>,
 }
 
-/// A field of a [`DraftMessage`]: its type, and its size where given. A contract needs a size
-/// for each field; a type with a size of its own supplies it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A field of a [`DraftMessage`]: its name, its type, and its size where given. A contract needs
+/// a size for each field; a type with a size of its own supplies it. The name does not cross the
+/// wire: it is for what is generated from the draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftField {
+    /// Its name.
+    pub name: String,
     /// Its type.
     pub ty: FieldType,
     /// Its size, if given.

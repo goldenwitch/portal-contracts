@@ -52,6 +52,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
+      # Doc tests are not among --all-targets; they hold the typed bindings'
+      # compile-time refusals.
+      - name: Doc tests
+        run: cargo test --workspace --doc
+
       # The checker is no_std, which keeps it free of I/O. On the host, std is
       # always there for a dependency to pull in; only a target without std
       # fails when one does.

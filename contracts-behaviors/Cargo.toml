@@ -14,5 +14,9 @@ contracts = { path = "../contracts" }
 contracts-portal = { path = "../contracts-portal" }
 tokio = { version = "1", features = ["sync", "rt", "macros"] }
 
+[features]
+# Helpers for testing a side without time: `testing`.
+testing = ["tokio/time", "tokio/test-util"]
+
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "rt", "macros", "time", "test-util"] }
