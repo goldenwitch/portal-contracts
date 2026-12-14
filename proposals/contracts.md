@@ -268,7 +268,8 @@ in the second, the same backlog makes every conversation wait for room.
 ### Sizes and limits
 
 A protocol says what each value it carries is, and so how it is read, how
-large it may be, and how many conversations of each kind may be open at once. It cannot leave either open:
+large it may be, and how many conversations of each kind may be open at once.
+It cannot leave a size or a limit open:
 together they bound what the library holds for a member (*Foundation*). Each
 side counts a conversation against its kind's limit until it has taken what
 was sent in it and its stream is done
@@ -528,7 +529,7 @@ outside the contract.
 - **Fields carry types.** Each field has a type, which says which values it
   carries and gives their reading instructions, so that two sides, in
   whatever languages, read a value alike; `group_key` covering the encoding
-  holds both sides to the same types. A value that does not fit its field is
+  holds both sides to the same types. A value that does not match its field is
   a violation ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).

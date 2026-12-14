@@ -66,9 +66,10 @@ kind and a message may share a name.
   label comes first, is sent by side 0. A contract has two sides, 0 and 1,
   even where side 1 sends no message. Without this rule, exchanging the two
   sides would give a second encoding of one contract.
-- A field is its type and its size ([*Fields*](#fields)). Values travel by
-  position, so fields have no names. Every field has a size, so that every
-  message has a largest size ([bounds](bounds.md)).
+- A field is its type and its size ([*Fields*](#fields)): the most bytes a
+  value that matches it takes. Values travel by position, so fields have no
+  names. Every field has a size, so that every message has a largest size
+  ([bounds](bounds.md)).
 - Each message is the message of at least one transition. A message no
   transition uses
   would have no effect.
@@ -77,11 +78,12 @@ kind and a message may share a name.
 
 A field's type says which values it carries and gives the *reading
 instructions* for them: how a side turns a value's bytes into what the value
-is, and back. Two sides, in whatever language each is written, follow the same
-instructions, and so read a value alike. A value *fits* its field when its
-bytes are one of the values its type allows:
+is, and so how it turns a value into bytes when it sends one. Two sides, in
+whatever language each is written, follow the same instructions, and so read a
+value alike. A value *matches* its field when its bytes are one of the values
+its type allows:
 
-| Type | Code | Size | A value that fits | Reading instructions |
+| Type | Encoded as | Size | A value that matches | Reading instructions |
 | --- | --- | --- | --- | --- |
 | `bytes` | 0 | at least 1 | at most `size` bytes | read the bytes as they are |
 | `exact` | 1 | at least 1 | exactly `size` bytes | read the bytes as they are |
@@ -91,13 +93,14 @@ bytes are one of the values its type allows:
 
 `u64` and `exact 8` carry the same bytes and differ in their reading
 instructions: one is read as a number, the other as bytes that are not a
-number. Each is written one way.
+number. Each has one encoding.
 
 - A field's size is one its type allows. A size of 0 is not allowed: every
   type would then carry only the empty value, and the types would differ in
   encoding and not in effect.
-- A side sends and accepts only values that fit their fields
-  ([conversations](conversations.md#sending)).
+- A side sends only values that match their fields, and takes a value of the
+  peer's that does not as a violation
+  ([conversations](conversations.md#receiving)).
 
 ## Kinds
 

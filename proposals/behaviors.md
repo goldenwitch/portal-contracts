@@ -263,7 +263,7 @@ not for a conversation whose stream was reset or that was lost.
 ### Typed
 
 A contract gives each field a type ([spec](../spec/encoding.md#fields)), and
-the runtime holds both sides to it: a value that does not fit its field, such
+the runtime holds both sides to it: a value that does not match its field, such
 as 3 bytes for a `u64`, is refused when this side's application sends it, and
 is a violation this side found when the peer sends it. Behaviors receive, and
 sources supply, values of the application language's own types, generated
@@ -277,7 +277,7 @@ give:
 An application can still work with the contract's values as bytes.
 
 *Shown by:* typed behaviors and sources, generated from a contract, run
-against it; a value of the peer's that does not fit its field ends its
+against it; a value of the peer's that does not match its field ends its
 conversation as a violation this side found, and starts no behavior for the
 message; untyped behaviors receive the same messages as bytes; and rescue's
 two sides, written typed, read no value by position, write no value check by
@@ -285,8 +285,9 @@ hand, and find no state by name at run time.
 
 ### Reading one's own conversation
 
-The side that opens a conversation can read its entries in order, as a stream
-it awaits, rather than binding a behavior to each message that forwards it.
+The side that opens a conversation can take its journal's entries in order,
+awaiting each, rather than binding a behavior to each message that forwards
+it.
 This suits a request whose answers come back to the action that asked, where
 nothing paces the answers. It runs on the one runner, as a way of taking a
 conversation's entries, and not beside it.
@@ -325,9 +326,10 @@ pseudocode.
 A build script reads the contract, written in the notation, and generates a
 module the crate includes, as `prost-build` does for protobuf: errors in the
 contract are build errors, and the generated code is ordinary Rust. It reads
-the writing, not the encoding, since the writing also names fields and states,
-which the encoding does not carry; names do not cross the wire, so two sides
-that name a field differently still hold one contract. For each
+the contract file, in the notation, rather than the encoding, since the
+notation also names fields and states, which the encoding does not carry;
+names do not cross the wire, so two sides that name a field differently still
+hold one contract. For each
 kind it generates a struct for each message, with its fields by name and of
 their types' Rust forms, and for each state an enum of the messages the state
 allows. For each side it generates a set of bindings. Nothing is found by
@@ -349,7 +351,8 @@ rescue::write_image
     enum Verifying { Written, Failed(Failed) }
 ```
 
-Each language would have a generator of its own, reading the same writing;
+Each language would have a generator of its own, reading the same contract
+file;
 the reading instructions, not a language, say how a value's bytes are read.
 
 | Type | Rust | TypeScript |
@@ -412,13 +415,14 @@ error too.
 
 *Serves:* *Complete before running*, *Typed*, *Stock sources*.
 
-### A kind's entries go to its behaviors or to its opener's stream
+### A kind's entries go to its behaviors, or to the action that opened it
 
-In a kind this side opens, its entries are taken by its behaviors, or read in
-order by the action that opened the conversation, chosen per kind; in a kind
-the peer opens, by its behaviors. Both are ways the one runner takes entries:
-an entry read from the stream is taken when the stream gives it, which is
-when, in a kind this side paces, its credit returns. `Received` holds the
+In a kind this side opens, a conversation's journal is taken by its kind's
+behaviors, or in order by the action that opened the conversation, which
+awaits each entry; this is chosen per kind. In a kind the peer opens, it is
+taken by behaviors. Both are ways the one runner takes entries: an entry the
+action awaits is taken when the action receives it, which is when, in a kind
+where this side paces the peer, its credit returns. `Received` holds the
 messages the peer sends in the kind.
 
 ```text
