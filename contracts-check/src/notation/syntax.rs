@@ -295,6 +295,12 @@ fn parse_rule(p: &mut Parser) -> Result<Rule, Error> {
     if name == "kind" && matches!(p.peek(), Some(Token::Lower(_))) {
         kind = true;
         name = p.lower("a rule name")?;
+    } else if name == "kind"
+        && let Some(Token::Upper(upper)) = p.peek()
+    {
+        return Err(p.error(format!(
+            "`{upper}` cannot name a kind: a kind's name begins with a lower-case letter"
+        )));
     }
     if RESERVED.contains(&name.as_str()) {
         return Err(p.error(format!("`{name}` is reserved and cannot name a rule")));

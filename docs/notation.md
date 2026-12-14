@@ -1,0 +1,130 @@
+# Writing contracts
+
+A contract is written in a notation, a small grammar, in a file such as
+`store.contract`. The notation is a tool: the contract is its one
+[encoding](../spec/encoding.md), which the notation compiles to, and two
+writings with one meaning give one contract. This page covers the notation;
+[the spec](../spec/index.md) holds the rules the contract follows.
+
+## Kinds and rules
+
+```text
+# A comment runs to the end of its line.
+kind run_command = desk:Run(argv bytes 4096) running
+running = output running / outcome
+output  = rescue:Stdout(data bytes 65536) / rescue:Stderr(data bytes 65536)
+outcome = rescue:Exited(code u64) / rescue:Failed(reason text 256)
+limit run_command 8
+```
+
+- A **rule** is a name, `=`, and an expression. A rule starts at the beginning
+  of a line; a line that starts with white space continues the rule above it.
+- `kind` marks a rule as a **kind** of conversation. Every conversation is of
+  one kind, and starts in the kind's rule.
+- A **message** is a side, a colon, a label, and its fields in parentheses,
+  which a message without fields leaves out: `desk:Run(argv bytes 4096)`,
+  `server:Listed`. A label names one message across the contract: each time a
+  label appears, it is the same side and the same fields.
+- Expressions: sequence is juxtaposition (`a:One b:Two`); alternatives are
+  separated by `/`; `*`, `+` and `?` repeat or make optional what they follow;
+  parentheses group. Right after a message, `(` begins its fields, so a group
+  that follows a message without fields goes in a rule of its own:
+  `x = b:B more` and `more = b:D more / b:Stop`, not `x = b:B (b:D)* b:Stop`.
+- A rule can name itself only as the last thing it does, and only after a
+  message, as `running` does above: the contract is a finite machine.
+- Names are letters, digits, and `_`. A label begins with a capital letter
+  (`Put`); a rule, a kind, a side, and a field begin with a lower-case one
+  (`storing`, `put`, `server`, `key`).
+- `kind`, `end`, `pace`, `cancel`, `limit`, and `precede` are reserved.
+
+A contract has two sides, named by the messages they send (`desk` and
+`rescue` above). A side that only cancels, and sends nothing, is named in its
+`cancel` line.
+
+## States
+
+Each point in a conversation is a **state**, and one side sends in each: the
+state's messages all come from one side. A state that a rule begins is named
+by the rule; the state a conversation finishes in is `end`.
+
+The checker refuses a contract where:
+
+- a state allows messages from both sides;
+- a state allows one label twice;
+- a conversation can reach a point from which it cannot end;
+- a kind has no `limit`.
+
+The generator (`contracts-build`) names each state in code by its rule, so it
+needs every state other than the end to be the whole of a rule. Here
+`running`, `output running`, and `outcome` are reached; `running` is a rule,
+and each message of `output` and `outcome` leads back to `running` or to the
+end. Where a state is part of a rule, the build fails and names it, and the fix
+is to give it a rule:
+
+```text
+kind x = a:A b:B a:C          # the states after A and after B have no name
+kind x = a:A asked            # each state is a rule
+asked = b:B answered
+answered = a:C
+```
+
+## Fields
+
+A field is a name, a type, and a size: `key text 256`. The type says which
+values a field carries, and how a side reads a value's bytes:
+
+| Type | Size | A value that matches | In Rust |
+| --- | --- | --- | --- |
+| `bytes N` | 1 and up | at most N bytes | `Vec<u8>` |
+| `exact N` | 1 and up | exactly N bytes | `[u8; N]` up to 64, `Box<[u8; N]>` past it |
+| `text N` | 1 and up | at most N bytes of UTF-8 | `String` |
+| `u64` | 8, which can be left out | 8 bytes, the first least significant | `u64` |
+| `bool` | 1, which can be left out | the byte 0 or 1 | `bool` |
+
+A size is a maximum: set it past what a value will be, such as a path to
+4096 bytes. Sizes bound what a side holds, so the checker needs one for each
+field.
+
+A side refuses to send a value that does not match its field, and treats one
+the peer sends as a violation, which ends the conversation. With typed
+bindings, a value the types cannot carry does not compile; a `String` or a
+`Vec<u8>` past its size is refused when it is sent.
+
+## Declarations
+
+Four kinds of line declare more about a kind:
+
+- `limit kind most`: at most `most` conversations of `kind` are open at once.
+  Every kind has one.
+- `cancel kind side reason`: `side` may cancel conversations of `kind`, with a
+  reason of at most `reason` bytes of text, or of none with `reason` 0. A side
+  without one may not cancel them.
+- `pace kind side credit`: `side`'s messages in conversations of `kind` are
+  paced. The peer starts by granting `credit` messages, and grants one more as
+  it takes each, so `side` is never more than `credit` messages ahead of what
+  the peer has taken. A paced side needs a message that leaves the
+  conversation open, or pacing would have no effect.
+- `precede kind below`: `kind` takes precedence over `below`, and over each
+  kind `below` takes precedence over. A side keeps room in the session window
+  for conversations of `kind` while it writes those of `below`, so a large
+  `below` does not hold a small `kind` back. Precedence has no cycles.
+
+## Names in code
+
+`contracts-build` turns names into Rust:
+
+| In the notation | In code |
+| --- | --- |
+| a label, `Put` | a struct, `store::Put`, with a field per field |
+| a kind, `put` | a module, `store::put` |
+| a state, `storing` | an enum of its messages, `store::put::Storing`, and a field of the sources struct, `storing` |
+| a side, `server` | a module of its bindings, `store::server`; a struct per kind, `store::put::Server`; and its sources, `store::put::ServerSources` |
+| a field, `key` | a struct field, `key` |
+
+A side's `Bindings` and `Running` take each kind's context type, in order of
+the kinds' names.
+
+Names do not cross the wire: the contract numbers its sides and states, and
+two sides that name them differently still hold one contract. A name that
+would stand for two things in code, such as a state named `received` beside the
+generated `Received`, fails the build, and the error says what clashes.

@@ -12,8 +12,17 @@
 //!   gave when it opened the conversation, or what it derived from the opening message. Each
 //!   binding of the conversation reads it.
 //!
-//! [`Bindings`] gathers them, refusing a set that leaves a sending state without a source, and
-//! [`Bindings::run`] runs them over a side started by the Portal adapter.
+//! - **A window** binds a behavior to a span of a conversation's messages rather than to each.
+//! - **An action** opens a conversation, and can await its entries in order itself
+//!   ([`Running::open_awaited`]).
+//!
+//! Most applications use the typed bindings that `contracts-build` generates from a contract
+//! file, which [`include_contract!`] includes and [`typed`] supports: `docs/quick-start.md` and
+//! `docs/bindings.md` walk through them. They run on the untyped layer here: [`Bindings`]
+//! gathers behaviors, sources, and windows by kind and label, refusing a set that leaves a
+//! sending state without a source, and [`Bindings::run`] runs them over a side started by the
+//! Portal adapter. The `testing` feature adds a module, `testing`, with what a test of two sides
+//! needs.
 #![forbid(unsafe_code)]
 
 mod bindings;

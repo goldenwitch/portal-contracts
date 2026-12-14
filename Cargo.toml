@@ -5,12 +5,15 @@ members = [
     "contracts-behaviors",
     "contracts-build",
     "contracts-typed-tests",
+    "examples/store",
     "contracts-portal",
 ]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
+# Let chains, which the crates use, are stable from 1.88.
+rust-version = "1.88"
 license = "BUSL-1.1"
 repository = "https://github.com/goldenwitch/portal-contracts"
 

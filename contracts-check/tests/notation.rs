@@ -267,3 +267,14 @@ fn a_name_stands_for_one_field_of_a_message() {
         }]
     );
 }
+
+#[test]
+fn a_kind_named_with_a_capital_is_told_why() {
+    let errors = notation::compile("kind Xy = a:A\nlimit Xy 1\n").expect_err("refused");
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("begins with a lower-case letter"),
+        "{errors:?}"
+    );
+}

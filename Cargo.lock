@@ -275,6 +275,16 @@ name = "contracts-check"
 version = "0.1.0"
 
 [[package]]
+name = "contracts-example-store"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
+ "tokio",
+]
+
+[[package]]
 name = "contracts-portal"
 version = "0.1.0"
 dependencies = [

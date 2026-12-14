@@ -38,7 +38,9 @@ pub async fn idle() {
 }
 
 /// Both sides of `contract` over one session in memory, with default session settings: side
-/// zero, side one, and a handle on the session that [`lose`] ends.
+/// zero, side one, and a handle on the session that [`lose`] ends. A contract numbers its sides,
+/// side zero sending the message whose label comes first; [`sides_as`] takes the side wanted
+/// first by its number instead.
 ///
 /// # Errors
 ///
@@ -52,4 +54,23 @@ pub async fn sides(
     let zero = Contracted::start(zero, contract.clone(), Side::Zero, &settings).await?;
     let one = Contracted::start(one, contract.clone(), Side::One, &settings).await?;
     Ok((zero, one, handle))
+}
+
+/// Both sides of `contract` over one session in memory, as [`sides`] starts them, the one
+/// numbered `first` first: `first`'s side, the other side, and a handle on the session that
+/// [`lose`] ends. Generated bindings name each side's number, such as `store::client::SIDE`.
+///
+/// # Errors
+///
+/// As the Portal adapter's `start`.
+pub async fn sides_as(
+    contract: &Contract,
+    first: Side,
+) -> Result<(Contracted<Memory>, Contracted<Memory>, Memory), StartError> {
+    let (zero, one, handle) = sides(contract).await?;
+    Ok(if first == Side::Zero {
+        (zero, one, handle)
+    } else {
+        (one, zero, handle)
+    })
 }
