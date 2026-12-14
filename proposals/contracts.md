@@ -267,8 +267,8 @@ in the second, the same backlog makes every conversation wait for room.
 
 ### Sizes and limits
 
-A protocol says how large each value it carries may be, and how many
-conversations of each kind may be open at once. It cannot leave either open:
+A protocol says what each value it carries is, and so how it is read, how
+large it may be, and how many conversations of each kind may be open at once. It cannot leave either open:
 together they bound what the library holds for a member (*Foundation*). Each
 side counts a conversation against its kind's limit until it has taken what
 was sent in it and its stream is done

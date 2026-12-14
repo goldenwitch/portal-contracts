@@ -2,8 +2,7 @@
 
 Status: agreed intentions and outcomes: the deliverable the behavior layer is
 built to. The mechanism is designed to reach them, and is judged by them; the
-decisions about it are recorded under *Decisions*, the typed layer's for
-agreement.
+decisions about it are recorded under *Decisions*.
 
 ## Purpose
 
@@ -317,8 +316,7 @@ that compares a time.
 
 ## Decisions
 
-The typed layer's decisions, each with the outcomes it serves, for agreement.
-Their example is rescue (goldenwitch/portal-rescue), whose two sides were
+The typed layer's decisions, each with the outcomes it serves. Their example is rescue (goldenwitch/portal-rescue), whose two sides were
 written untyped and showed what typed bindings must give; the code is
 pseudocode.
 
@@ -326,7 +324,10 @@ pseudocode.
 
 A build script reads the contract, written in the notation, and generates a
 module the crate includes, as `prost-build` does for protobuf: errors in the
-contract are build errors, and the generated code is ordinary Rust. For each
+contract are build errors, and the generated code is ordinary Rust. It reads
+the writing, not the encoding, since the writing also names fields and states,
+which the encoding does not carry; names do not cross the wire, so two sides
+that name a field differently still hold one contract. For each
 kind it generates a struct for each message, with its fields by name and of
 their types' Rust forms, and for each state an enum of the messages the state
 allows. For each side it generates a set of bindings. Nothing is found by
@@ -348,7 +349,7 @@ rescue::write_image
     enum Verifying { Written, Failed(Failed) }
 ```
 
-Each language would have a generator of its own, reading the same contract;
+Each language would have a generator of its own, reading the same writing;
 the reading instructions, not a language, say how a value's bytes are read.
 
 | Type | Rust | TypeScript |
@@ -372,42 +373,53 @@ Rumpsteak that it is not for "production applications"
 
 ### A field for each sending state
 
-A side's bindings are a struct with a field for each of its sending states,
-and a source returns its state's enum. A missing source is a compile error,
-and a source cannot supply a message its state does not allow. A kind's
-context has a type of its own.
+For each kind, a side's bindings are made by a generated constructor whose
+arguments are the sources of the side's sending states, by name, so a missing
+source is a compile error; behaviors, which are optional, are added after it.
+A source returns its state's enum, so it cannot supply a message its state
+does not allow. A kind's context has a type of its own.
 
 ```text
 let running = rescue::machine::Bindings {
-    write_image: write_image::Machine {
-        in_order: true,
-        context: |write: &Write| WriteContext { target, length, opened, failed, open },
-        deciding: |cx, _write| stock::once(async {
+    write_image: write_image::Machine::new(
+        |write: &Write| WriteContext { target, length, opened, failed, open },
+        // deciding:
+        |cx, _write| stock::once(async {
             match world.open(&cx.target, cx.length) {
                 Ok(disk) => { cx.opened.set(disk); Deciding::Ready }
                 Err(why) => Deciding::Refused(Refused { reason: why }),
             }
         }),
-        on_chunk: returning_credit(|cx, chunk: Chunk| async { write chunk.data at chunk.offset }),
-        verifying: |cx, finish: Finish| stock::once(async {
+        // verifying:
+        |cx, finish: Finish| stock::once(async {
             Verifying::Written or Verifying::Failed(Failed { reason })
         }),
-    },
-    reboot: reboot::Machine {
-        answering: |_, _| stock::once(async { writes.none_open().await; Answering::Rebooting }),
-        on_ack: |_, _| async { writes.none_open().await; world.reboot() },
-    },
+    )
+    .in_order()
+    .on_chunk_returning_credit(|cx, chunk: Chunk| async { write chunk.data at chunk.offset }),
+    reboot: reboot::Machine::new(
+        // answering:
+        |_, _| stock::once(async { writes.none_open().await; Answering::Rebooting }),
+    )
+    .on_ack(|_, _| async { writes.none_open().await; world.reboot() }),
     evidence: .., inventory: .., hello: ..,
-}.run(side)?;
+}
+.run(side)?;
 ```
+
+`Bindings` itself has a field for each kind, so a kind left out is a compile
+error too.
 
 *Serves:* *Complete before running*, *Typed*, *Stock sources*.
 
 ### A kind's entries go to its behaviors or to its opener's stream
 
-Each kind's entries are taken by its behaviors, or read in order by the action
-that opened the conversation, chosen per kind; both are ways the one runner
-takes entries. `Received` holds the messages the peer sends in the kind.
+In a kind this side opens, its entries are taken by its behaviors, or read in
+order by the action that opened the conversation, chosen per kind; in a kind
+the peer opens, by its behaviors. Both are ways the one runner takes entries:
+an entry read from the stream is taken when the stream gives it, which is
+when, in a kind this side paces, its credit returns. `Received` holds the
+messages the peer sends in the kind.
 
 ```text
 let mut conversation = running.write_image
