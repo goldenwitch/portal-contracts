@@ -29,51 +29,61 @@ is a proposal for agreement.
   Rust that an editor reads. The typed layer does the same.
 - **The notation compiler is the front end.** `contracts-check`'s notation
   already parses a writing, canonicalizes it, and names its sides and states.
-  The contract stays its encoding; the notation stays one way to produce it,
-  and gains tags, which name a field's type without being part of it.
+  The contract stays its encoding, and the notation stays one way to produce
+  it, unchanged; types are given beside it, by the names it already has.
 
-## Tags, and what they mean
+## Types, by name
 
 The contract is its encoding, and the notation is one way to write it: names
-and sizes. Types are not part of the contract, so they are not written in the
-notation as if they were. A field can carry a **tag**, which names a type and
-says nothing more; the canonicalizer drops it, as it drops names. What a tag
-means is specified once, in a **secondary form**.
+and sizes. Types are not part of the contract, so the notation does not carry
+them. A **types file** beside the contract gives fields their types, naming
+each field by its message and its own name. A label belongs to one message
+across the contract, and a field's name to one field of its message, so
+`Write.length` names one field.
 
 ```text
-kind write_image = desk:Write(path 4096 @text, serial 1024 @text, length 8 @u64) deciding
-deciding  = machine:Refused(reason 4096 @text) / machine:Ready sending
-sending   = desk:Chunk(offset 8 @u64, data 65536) sending
-          / desk:Finish(length 8 @u64, sha256 32 @digest) verifying
-verifying = machine:Written / machine:Failed(reason 4096 @text)
+# rescue.types
+Write.path      text
+Write.serial    text
+Write.length    u64
+Chunk.offset    u64
+Finish.length   u64
+Finish.sha256   digest
+Disk.path       text
+Disk.model      text
+Disk.serial     text
+Disk.bytes      u64
+Disk.removable  bool
+Refused.reason  text
+Failed.reason   text
+Section.text    text
+Hello.boot      bool
 ```
 
-The secondary form says, for each tag, its Rust type, how its value reads and
-writes, what is checked on receipt, and the sizes it can take:
+Each type is specified once, in portal-contracts' spec: its Rust type, how its
+value reads and writes, what is checked on receipt, and the sizes it can take.
 
-| Tag | Rust | Reads and writes | Checked on receipt | Sizes |
+| Type | Rust | Reads and writes | Checked on receipt | Sizes |
 | --- | --- | --- | --- | --- |
-| `@u64` | `u64` | little-endian | exactly 8 bytes | 8 |
-| `@bool` | `bool` | one byte | the byte 0 or 1 | 1 |
-| `@text` | `String` | UTF-8 | UTF-8 | any |
-| `@bytes` | `Vec<u8>` | as is | nothing more | any |
-| `@digest` | `[u8; N]` | as is | exactly N bytes | N |
+| `u64` | `u64` | little-endian | exactly 8 bytes | 8 |
+| `bool` | `bool` | one byte | the byte 0 or 1 | 1 |
+| `text` | `String` | UTF-8 | UTF-8 | any |
+| `bytes` | `Vec<u8>` | as is | nothing more | any |
+| `digest` | `[u8; N]` | as is | exactly N bytes | N |
 
-These standard tags are specified once, in portal-contracts' spec, so every
-application reads `@u64` alike. An application with a type of its own defines
-its tag in a secondary form of its own, with the same four entries. A field
-with no tag is `@bytes`. A tag whose sizes do not include the field's size is
-a build error.
+A field the types file does not name is `bytes`. The generator refuses, as a
+build error, a name the contract does not have and a type whose sizes do not
+include its field's size, so a field renamed in the contract cannot lose its
+type without notice.
 
-The tags and their specification do not change the contract: both sides of a
-session hold the same contract, and read its fields by the tags their
-contract file carries and the specification of each.
+The types file does not change the contract: both sides of a session hold the
+same contract, and each reads its fields by the types file it is built with.
 
 ## Generation
 
 ```text
 // build.rs
-contracts_build::compile("rescue.contract")    // writes rescue.rs to OUT_DIR
+contracts_build::compile("rescue.contract", "rescue.types")    // writes rescue.rs to OUT_DIR
 
 // src/lib.rs
 contracts::include_contract!("rescue")         // a module `rescue`
@@ -192,8 +202,9 @@ async fn a_disk_too_small_is_refused() {
   across the contract, so a struct per label is one per message; a message
   used in several kinds is generated once, in the contract's module, and used
   from each.
-- **Where an application's secondary form lives,** and in what form: a file
-  beside its contract, or Rust code that the generated code calls. The
-  standard tags come first; an application's own wait until one needs them.
+- **Types of an application's own,** such as a structure it serializes: how
+  it specifies them, in its types file or in Rust that the generated code
+  calls. The types in the table come first; an application's own wait until
+  one needs them.
 - **Windows** take the same generated messages, and are designed after this
   layer (goldenwitch/portal-contracts#11).
