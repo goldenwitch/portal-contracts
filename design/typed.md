@@ -30,66 +30,79 @@ is a proposal for agreement.
 - **The notation compiler is the front end.** `contracts-check`'s notation
   already parses a writing, canonicalizes it, and names its sides and states.
   The contract stays its encoding, and the notation stays one way to produce
-  it, unchanged; types are given beside it, by the names it already has.
+  it; both gain a type for each field.
 
-## Types, by name
+## Types, in the contract
 
-The contract is its encoding, and the notation is one way to write it: names
-and sizes. Types are not part of the contract, so the notation does not carry
-them. A **types file** beside the contract gives fields their types, naming
-each field by its message and its own name. A label belongs to one message
-across the contract, and a field's name to one field of its message, so
-`Write.length` names one field.
+Each field has a type, and the type is part of the contract: its encoding,
+and so its identity.
+
+- **A type has an effect.** A value that does not read as its field's type,
+  such as 3 bytes for a `u64`, is a violation where the field is typed and
+  not where it is `bytes`. Two contracts that differ only in a field's type
+  differ in what is a violation, so by the rule that every different contract
+  has a different effect, a type belongs to the contract. Kept beside it, two
+  writings with different types would be one contract with two effects, and
+  whether a value is a violation would depend on which side's application
+  looked.
+- **Both sides agree on it.** `group_key` covers the contract's encoding, so
+  two members that find each other hold the same type for every field, in
+  whatever languages their applications are written.
+- **One declaration.** The contract file holds the machines, the sizes, and
+  the types; nothing beside it can drift from it.
 
 ```text
-# rescue.types
-Write.path      text
-Write.serial    text
-Write.length    u64
-Chunk.offset    u64
-Finish.length   u64
-Finish.sha256   digest
-Disk.path       text
-Disk.model      text
-Disk.serial     text
-Disk.bytes      u64
-Disk.removable  bool
-Refused.reason  text
-Failed.reason   text
-Section.text    text
-Hello.boot      bool
+kind write_image = desk:Write(path text 4096, serial text 1024, length u64) deciding
+deciding  = machine:Refused(reason text 4096) / machine:Ready sending
+sending   = desk:Chunk(offset u64, data bytes 65536) sending
+          / desk:Finish(length u64, sha256 bytes =32) verifying
+verifying = machine:Written / machine:Failed(reason text 4096)
 ```
 
-Each type is specified once, in portal-contracts' spec: its Rust type, how its
-value reads and writes, what is checked on receipt, and the sizes it can take.
+Each type is specified once, in the spec: how its value is written in its
+field's bytes, and what a side checks on receipt. Each language's generator
+reads the same contract and maps each type to a type of its own; the
+specification, not a language, says what the bytes mean.
 
-| Type | Rust | Reads and writes | Checked on receipt | Sizes |
-| --- | --- | --- | --- | --- |
-| `u64` | `u64` | little-endian | exactly 8 bytes | 8 |
-| `bool` | `bool` | one byte | the byte 0 or 1 | 1 |
-| `text` | `String` | UTF-8 | UTF-8 | any |
-| `bytes` | `Vec<u8>` | as is | nothing more | any |
-| `digest` | `[u8; N]` | as is | exactly N bytes | N |
+| Type | Size | Bytes | Checked on receipt | Rust | TypeScript |
+| --- | --- | --- | --- | --- | --- |
+| `u64` | 8 | little-endian | exactly 8 bytes | `u64` | `bigint` |
+| `bool` | 1 | one byte | the byte 0 or 1 | `bool` | `boolean` |
+| `text N` | at most N | UTF-8 | valid UTF-8 | `String` | `string` |
+| `bytes N` | at most N | as they are | nothing | `Vec<u8>` | `Uint8Array` |
+| `bytes =N` | exactly N | as they are | exactly N bytes | `[u8; N]` | `Uint8Array` |
 
-A field the types file does not name is `bytes`. The generator refuses, as a
-build error, a name the contract does not have and a type whose sizes do not
-include its field's size, so a field renamed in the contract cannot lose its
-type without notice.
+A field written as before, a name and a size, is `bytes N`, so existing
+writings keep their meaning; their encoding gains the type.
 
-The types file does not change the contract: both sides of a session hold the
-same contract, and each reads its fields by the types file it is built with.
+**What changes in the spec.**
+
+- [Encoding](../spec/encoding.md): each field is its type and its size. The
+  encoding has one form for each typed field, so each contract still has one
+  encoding.
+- [Checking values](../spec/conversations.md#checking-values): the check is
+  the contract's, not the application's. A side MUST take a value that does
+  not read as its field's type as a violation found on receipt, and MUST
+  refuse to send one. `set_check` goes, and so does rescue's hand-written
+  check.
+
+**An application's own types** stay outside the contract. A structure an
+application encodes itself, such as a serde type in postcard, travels in a
+`bytes` field and is converted on each side; a value's content never decides
+what may be sent next, so this keeps everything that steers the protocol in
+the contract.
 
 ## Generation
 
 ```text
 // build.rs
-contracts_build::compile("rescue.contract", "rescue.types")    // writes rescue.rs to OUT_DIR
+contracts_build::compile("rescue.contract")    // writes rescue.rs to OUT_DIR
 
 // src/lib.rs
 contracts::include_contract!("rescue")         // a module `rescue`
 ```
 
-The module holds the contract's bytes, its value check, and for each kind:
+The module holds the contract's bytes, and for each kind:
 
 ```text
 rescue::write_image
@@ -142,7 +155,7 @@ let bindings = rescue::machine::Bindings {
     },
     hello: hello::Machine::default(),   // nothing to bind: the machine opens it
 };
-let running = bindings.run(side)?;     // the value check is set here
+let running = bindings.run(side)?;
 running.hello.open(Hello { boot }, ())?;
 ```
 
@@ -202,9 +215,9 @@ async fn a_disk_too_small_is_refused() {
   across the contract, so a struct per label is one per message; a message
   used in several kinds is generated once, in the contract's module, and used
   from each.
-- **Types of an application's own,** such as a structure it serializes: how
-  it specifies them, in its types file or in Rust that the generated code
-  calls. The types in the table come first; an application's own wait until
-  one needs them.
+- **Converting an application's own types** in `bytes` fields: whether the
+  generated code offers a hook for it, such as serde with postcard, or the
+  application converts in its bindings. It waits until an application needs
+  it.
 - **Windows** take the same generated messages, and are designed after this
   layer (goldenwitch/portal-contracts#11).
