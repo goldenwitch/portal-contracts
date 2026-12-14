@@ -157,12 +157,17 @@ what it needs to start is, and are not waited for; an application whose work
 must not run on after a conversation ends says so in the world, as a rescue
 machine holds a disk open until the last write through it has finished.
 
+In a kind taken in order, the behaviors bound to the kind's own end start once
+the behaviors of the message that led there have finished, so a binding of the
+end sees what the message's bindings did.
+
 *Shown by:* in conversations whose credit the library grants, a behavior that
 does not return, and one that fails, leave their conversations to reach the
 ends they would have reached otherwise. In a kind taken in order, slow
 behaviors finish in the order of their messages; a behavior that does not
-finish holds its peer to the credit already returned; and the conversation can
-still be cancelled.
+finish holds its peer to the credit already returned; the conversation can
+still be cancelled; and a behavior bound to the end sees the effect of a slow
+behavior bound to the last message.
 
 ### Asked, not pushed
 
@@ -264,19 +269,21 @@ before the session carries a message for them. A value of the peer's that does
 not decode as its type, such as 3 bytes for a `u64`, is a violation this side
 found, found when the message is received
 ([spec](../spec/conversations.md#checking-values)). An application that does
-not opt in works with the contract's values directly.
+not opt in works with the contract's values directly. Typed bindings give:
+
+- fields read by name, with values of the language's own types;
+- the value check, generated from the types;
+- a context type for each kind, with no default for kinds that do not use one;
+- states and messages named in code, from one declaration with the contract,
+  so that the code and the contract cannot disagree.
 
 *Shown by:* typed behaviors and sources whose types match the contract are
 accepted and run; ones whose types do not match are refused when they are
 bound; a message whose value does not decode ends its conversation as a
 violation this side found, and starts no behavior for the message; untyped
-behaviors receive the same messages as values.
-
-## Proposed
-
-Outcomes and changes that building rescue (goldenwitch/portal-rescue) showed
-the need for, written for agreement. None is agreed yet; when one is, it moves
-into the outcomes above.
+behaviors receive the same messages as values; and rescue's two sides,
+written typed, read no value by position, write no value check by hand, and
+find no state by name at run time.
 
 ### Reading one's own conversation
 
@@ -289,34 +296,6 @@ conversation's entries, and not beside it.
 *Shown by:* an action that opens a conversation and awaits its answers in
 order, ending with the conversation's end, needs no channel of its own; its
 answers arrive in order on a runtime of several threads.
-
-### An end after the message before it
-
-In a kind taken in order, the behaviors bound to a kind's end start once the
-behaviors of the message that led there have finished, so a binding of the end
-sees what the message's bindings did. Rescue's desk reported the last answer
-and the end from separate behaviors, and on several threads the end could be
-reported first.
-
-*Shown by:* in a kind taken in order, a behavior bound to the end sees the
-effect of a slow behavior bound to the last message.
-
-### Typed, in particular
-
-Rescue reads values by position (`values[2]`), writes its value check by
-hand, keeps one context type for all of a side's kinds, and finds its states
-by the notation's names, which the contract does not carry. *Typed* is to
-give:
-
-- fields read by name, with values of the language's own types;
-- the value check, generated from the types;
-- a context type for each kind, with no default for kinds that do not use one;
-- states and messages named in code, from one declaration with the contract,
-  so that the code and the contract cannot disagree.
-
-*Shown by:* rescue's two sides, written typed, with no value read by
-position, no value check written by hand, and no state found by name at run
-time.
 
 ### Stock sources
 
@@ -339,8 +318,9 @@ that compares a time.
 
 ## What rescue showed
 
-Rescue's two sides were written against the untyped layer, reviewed, and
-tested with mutation testing. Its findings, and where each lands:
+Rescue's two sides (goldenwitch/portal-rescue) were written against the
+untyped layer, reviewed, and tested with mutation testing. Its findings, and
+where each lands:
 
 | Finding | Where it lands |
 | --- | --- |
@@ -349,11 +329,11 @@ tested with mutation testing. Its findings, and where each lands:
 | Settling says the peer took an end, not which | An acknowledgement in the contract ([spec](../spec/conversations.md#settling)) |
 | A reboot had to wait for writes still under way | A context lives until its behaviors finish (*The model*) |
 | Chunks taken with a cancellation are written after it | Their behaviors start, and the world holds what must not overlap (*Fired and forgotten*) |
-| Each action forwarded its answers through a channel | *Proposed: Reading one's own conversation* |
-| The end was reported before the last answer on several threads | *Proposed: An end after the message before it* |
-| Values by position, a hand-written check, one context type, states by name | *Proposed: Typed, in particular* |
-| Two sources written again in each side | *Proposed: Stock sources* |
-| Each test file defined its own idle and deadlock helpers | *Proposed: Testable without time* |
+| Each action forwarded its answers through a channel | *Reading one's own conversation* |
+| The end was reported before the last answer on several threads | An end after the message before it (*Fired and forgotten*) |
+| Values by position, a hand-written check, one context type, states by name | *Typed* |
+| Two sources written again in each side | *Stock sources* |
+| Each test file defined its own idle and deadlock helpers | *Testable without time* |
 | Sizes set below what a machine gives ended conversations | A size is a maximum ([contracts](contracts.md#sizes-and-limits)) |
 
 ## Building on prior art
