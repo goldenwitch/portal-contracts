@@ -75,3 +75,25 @@ jobs:
 
       - name: Check the formulas
         run: ci/math.sh
+
+  # The runner's model holds on every combination of its settings, and fails where a bug the
+  # reviews found is put back.
+  model:
+    name: Runner model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check the model
+        run: model/check.sh
+
+      - name: Check that the model can fail
+        run: python3 model/mutants.py
