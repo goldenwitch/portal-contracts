@@ -5,6 +5,7 @@ members = [
     "contracts-behaviors",
     "contracts-build",
     "contracts-typed-tests",
+    "examples/store",
     "contracts-portal",
 ]
 resolver = "2"

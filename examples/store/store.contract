@@ -1,0 +1,22 @@
+# A key-value store: a client, and the server that keeps the values.
+
+# The client asks for a key's value.
+kind get = client:Get(key text 256) answering
+answering = server:Value(value bytes 65536) / server:Missing
+limit get 8
+
+# The client stores a value under a key, and the server says whether it did.
+kind put = client:Put(key text 256, value bytes 65536) storing
+storing = server:Stored / server:Refused(reason text 256)
+limit put 1
+
+# The client lists the keys under a prefix, which the server sends paced, and may stop early.
+kind list = client:List(prefix text 256) listing
+listing = server:Key(key text 256) listing / server:Listed
+limit list 2
+pace list server 16
+cancel list client 64
+
+# A put waits for a get or a list already writing.
+precede get put
+precede list put
