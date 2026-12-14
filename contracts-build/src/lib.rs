@@ -134,11 +134,17 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
     };
 
     let mut top = Names::default();
-    for item in ["ENCODING", "contract"] {
-        top.add(
-            item.to_owned(),
-            format!("the generated `{item}`"),
-            &mut problems,
+    // `ENCODING` is a value; of the names the contract gives, only a message with no fields, a
+    // unit struct, is a value too. Kinds and sides are modules, and labels begin with a capital,
+    // so `contract` meets none of them.
+    if contract
+        .messages()
+        .iter()
+        .any(|m| m.label == "ENCODING" && m.fields.is_empty())
+    {
+        problems.push(
+            "the generated code would name both its own `ENCODING` and the message `ENCODING`"
+                .to_owned(),
         );
     }
     for message in contract.messages() {
@@ -148,14 +154,7 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
             format!("the message `{}`", message.label),
             &mut problems,
         );
-        let mut seen = BTreeSet::new();
         for field in fields[message.label.as_str()] {
-            if !seen.insert(field.name.as_str()) {
-                problems.push(format!(
-                    "`{}` has two fields named `{}`",
-                    message.label, field.name
-                ));
-            }
             check_ident(&field.name, &mut problems);
         }
     }
@@ -1385,9 +1384,15 @@ impl Out {
         );
         w!(self, "        }}");
         w!(self, "");
-        w!(self, "        /// The side the bindings run over.");
+        w!(
+            self,
+            "        /// The side the bindings run over, to read its state."
+        );
         w!(self, "        #[must_use]");
-        w!(self, "        pub fn side(&self) -> &{G}::Contracted<S> {{");
+        w!(
+            self,
+            "        pub fn side(&self) -> {G}::SideView<'_, S> {{"
+        );
         w!(self, "            self.__running.side()");
         w!(self, "        }}");
         w!(self, "    }}");

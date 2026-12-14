@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use contracts::{ConversationId, Entry, Granting, Position, Refusal, Who};
 use contracts_portal::{Contracted, Session};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::bindings::{Bindings, Kind};
@@ -341,7 +341,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         kind_name: &str,
         context: &Arc<C>,
         message: &Message,
-    ) -> Vec<JoinHandle<()>> {
+    ) -> Vec<oneshot::Receiver<()>> {
         let kind = self.kind(kind_name);
         let behaviors = kind
             .on
@@ -357,10 +357,8 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             let run = async move { behavior(context, message).await };
             let task = if kind.in_order {
                 let finished = self.finished.clone();
-                let (done, task) = tokio::sync::oneshot::channel::<()>();
-                waited.push(tokio::spawn(async move {
-                    let _ = task.await;
-                }));
+                let (done, finishes) = oneshot::channel::<()>();
+                waited.push(finishes);
                 tokio::spawn(async move {
                     // A behavior that failed has finished too.
                     let _ = tokio::spawn(run).await;
@@ -571,6 +569,54 @@ impl Drop for Awaiting {
     }
 }
 
+/// What an application reads of a side its bindings run over: its state, and not what the
+/// runner takes from it.
+pub struct SideView<'a, S: Session>(&'a Contracted<S>);
+
+impl<S: Session> SideView<'_, S> {
+    /// The side's number in the contract.
+    #[must_use]
+    pub fn side(&self) -> contracts::Side {
+        self.0.side()
+    }
+
+    /// The contract the side holds.
+    #[must_use]
+    pub fn contract(&self) -> contracts::check::Contract {
+        self.0.contract()
+    }
+
+    /// The session the side runs over, to watch its state.
+    #[must_use]
+    pub fn session(&self) -> &S {
+        self.0.session()
+    }
+
+    /// The kind of an open conversation.
+    #[must_use]
+    pub fn kind_of(&self, id: ConversationId) -> Option<String> {
+        self.0.kind_of(id)
+    }
+
+    /// Whether a conversation is open.
+    #[must_use]
+    pub fn is_open(&self, id: ConversationId) -> bool {
+        self.0.is_open(id)
+    }
+
+    /// Whether the session has finished.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    /// The violations of the session found so far.
+    #[must_use]
+    pub fn violations(&self) -> Vec<contracts::SessionViolation> {
+        self.0.violations()
+    }
+}
+
 /// Bindings running over a side.
 pub struct Running<S: Session, C> {
     side: Arc<Contracted<S>>,
@@ -753,11 +799,10 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
     }
 
     /// The side the bindings run over, to read its state. The runner takes its journals, learns
-    /// of what settles, and grants where the bindings say: an application that does so through
-    /// it as well takes entries, settlings, or credit from under the bindings.
+    /// of what settles, and grants where the bindings say, so the view offers none of these.
     #[must_use]
-    pub fn side(&self) -> &Contracted<S> {
-        &self.side
+    pub fn side(&self) -> SideView<'_, S> {
+        SideView(&self.side)
     }
 
     /// Resolves once the session has finished and every entry has been taken.

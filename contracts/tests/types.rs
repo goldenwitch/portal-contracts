@@ -297,3 +297,39 @@ fn a_reason_of_exactly_its_size_is_allowed_and_one_a_character_takes_past_it_is_
     a.cancel(id, "x".repeat(16).into_bytes())
         .expect("a reason of sixteen bytes");
 }
+
+#[test]
+fn an_opening_that_waits_for_room_is_held_to_its_fields_once_taken_in() {
+    let mut b = engine("b");
+    let values = good();
+    let lengths: Vec<u64> = values.iter().map(|v| v.len() as u64).collect();
+    // The first fills the kind's limit of one; the second waits, with a bool of 2.
+    opened_with(&mut b, lengths.clone(), values.concat());
+    let second = ConversationId {
+        opener: Who::Peer,
+        number: 1,
+    };
+    let mut bad = values.clone();
+    bad[1] = vec![2];
+    for frame in [
+        Frame::Message {
+            opens: Some("probe".into()),
+            label: "Ask".into(),
+            lengths,
+        },
+        Frame::Part(bad.concat()),
+    ] {
+        b.receive(Stream::Conversation(second), frame)
+            .expect("a frame of a waiting opening");
+    }
+    assert!(!b.is_open(second), "it waits");
+    // The first ends, and its stream is done: the second is taken in, and its values do not
+    // match.
+    taken(&mut b);
+    b.send(THEIRS, "Done", vec![]).expect("Done");
+    taken(&mut b);
+    while b.transmit().is_some() {}
+    b.done(THEIRS);
+    let entries: Vec<Entry> = std::iter::from_fn(|| b.journal(second)).collect();
+    assert_eq!(entries, [violation()]);
+}

@@ -57,9 +57,6 @@ fn a_name_in_the_generated_code_stands_for_one_thing() {
     // Two fields of one message.
     let problem = one("kind x = a:A(v u64, v bool)\nlimit x 1\ncancel x b 1\n");
     assert!(problem.contains("two fields named `v`"), "{problem}");
-    // A message and a kind.
-    let problem = one("kind x = a:x\nlimit x 1\ncancel x b 1\n");
-    assert!(problem.contains("`x`"), "{problem}");
 }
 
 #[test]
@@ -130,4 +127,14 @@ fn a_kind_can_be_named_as_the_generated_code_names_its_own_fields() {
     let code =
         generate("kind running = a:Go next\nnext = b:Ok\nlimit running 1\n").expect("generated");
     assert!(code.contains("pub running: ::contracts_behaviors::typed::Opener"));
+}
+
+#[test]
+fn a_name_the_generated_code_keeps_is_refused_only_where_it_would_clash() {
+    let problem = one("kind x = a:ENCODING\nlimit x 1\ncancel x b 1\n");
+    assert!(problem.contains("`ENCODING`"), "{problem}");
+    // With fields, the message is a type alone, apart from the generated value.
+    generate("kind x = a:ENCODING(n u64)\nlimit x 1\ncancel x b 1\n").expect("generated");
+    // A kind, a module, is apart from the generated function.
+    generate("kind contract = a:A\nlimit contract 1\ncancel contract b 1\n").expect("generated");
 }

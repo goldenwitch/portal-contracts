@@ -401,6 +401,13 @@ pub enum Problem {
     TooManySides(Vec<String>),
     /// Two messages with this label differ in their side or their fields.
     InconsistentMessage(String),
+    /// Two fields of a message have one name, so a name would not stand for one field.
+    DuplicateField {
+        /// The message's label.
+        label: String,
+        /// The name.
+        field: String,
+    },
     /// A move names a message the description does not have.
     UndefinedMessage(String),
     /// A name is not one or more ASCII letters, digits, or `_`.
@@ -534,6 +541,9 @@ impl fmt::Display for Problem {
                     "a contract has two sides, and this one names {}",
                     sides.join(", ")
                 )
+            }
+            Self::DuplicateField { label, field } => {
+                write!(f, "`{label}` has two fields named `{field}`")
             }
             Self::InconsistentMessage(label) => {
                 write!(

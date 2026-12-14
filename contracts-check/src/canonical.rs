@@ -104,6 +104,17 @@ impl Draft {
             if !is_name(message.label.as_bytes()) {
                 problem(&mut errors, Problem::BadName(message.label.clone()));
             }
+            for (at, field) in message.fields.iter().enumerate() {
+                if message.fields[..at].iter().any(|f| f.name == field.name) {
+                    problem(
+                        &mut errors,
+                        Problem::DuplicateField {
+                            label: message.label.clone(),
+                            field: field.name.clone(),
+                        },
+                    );
+                }
+            }
             match by_label.get(message.label.as_str()) {
                 Some(seen) if meaning(seen) != meaning(message) => {
                     problem(

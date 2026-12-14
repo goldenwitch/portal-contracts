@@ -442,7 +442,7 @@ pub mod generated {
     use super::{Any, Arc, Source, Typed};
     use crate::{Answer, Message};
 
-    pub use crate::{Bindings, Failed, Running, Unbound};
+    pub use crate::{Bindings, Failed, Running, SideView, Unbound};
     pub use contracts::check::{Contract, Side, read};
     pub use contracts::{ConversationId, Refusal};
     pub use contracts_portal::{Contracted, Session};

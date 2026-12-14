@@ -256,3 +256,14 @@ fn a_repeated_message_is_one_whether_or_not_its_fixed_sizes_are_written() {
         );
     }
 }
+
+#[test]
+fn a_name_stands_for_one_field_of_a_message() {
+    assert_eq!(
+        refuse("kind x = a:A(n u64, n bool)\nlimit x 1\n"),
+        [Problem::DuplicateField {
+            label: "A".into(),
+            field: "n".into()
+        }]
+    );
+}
