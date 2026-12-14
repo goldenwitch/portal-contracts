@@ -89,7 +89,7 @@ where the peer does. The bindings follow that split.
   previous run, and its trigger says when the behavior runs next: when its
   previous run finishes, on a timer, or after a number of entries. The
   behavior runs with every entry the window holds. Entries the window passes
-  over without giving them to a run are consumed, and their credit returns,
+  over without giving them to a run are consumed, and their credit is granted,
   without starting anything. A window is local to this side: it changes which
   entries start behaviors, not what the protocol does, so it is written in the
   application and not in the contract. A window whose trigger is its previous
@@ -156,7 +156,8 @@ entry not yet taken, and the credit they would return waits with them. A
 behavior that does not finish then holds back its own conversation, and no
 other. An end the library records (cancelled, violation, or lost) is taken at
 once, with whatever entries are still before it: nothing more is owed in the
-conversation. Those entries' behaviors are started, as any behavior that has
+conversation. So is everything left in the journal once the session is
+over. Those entries' behaviors are started, as any behavior that has
 what it needs to start is, and are not waited for; an application whose work
 must not run on after a conversation ends says so in the world, as a rescue
 machine holds a disk open until the last write through it has finished.
@@ -475,9 +476,11 @@ awaits each entry; the action chooses when it opens the conversation, with
 `open` or `open_awaited`, so one kind can serve both. In a kind the peer opens, it is
 taken by behaviors. Both are ways the runner takes entries: an entry the
 action awaits is taken when the action asks for it, which is when, in a kind
-where this side paces the peer, its credit returns. This side's own entries,
-and the rest once the session is over or the journal ends with an end the
-library records, are taken as they come, and wait for the action in order. Awaiting is in order of
+where this side paces the peer, its credit is granted. Entries of this side's
+own messages are taken as they come, so that its sources go on. Once the
+session is over, or the journal ends with one of the library's ends, the
+peer's entries are taken as they come too, and the runner keeps what they
+give the action, in order, until it asks. Awaiting is in order of
 itself, so *taken in order* is for conversations whose entries go to
 behaviors.
 

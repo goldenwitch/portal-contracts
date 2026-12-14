@@ -8,14 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use contracts_behaviors::testing::{idle, sides, within};
 use contracts_behaviors::typed::{End, Next, stock};
 use contracts_typed_tests::edge::{
-    self, A, Ask, Go, One, Rep, Sizes, Two, back, c, many, ring, sizes,
+    self, A, Ask, Begin, Go, One, Rep, Sizes, Two, back, c, many, ring, running, sizes,
 };
 use tokio::sync::mpsc;
 
 type Seen = mpsc::UnboundedSender<String>;
 
 /// Side `a`: it opens each kind, loops once where it can, and finishes.
-fn a() -> edge::a::Bindings<(), (), (), (), ()> {
+fn a() -> edge::a::Bindings<(), (), (), (), (), ()> {
     edge::a::Bindings {
         back: back::A::new(back::ASources {
             // Entered by the loop or by `Yes`: loop once more, then ask.
@@ -35,13 +35,14 @@ fn a() -> edge::a::Bindings<(), (), (), (), ()> {
             // Made from the opening `A`, which loops: finish.
             ring: |_: Arc<()>, _: A| stock::once(async { ring::Ring::B }),
         }),
+        running: running::A::new(),
         sizes: sizes::A::new(),
     }
 }
 
 /// Side `b`: it answers, says what it receives, and says yes to the first ask of a conversation
 /// and no to the next.
-fn b(seen: &Seen) -> edge::b::Bindings<AtomicUsize, (), String, (), ()> {
+fn b(seen: &Seen) -> edge::b::Bindings<AtomicUsize, (), String, (), (), ()> {
     let (asks, agains, ones, rings, size) = (
         seen.clone(),
         seen.clone(),
@@ -89,6 +90,10 @@ fn b(seen: &Seen) -> edge::b::Bindings<AtomicUsize, (), String, (), ()> {
             let _ = rings.send("A".to_owned());
             async {}
         }),
+        running: running::B::new(running::BSources {
+            context: |_| (),
+            following: |_, _| stock::once(async { running::Following::Over }),
+        }),
         sizes: sizes::B::new().on_sizes(move |_, sizes| {
             let _ = size.send(format!("{} {} {}", sizes.large[64], sizes.flag, sizes.n));
             async {}
@@ -96,7 +101,7 @@ fn b(seen: &Seen) -> edge::b::Bindings<AtomicUsize, (), String, (), ()> {
     }
 }
 
-type ARunning = edge::a::Running<contracts_portal::memory::Memory, (), (), (), (), ()>;
+type ARunning = edge::a::Running<contracts_portal::memory::Memory, (), (), (), (), (), ()>;
 
 async fn run(seen: &Seen) -> (ARunning, edge::b::Running<contracts_portal::memory::Memory>) {
     let (zero, one, _) = sides(&edge::contract()).await.expect("sides");
@@ -146,6 +151,11 @@ async fn a_source_for_an_initial_state_returned_to_is_made_from_whichever_messag
 async fn the_rest_of_the_edge_runs() {
     let (events, mut seen) = mpsc::unbounded_channel();
     let (a, _b) = run(&events).await;
+    let mut running = a.running.open_awaited(Begin, ()).expect("open");
+    assert_eq!(
+        within(running.next()).await,
+        Next::Received(running::Received::Over)
+    );
     let mut c = a.c.open_awaited(Go, ()).expect("open");
     assert_eq!(within(c.next()).await, Next::Received(c::Received::Rep));
     assert_eq!(within(c.next()).await, Next::End(End::Finished));

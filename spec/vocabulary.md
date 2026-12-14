@@ -32,8 +32,7 @@ when, and only when, they appear in all capitals, as shown here.
   contract declares about it.
 - **Message**: what a contract declares under a label: the side that sends
   it, and its fields, in order. A message is also each one sent, with a value
-  for each field; the spec says *a message of the contract* for the first
-  where the two could be confused.
+  for each field.
 - **Label**: a message's name, which names one message across a contract.
 - **Field**: a place in a message for a value: its type and its size
   ([encoding](encoding.md#fields)).
@@ -42,8 +41,8 @@ when, and only when, they appear in all capitals, as shown here.
   it says which values a field carries, and it gives their reading
   instructions.
 - **Size**: a number a field declares, of bytes: the most a value that
-  matches the field takes. A kind's reasons have a size of their own, as a
-  `text` field does.
+  matches the field takes. A kind's reasons have a size of their own, the most
+  bytes of text a reason takes, which can be 0.
 - **Reading instructions**: how a side reads a value's bytes as what it
   stands for, a number, a truth, text, or bytes, and so how it writes what it
   sends as bytes.
@@ -192,7 +191,7 @@ From [the behavior proposal](../proposals/behaviors.md#the-model).
 - **Behavior**: code bound to a message the peer sends in a kind, or to an
   end, or to settling, started when that happens. The runner takes the next
   entry without waiting for it, except in a kind taken in order; where it
-  returns its message's credit, the credit waits for it to finish.
+  returns its message's credit, the grant waits for it to finish.
 - **Source**: code bound to sending states of this side's in a kind, asked
   for a message while the conversation is in them and its pacing allows one.
 - **Context**: a conversation's own data, read by every binding of the

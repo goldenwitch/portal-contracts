@@ -68,6 +68,8 @@ struct Conversation<C> {
     ended: bool,
     /// What starts its end's behaviors, which its settling's wait for.
     ending: Option<JoinHandle<()>>,
+    /// Its context could not be made, so it starts no behavior.
+    failed: bool,
 }
 
 impl<C> Conversation<C> {
@@ -81,6 +83,7 @@ impl<C> Conversation<C> {
             running: 0,
             ended: false,
             ending: None,
+            failed: false,
         }
     }
 }
@@ -128,9 +131,10 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             }
         }
         // One that ended and waits to settle, but that the engine has let go without settling
-        // (its stream reset after its end, or the session lost first), will not settle.
+        // (its stream reset after its end), or whose session is over, will not settle.
+        let over = side.is_finished();
         self.conversations
-            .retain(|id, c| !c.ended || side.kind_of(*id).is_some());
+            .retain(|id, c| !c.ended || (!over && side.kind_of(*id).is_some()));
         for (id, state) in side.awaiting_me() {
             self.ask(side, answers, id, state);
         }
@@ -203,6 +207,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         if !self.conversations.contains_key(&id) {
             // A conversation the peer opened, seen for the first time.
             let Some(kind) = side.kind_of(id) else { return };
+            let mut failed = false;
             let context = match (&self.kind(&kind).context, &message) {
                 (Some(derive), Some((_, opening))) => {
                     // A derivation that panics ends its own conversation, and no other.
@@ -215,23 +220,30 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                                 .kind(&kind)
                                 .and_then(|machine| machine.cancel(self.bindings.side));
                             fail(side, id, cancel, Failed::default());
+                            failed = true;
                             C::default()
                         }
                     }
                 }
                 _ => C::default(),
             };
-            self.conversations
-                .insert(id, Conversation::new(kind, context));
+            let mut conversation = Conversation::new(kind, context);
+            conversation.failed = failed;
+            self.conversations.insert(id, conversation);
         }
         let conversation = &self.conversations[&id];
         let (kind_name, context) = (conversation.kind.clone(), conversation.context.clone());
         let awaited = conversation.awaited.is_some();
+        // A conversation whose context could not be made starts no behavior: none has a context
+        // to run with.
+        let failed = conversation.failed;
         // The behaviors of the message, where the kind is taken in order, which its end's
         // behaviors wait for.
         let mut started = Vec::new();
         if let Some((Who::Peer, message)) = &message {
-            if awaited {
+            if failed {
+                // It is being cancelled, or abandoned, already.
+            } else if awaited {
                 // Where the message ends the conversation, the end is given after it, below.
                 self.give(id, Taken::Received(message.clone()));
                 // Where the application returns the kind's credit, its behaviors would; the
@@ -287,19 +299,26 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         let kind = self.kind(&kind_name);
         // The context lasts until the conversation settles, where something waits for that.
-        let wait = settles && !awaited && !kind.on_settled.is_empty();
+        let wait = settles && !awaited && !failed && !kind.on_settled.is_empty();
         let mut ending = None;
-        if !awaited && (!kind.on_end.is_empty() || (wait && !started.is_empty())) {
+        if !awaited && !failed && (!kind.on_end.is_empty() || (wait && !started.is_empty())) {
             let behaviors = kind.on_end.clone();
-            // In a kind taken in order, the end's behaviors see what the message's did, and
-            // settling, which follows the end, waits for them to start.
+            // In a kind taken in order, the end's behaviors see what the message's did; settling,
+            // which follows the end, waits for the end's behaviors to finish.
             ending = Some(tokio::spawn(async move {
                 for behavior in started {
                     let _ = behavior.await;
                 }
-                for behavior in behaviors {
-                    let (context, end) = (context.clone(), end.clone());
-                    tokio::spawn(async move { behavior(context, end).await });
+                let ends: Vec<_> = behaviors
+                    .into_iter()
+                    .map(|behavior| {
+                        let (context, end) = (context.clone(), end.clone());
+                        // Each in a task of its own, so that one that panics stops no other.
+                        tokio::spawn(async move { behavior(context, end).await })
+                    })
+                    .collect();
+                for end in ends {
+                    let _ = end.await;
                 }
             }));
         }
@@ -428,22 +447,22 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                     return;
                 }
             };
-            match answer {
+            let failed = match answer {
                 Ok(message) => match side.send(id, &message.label, message.values) {
                     // A message the state does not allow ends the conversation as a violation;
                     // one that ended meanwhile owes nothing.
                     Ok(())
-                    | Err(Refusal::Violated(_) | Refusal::Ended(_) | Refusal::SessionOver) => {}
-                    Err(refusal) => fail(
-                        &side,
-                        id,
-                        cancel,
-                        Failed {
-                            reason: refusal.to_string().into_bytes(),
-                        },
-                    ),
+                    | Err(Refusal::Violated(_) | Refusal::Ended(_) | Refusal::SessionOver) => None,
+                    Err(refusal) => Some(Failed {
+                        reason: refusal.to_string().into_bytes(),
+                    }),
                 },
-                Err(failed) => fail(&side, id, cancel, failed),
+                Err(failed) => Some(failed),
+            };
+            // A source that failed is not asked again: its conversation is ending.
+            if let Some(failed) = failed {
+                fail(&side, id, cancel, failed);
+                return;
             }
             let _ = answers.send(Returned {
                 id,
@@ -467,17 +486,29 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
 
 /// A source that cannot supply a message ends its conversation: as a cancellation, with its
 /// reason, where this side may cancel, and otherwise as one this side cannot keep to.
+///
+/// The reason is text: bytes that are not UTF-8 are read as it reads them, and it is cut, at a
+/// character, to the most the contract allows. Where the cancellation is refused all the same,
+/// the conversation is abandoned, so that it ends either way.
 fn fail<S: Session>(side: &Contracted<S>, id: ConversationId, cancel: Option<u32>, failed: Failed) {
-    match cancel {
-        Some(most) => {
-            let mut reason = failed.reason;
-            reason.truncate(most as usize);
-            let _ = side.cancel(id, reason);
-        }
-        None => {
-            let _ = side.abandon(id);
-        }
+    let cancelled = cancel.is_some_and(|most| {
+        let reason = String::from_utf8_lossy(&failed.reason).into_owned();
+        side.cancel(id, cut(reason, most as usize).into_bytes())
+            .is_ok()
+    });
+    if !cancelled {
+        let _ = side.abandon(id);
     }
+}
+
+/// Text cut, at a character, to at most `most` bytes.
+fn cut(mut text: String, most: usize) -> String {
+    let mut at = text.len().min(most);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text.truncate(at);
+    text
 }
 
 /// What the action awaiting a conversation it opened is given: each message of the peer's, then
@@ -721,7 +752,9 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         self.side.close();
     }
 
-    /// The side the bindings run over.
+    /// The side the bindings run over, to read its state. The runner takes its journals, learns
+    /// of what settles, and grants where the bindings say: an application that does so through
+    /// it as well takes entries, settlings, or credit from under the bindings.
     #[must_use]
     pub fn side(&self) -> &Contracted<S> {
         &self.side

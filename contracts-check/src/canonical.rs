@@ -58,7 +58,7 @@ pub struct DraftKind {
     pub states: Vec<DraftState>,
     /// The sides that may cancel it, by name, each with the most bytes of its reason.
     pub cancel: Vec<(String, u32)>,
-    /// The sides it paces, by name, each with its window.
+    /// The sides it paces, by name, each with its credit window.
     pub pace: Vec<(String, u32)>,
     /// The most conversations of it open at once. A contract needs one.
     pub limit: Option<u32>,
@@ -253,18 +253,17 @@ impl Draft {
                         );
                     }
                     *slot = Some(*number);
-                    // A reason is text, and a text field's size is at least 1; a window of 0
-                    // would grant nothing.
-                    if *number == 0 {
-                        problem(
-                            &mut errors,
-                            Problem::Zero {
-                                declaration: word.into(),
-                                kind: kind.name.clone(),
-                            },
-                        );
-                    }
                     if word == "pace" {
+                        // A credit window of 0 would grant nothing.
+                        if *number == 0 {
+                            problem(
+                                &mut errors,
+                                Problem::Zero {
+                                    declaration: word.into(),
+                                    kind: kind.name.clone(),
+                                },
+                            );
+                        }
                         let end = machine.end;
                         let leaves_open = machine.states.iter().any(|s| {
                             s.sender == Some(side) && s.transitions.iter().any(|t| t.to != end)

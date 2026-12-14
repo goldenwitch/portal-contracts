@@ -533,8 +533,9 @@ outside the contract.
 - **Fields carry types.** Each field has a type, which says which values it
   carries and gives their reading instructions, so that two sides, in
   whatever languages, read a value alike; `group_key` covering the encoding
-  holds both sides to the same types. A value that does not match its field is
-  a violation ([spec](../spec/encoding.md#fields)).
+  holds both sides to the same types. A value of the peer's that does not
+  match its field is a violation, and one this side's application gives is
+  refused ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).
   Cancellation, pacing, and limits are as declared. Precedence is held as

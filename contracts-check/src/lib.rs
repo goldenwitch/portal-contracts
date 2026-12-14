@@ -497,9 +497,9 @@ pub enum Problem {
         /// The side, for a declaration about one, or the kind below, for `precede`.
         side: Option<String>,
     },
-    /// A reason's size, a window, or a limit of 0.
+    /// A credit window or a limit of 0.
     Zero {
-        /// The declaration: `cancel`, `pace`, or `limit`.
+        /// The declaration: `pace` or `limit`.
         declaration: String,
         /// The kind of conversation.
         kind: String,

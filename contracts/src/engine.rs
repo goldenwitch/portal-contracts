@@ -315,7 +315,7 @@ impl std::error::Error for SessionViolation {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Granting {
     /// The engine grants as the journal's entries for the peer's messages are taken, up to the
-    /// kind's window. This is the default.
+    /// kind's credit window. This is the default.
     Library,
     /// The application grants, through [`Engine::grant`].
     Application,
@@ -413,7 +413,7 @@ pub struct Engine {
     /// The conversation whose frame was written last, so that the next write goes to the one
     /// after it.
     cursor: Option<ConversationId>,
-    /// The session's window, and the room each kind keeps free in it for the kinds above it.
+    /// The session window, and the room each kind keeps free in it for the kinds above it.
     window: u64,
     reserves: Vec<u64>,
     /// The bytes this side holds unacknowledged across the session's streams, as last reported,
@@ -506,7 +506,7 @@ impl Engine {
     /// Gives the engine its community's `[session]` settings, so that it keeps the room the
     /// contract's precedence asks for: it holds back a part of a message of a kind below others
     /// until what this side holds unacknowledged, with the part, leaves that room in the
-    /// session's window. Until it is given them, it keeps no room. It also refuses to open a
+    /// session window. Until it is given them, it keeps no room. It also refuses to open a
     /// conversation once this side has opened `stream_total` streams, its control stream
     /// among them; until it is given them, it sets no such number.
     pub fn set_session(&mut self, session: &Session) {
@@ -642,7 +642,7 @@ impl Engine {
     }
 
     /// Grants the peer credit for up to `count` more messages in a conversation this side paces,
-    /// within the kind's window beyond the peer's messages whose entries have been taken from the
+    /// within the kind's credit window beyond the peer's messages whose entries have been taken from the
     /// journal. Returns how many it granted.
     ///
     /// # Errors
@@ -671,7 +671,8 @@ impl Engine {
     ///
     /// Refuses when the session is over, this side has closed, the contract has no such kind,
     /// this side does not send first in it, as many of the kind are open as its limit allows, or
-    /// the message is not one its first state allows; in each case no conversation is opened.
+    /// the message is not one its first state allows, or its values do not match its fields; in
+    /// each case no conversation is opened.
     pub fn open(
         &mut self,
         kind: &str,
@@ -717,7 +718,7 @@ impl Engine {
         };
         self.next_mine += 1;
         let mut conversation = self.fresh(index);
-        // A window is at least one message, so the first is within the credit.
+        // A credit window is at least one message, so the first is within the credit.
         if let Some(paced) = &mut conversation.paced {
             paced.sent = 1;
         }
@@ -750,12 +751,12 @@ impl Engine {
         lengths: &[u64],
     ) -> Option<usize> {
         let to = machine.step(from, label)?;
-        self.fits(label, lengths).then_some(to)
+        self.lengths_can_match(label, lengths).then_some(to)
     }
 
     /// Whether a value of each of these lengths can match its field of the message, which is
     /// known from a message's lengths, before its values arrive.
-    fn fits(&self, label: &str, lengths: &[u64]) -> bool {
+    fn lengths_can_match(&self, label: &str, lengths: &[u64]) -> bool {
         self.contract.message(label).is_some_and(|message| {
             message.fields.len() == lengths.len()
                 && message
@@ -771,7 +772,7 @@ impl Engine {
     /// # Errors
     ///
     /// Refuses when the session is over or the conversation is unknown or has ended, and, with
-    /// nothing sent, when the values do not fit the message's fields, or when the peer paces this
+    /// nothing sent, when the values do not match the message's fields, or when the peer paces this
     /// side and has granted no credit for the message. When the message is not one the
     /// conversation's state allows, including when this side does not send in that state, the
     /// conversation ends as a violation this side found, the peer is told, and the refusal says
@@ -798,7 +799,7 @@ impl Engine {
             self.violate(id);
             return Err(Refusal::Violated(id));
         };
-        // Values that do not fit are the application's mistake, caught before anything leaves.
+        // Values that do not match are the application's mistake, caught before anything leaves.
         if !self.matches(label, &values) {
             return Err(Refusal::ValuesDoNotMatch(id));
         }

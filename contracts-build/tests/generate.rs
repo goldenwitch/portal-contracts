@@ -55,26 +55,27 @@ fn a_name_in_the_generated_code_stands_for_one_thing() {
     let problem = one("kind x = a:A b_\nb_ = b:B\nlimit x 1\n");
     assert!(problem.contains("`B`"), "{problem}");
     // Two fields of one message.
-    let problem = one("kind x = a:A(v u64, v bool)\nlimit x 1\n");
+    let problem = one("kind x = a:A(v u64, v bool)\nlimit x 1\ncancel x b 1\n");
     assert!(problem.contains("two fields named `v`"), "{problem}");
     // A message and a kind.
-    let problem = one("kind x = a:x\nlimit x 1\n");
+    let problem = one("kind x = a:x\nlimit x 1\ncancel x b 1\n");
     assert!(problem.contains("`x`"), "{problem}");
 }
 
 #[test]
 fn names_rust_keeps_are_raw_and_those_it_cannot_take_are_refused() {
-    let code = generate("kind x = a:A(type u64, match bool)\nlimit x 1\n").expect("generated");
+    let code = generate("kind x = a:A(type u64, match bool)\nlimit x 1\ncancel x b 1\n")
+        .expect("generated");
     assert!(code.contains("pub r#type: u64"));
     assert!(code.contains("pub r#match: bool"));
-    let problem = one("kind x = a:A(self u64)\nlimit x 1\n");
+    let problem = one("kind x = a:A(self u64)\nlimit x 1\ncancel x b 1\n");
     assert!(problem.contains("not a name Rust can use"), "{problem}");
 }
 
 #[test]
 fn exact_fields_past_64_bytes_are_boxed() {
-    let code =
-        generate("kind x = a:A(small exact 64, large exact 65)\nlimit x 1\n").expect("generated");
+    let code = generate("kind x = a:A(small exact 64, large exact 65)\nlimit x 1\ncancel x b 1\n")
+        .expect("generated");
     assert!(code.contains("pub small: [u8; 64]"));
     assert!(code.contains("pub large: ::std::boxed::Box<[u8; 65]>"));
 }
@@ -82,7 +83,10 @@ fn exact_fields_past_64_bytes_are_boxed() {
 #[test]
 fn names_the_generated_code_keeps_for_itself_are_refused() {
     for (text, name) in [
-        ("kind x = a:ENCODING\nlimit x 1\n", "`ENCODING`"),
+        (
+            "kind x = a:ENCODING\nlimit x 1\ncancel x b 1\n",
+            "`ENCODING`",
+        ),
         ("kind x = a:A y\ny = b:End\nlimit x 1\n", "`on_end`"),
         ("kind x = a:A y\ny = b:Settled\nlimit x 1\n", "`on_settled`"),
         ("kind x = a:A y\ny = b:A_B / b:AB\nlimit x 1\n", "`on_a_b`"),
@@ -112,4 +116,18 @@ fn a_credit_returning_behavior_is_offered_only_where_credit_is_still_owed() {
         .expect("generated");
     assert!(code.contains("pub fn on_item_returning_credit"));
     assert!(!code.contains("pub fn on_done_returning_credit"));
+}
+
+#[test]
+fn a_contract_names_both_its_sides() {
+    let problem = one("kind x = a:A\nlimit x 1\n");
+    assert!(problem.contains("names one side"), "{problem}");
+    generate("kind x = a:A\nlimit x 1\ncancel x b 1\n").expect("both sides named");
+}
+
+#[test]
+fn a_kind_can_be_named_as_the_generated_code_names_its_own_fields() {
+    let code =
+        generate("kind running = a:Go next\nnext = b:Ok\nlimit running 1\n").expect("generated");
+    assert!(code.contains("pub running: ::contracts_behaviors::typed::Opener"));
 }

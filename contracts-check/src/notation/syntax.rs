@@ -15,7 +15,7 @@ pub(crate) const RESERVED: [&str; 6] = ["kind", "end", "pace", "cancel", "limit"
 #[derive(Debug)]
 pub(crate) struct Grammar {
     pub rules: Vec<Rule>,
-    /// `pace kind side window`
+    /// `pace kind side credit`
     pub paces: Vec<Declared>,
     /// `cancel kind side reason`
     pub cancels: Vec<Declared>,
@@ -234,7 +234,8 @@ fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
         match word.as_str() {
             "pace" => {
                 p.next();
-                return declared(&mut p, true, 1, "a window of messages").map(Statement::Pace);
+                return declared(&mut p, true, 1, "a credit window of messages")
+                    .map(Statement::Pace);
             }
             "cancel" => {
                 p.next();

@@ -105,9 +105,11 @@ on that conversation's stream a frame other than that message's `Part`s, a
 
 A runtime MUST end the conversation as a violation this side found when its
 application asks for a message in a state that is not a sending state of this
-side, or with a label the state does not allow (a label the contract does not
-have among them), or when it abandons the conversation as one it cannot keep to
-([*Violations*](#violations)). Otherwise, a runtime MUST refuse, with nothing
+side, or with a label the state does not allow, including a label the contract
+does not have, or when it abandons the conversation as one it cannot keep to
+([*Violations*](#violations)). A runtime MUST refuse, with nothing sent, a message in a
+conversation that is not open, or once the session is over. Otherwise, a
+runtime MUST refuse, with nothing
 sent, a message whose values do not match its fields, in their number or with
 a value its field does not allow, or that the peer's credit does not allow
 ([*Credit*](#credit)); whether to keep such a message and try again is the
@@ -207,12 +209,12 @@ receiver has not read, is beside it.
 ## Cancellation
 
 A contract can let side `s` cancel conversations of kind `k`, with a reason:
-text that matches a `text` field of size `r`
-([encoding](encoding.md#fields)), for people to read
+at most `r` bytes of well-formed UTF-8, read and written as `text` is
+([encoding](encoding.md#declarations)), for people to read
 ([*Cancellation*](../proposals/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
-  the side cancel it, and the reason matches a `text` field of size `r`. A runtime MUST
+  the side cancel it, and the reason is at most `r` bytes of well-formed UTF-8. A runtime MUST
   refuse, with nothing sent, a cancellation these conditions do not allow.
 - A side that cancels MUST end the conversation as cancelled by this side,
   and MUST drop what it has not yet written of the conversation's frames,
@@ -220,7 +222,7 @@ text that matches a `text` field of size `r`
   written, and an `Opening` not yet written is written, without its `Part`s,
   so that the stream names its kind. It MUST then write `Cancel(reason)`.
 - A `Cancel` from a peer the contract lets cancel the conversation, with a
-  reason that matches a `text` field of size `r`, ends the conversation as
+  reason of at most `r` bytes of well-formed UTF-8, ends the conversation as
   cancelled by the peer,
   with its reason, and the part of a message in progress is discarded. The
   side MUST drop what it has not yet written of the conversation's frames. A
@@ -266,7 +268,7 @@ conversation that frame if it is a `Credit`: otherwise a paced side could wait
 for credit that waits behind a message its application has yet to take. It MUST read the
 peer's control stream as its frames arrive. A side MUST NOT hold more of
 a stream's bytes, read and not yet given to its conversation or session, than
-the longest frame the contract allows ([bounds](bounds.md#the-numbers)). So
+$`F`$ ([bounds](bounds.md#the-numbers)). So
 the peer's bytes wait in Portal's stream window, and not in the side's memory,
 while the side's application has yet to take what it was sent
 ([bounds](bounds.md)).
@@ -425,7 +427,7 @@ reads no more from Portal. Each conversation takes the whole messages among
 them, as it would have otherwise: one the contract does not allow ends it as
 a violation this side found. Each conversation still open then ends as lost. A
 message whose `Part`s have not all arrived is discarded. The frames read ahead
-are at most the longest frame of each stream ([*Reading*](#reading)), so the
+are at most $`F`$ bytes of each stream ([*Reading*](#reading)), so the
 bound holds to the end of the session ([bounds](bounds.md)). Nothing more is
 sent.
 

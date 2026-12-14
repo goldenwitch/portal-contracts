@@ -4,7 +4,8 @@ A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding
 ([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
 A reader MUST NOT accept a contract in another encoding, and each rule below
-is a check it makes. Each rule has one of two reasons, given with it: it keeps
+is a check it makes, except those that say what a side does, which are marked
+as such. Each rule has one of two reasons, given with it: it keeps
 the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
@@ -94,15 +95,14 @@ it is one the field's type and size allow:
 - A field's size is the most bytes a value that matches it takes. A size
   of 0 is not allowed: every type would then carry only the empty value, and
   the types would differ in encoding and not in effect.
-- `text` is read and written byte for byte: a side does not add, remove, or
+- A side reads and writes `text` byte for byte: it does not add, remove, or
   change a code point, such as a byte order mark, and does not normalize.
   Any Unicode scalar value is allowed, U+0000 among them. Whether a
   value is well-formed is decided on the whole value, not on each `Part`.
 - `u64` and `exact 8` carry the same bytes and differ in their reading
   instructions, so they are two types: a number is written as `u64`, and 8
   bytes that are not a number as `exact 8`.
-- These last two rules are for sides, not checks on a contract. A side
-  sends only values that match their fields, and treats a value of
+- A side sends only values that match their fields, and treats a value of
   the peer's that does not as a violation
   ([conversations](conversations.md#receiving)).
 
@@ -151,10 +151,10 @@ conversations have one machine, and that machine one numbering
 
 ### Declarations
 
-- `reason`: the side may cancel conversations of the kind, with a reason that
-  matches a `text` field of size `reason` ([*Fields*](#fields)): at most
-  `reason` bytes of UTF-8, read and written as `text` is. `reason` is at
-  least 1, as a `text` field's size is. A side without one may not cancel them
+- `reason`: the side may cancel conversations of the kind, with a reason of at
+  most `reason` bytes of well-formed UTF-8, read and written as `text` is
+  ([*Fields*](#fields)). A `reason` of 0 lets the side cancel with no reason.
+  A side without one may not cancel them
   ([conversations](conversations.md#cancellation)).
 - `credit`: the side's messages in conversations of the kind are paced, with
   this credit window ([conversations](conversations.md#credit)). A credit

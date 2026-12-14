@@ -24,3 +24,8 @@ limit many 1
 # Fields at the edge of a box.
 kind sizes = a:Sizes(small exact 64, large exact 65, flag bool, n u64)
 limit sizes 1
+
+# A kind named as the generated code once named a field of its own.
+kind running = a:Begin following
+following = b:Over
+limit running 1

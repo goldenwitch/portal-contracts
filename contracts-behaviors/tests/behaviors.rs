@@ -996,3 +996,163 @@ async fn in_a_kind_taken_in_order_settling_follows_the_end() {
     gate.add_permits(1);
     assert_eq!(so_far(&mut seen).await, ["Done finished", "end", "settled"]);
 }
+
+/// Fails with a reason of 17 bytes, whose last character straddles the 16th.
+struct FailingAtLength(Arc<AtomicUsize>);
+
+impl Source for FailingAtLength {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(Failed {
+                reason: format!("{}\u{e9}", "a".repeat(15)).into_bytes(),
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reason_past_its_size_is_cut_at_a_character_and_the_source_is_not_asked_again() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED_FEEDER_CANCELS,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            let asked = asked.clone();
+            bindings.source("feed", &[items], move |_, _| FailingAtLength(asked.clone()));
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Cancelled {
+            by: Who::Peer,
+            reason: "a".repeat(15).into_bytes()
+        })
+    );
+    idle().await;
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settling_waits_for_the_ends_behaviors_to_finish() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (end, settled, gate) = (events.clone(), events.clone(), gate.clone());
+            bindings
+                .on_end("feed", move |_, _| {
+                    let (end, gate) = (end.clone(), gate.clone());
+                    async move {
+                        gate.acquire().await.expect("open").forget();
+                        let _ = end.send("end finished".to_owned());
+                    }
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    asker.open("feed", start(0), ()).expect("open");
+    assert_eq!(so_far(&mut seen).await, Vec::<String>::new());
+    gate.add_permits(1);
+    assert_eq!(so_far(&mut seen).await, ["end finished", "settled"]);
+}
+
+/// A context that says when it is let go.
+#[derive(Default)]
+struct Watched(Option<mpsc::UnboundedSender<&'static str>>);
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some(to) = &self.0 {
+            let _ = to.send("let go");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_context_waiting_to_settle_is_let_go_once_the_session_is_lost() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    let (asker, _feeder, observer) = run(
+        FEED,
+        move |bindings: &mut Bindings<Watched>, _| {
+            bindings
+                .in_order("feed")
+                .on("feed", "Item", move |_, _| {
+                    let held = held.clone();
+                    async move { held.acquire().await.expect("open").forget() }
+                })
+                .on_settled("feed", |_| async {});
+        },
+        feeds(&made, &asked),
+    )
+    .await;
+    let (to, mut let_go) = mpsc::unbounded_channel();
+    asker
+        .open("feed", start(1), Watched(Some(to)))
+        .expect("open");
+    // The item's behavior holds the conversation's end back until the session is lost; then
+    // the end is taken, and the conversation waits to settle, which it will not.
+    idle().await;
+    lose(&observer);
+    within(asker.finished()).await;
+    gate.add_permits(1);
+    idle().await;
+    assert_eq!(let_go.try_recv(), Ok("let go"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_whose_context_cannot_be_made_starts_no_behavior() {
+    let (made, asked) = (Arc::default(), Arc::default());
+    let started = Arc::new(AtomicUsize::new(0));
+    let counted = started.clone();
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED_FEEDER_CANCELS,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            feeds(&made, &asked)(bindings, compiled);
+            let (on_start, on_end) = (counted.clone(), counted.clone());
+            bindings
+                .context("feed", |_| panic!("no context"))
+                .on("feed", "Start", move |_, _| {
+                    on_start.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                })
+                .on_end("feed", move |_, _| {
+                    on_end.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                });
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert!(matches!(
+        within(ended.recv()).await,
+        Some(End::Cancelled { by: Who::Peer, .. })
+    ));
+    idle().await;
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}

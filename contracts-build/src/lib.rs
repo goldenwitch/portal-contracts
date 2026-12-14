@@ -80,8 +80,25 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Io(path.to_owned(), e))?;
     let code = generate(&text).map_err(|problems| Error::Contract(path.to_owned(), problems))?;
     let out = std::env::var_os("OUT_DIR").ok_or(Error::NoOutDir)?;
-    let stem = path.file_stem().unwrap_or_default();
-    let target = Path::new(&out).join(stem).with_extension("rs");
+    // `include_contract!` names the module, and the file, by the stem.
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    check_ident(stem, &mut problems);
+    if KEYWORDS.contains(&stem)
+        || stem.is_empty()
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        problems.push(format!(
+            "the file's name before its extension, `{stem}`, is not a name `include_contract!` can take"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(Error::Contract(path.to_owned(), problems));
+    }
+    let target = Path::new(&out).join(format!("{stem}.rs"));
     std::fs::write(&target, code).map_err(|e| Error::Io(target, e))
 }
 
@@ -162,6 +179,13 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
     for (name, _) in &sides {
         check_ident(name, &mut problems);
         top.add(name.clone(), format!("the side `{name}`"), &mut problems);
+    }
+    // Each side's bindings are a module named by the side.
+    if let [(name, _)] = &sides[..] {
+        problems.push(format!(
+            "the contract names one side, `{name}`, and the other has no name to give its bindings: \
+             name it, as in a `cancel` line"
+        ));
     }
     for kind in &kinds {
         kind.check_names(contract, &mut problems);
@@ -420,12 +444,15 @@ impl Kind {
                 format!("what leads into `{kind}`'s state `{}`", self.states[*state]),
             );
         }
-        for side in self.side_names.iter().flatten() {
+        for (index, side) in self.side_names.iter().enumerate() {
+            let Some(side) = side else { continue };
             add(pascal(side), format!("`{kind}`'s bindings for `{side}`"));
-            add(
-                format!("{}Sources", pascal(side)),
-                format!("`{kind}`'s sources for `{side}`"),
-            );
+            if !self.sources[index].is_empty() {
+                add(
+                    format!("{}Sources", pascal(side)),
+                    format!("`{kind}`'s sources for `{side}`"),
+                );
+            }
         }
         // Each side's bindings: their methods, and their sources' fields.
         for (index, side) in self.side_names.iter().enumerate() {
@@ -607,7 +634,17 @@ impl Out {
                     .size
                     .or(field.ty.fixed_size())
                     .expect("a contract has a size for each field");
-                w!(self, "    /// `{} {size}`.", field.ty.name());
+                match field.ty {
+                    FieldType::U64 | FieldType::Bool => {
+                        w!(self, "    /// `{}`.", field.ty.name());
+                    }
+                    FieldType::Exact => w!(self, "    /// `exact {size}`."),
+                    FieldType::Bytes | FieldType::Text => w!(
+                        self,
+                        "    /// `{} {size}`: at most {size} bytes, and a longer value is refused when sent.",
+                        field.ty.name()
+                    ),
+                }
                 w!(
                     self,
                     "    pub {}: {},",
@@ -773,7 +810,8 @@ impl Out {
         }
         for (state, led) in kind.led.iter().filter(|(_, led)| led.len() > 1) {
             let doc = format!(
-                "The messages that lead into the state `{}` from another.",
+                "The messages that lead into the state `{}`: from another state, or, for the \
+                 initial state, by opening into it.",
                 kind.states[*state]
             );
             let name = format!("{}From", kind.state_type(*state));
@@ -902,9 +940,9 @@ impl Out {
             if opens {
                 w!(
                     self,
-                    "        /// The bindings, which have no source: this side's only message in"
+                    "        /// The bindings, which have no source: this side sends only the message"
                 );
-                w!(self, "        /// the kind is the one it opens with.");
+                w!(self, "        /// it opens a conversation with.");
                 w!(self, "        #[must_use]");
                 w!(self, "        pub fn new() -> Self {{");
                 w!(self, "            Self::empty()");
@@ -1169,7 +1207,7 @@ impl Out {
         );
         w!(
             self,
-            "    /// parameter is the context of one kind, in the contract's order of kinds:"
+            "    /// parameter is the context of one kind, in the contract's order of kinds, by name:"
         );
         for (i, kind) in kinds.iter().enumerate() {
             w!(self, "    /// `C{i}` for `{}`.", kind.name);
@@ -1212,7 +1250,7 @@ impl Out {
         }
         w!(
             self,
-            "        running: ::std::sync::Arc<{G}::Running<S, {G}::Erased>>,"
+            "        __running: ::std::sync::Arc<{G}::Running<S, {G}::Erased>>,"
         );
         w!(self, "    }}");
         w!(self, "");
@@ -1269,7 +1307,7 @@ impl Out {
                 "                {k}: {T}::Opener::new(running.clone(), super::{k}::KIND),"
             );
         }
-        w!(self, "                running,");
+        w!(self, "                __running: running,");
         w!(self, "            }})");
         w!(self, "        }}");
         w!(self, "    }}");
@@ -1289,7 +1327,7 @@ impl Out {
             "        /// Closes this side: it opens no more conversations, and lets those open end."
         );
         w!(self, "        pub fn close(&self) {{");
-        w!(self, "            self.running.close();");
+        w!(self, "            self.__running.close();");
         w!(self, "        }}");
         w!(self, "");
         w!(
@@ -1297,7 +1335,7 @@ impl Out {
             "        /// Resolves once the session has finished and every entry has been taken."
         );
         w!(self, "        pub async fn finished(&self) {{");
-        w!(self, "            self.running.finished().await;");
+        w!(self, "            self.__running.finished().await;");
         w!(self, "        }}");
         w!(self, "");
         w!(
@@ -1314,14 +1352,14 @@ impl Out {
         );
         w!(
             self,
-            "            self.running.cancel(id, reason.as_bytes().to_vec())"
+            "            self.__running.cancel(id, reason.as_bytes().to_vec())"
         );
         w!(self, "        }}");
         w!(self, "");
         w!(self, "        /// The side the bindings run over.");
         w!(self, "        #[must_use]");
         w!(self, "        pub fn side(&self) -> &{G}::Contracted<S> {{");
-        w!(self, "            self.running.side()");
+        w!(self, "            self.__running.side()");
         w!(self, "        }}");
         w!(self, "    }}");
         w!(self, "}}");

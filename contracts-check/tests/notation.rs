@@ -232,14 +232,10 @@ fn a_value_matches_its_field() {
 }
 
 #[test]
-fn a_reason_is_text_of_at_least_one_byte() {
-    assert_eq!(
-        refuse("kind x = a:A\nlimit x 1\ncancel x a 0\n"),
-        [Problem::Zero {
-            declaration: "cancel".into(),
-            kind: "x".into()
-        }]
-    );
+fn a_reason_can_be_empty_and_only_empty() {
+    let empty = contract("kind x = a:A\nlimit x 1\ncancel x a 0\n");
+    assert_eq!(empty.kind("x").and_then(|k| k.cancel(Side::Zero)), Some(0));
+    assert_ne!(empty, contract("kind x = a:A\nlimit x 1\n"));
 }
 
 #[test]
