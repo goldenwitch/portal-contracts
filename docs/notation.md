@@ -27,7 +27,9 @@ limit run_command 8
   label appears, it is the same side and the same fields.
 - Expressions: sequence is juxtaposition (`a:One b:Two`); alternatives are
   separated by `/`; `*`, `+` and `?` repeat or make optional what they follow;
-  parentheses group.
+  parentheses group. Right after a message, `(` begins its fields, so a group
+  that follows a message without fields goes in a rule of its own:
+  `x = b:B more` and `more = b:D more / b:Stop`, not `x = b:B (b:D)* b:Stop`.
 - A rule can name itself only as the last thing it does, and only after a
   message, as `running` does above: the contract is a finite machine.
 - Names are letters, digits, and `_`. A label begins with a capital letter
@@ -116,8 +118,11 @@ Four kinds of line declare more about a kind:
 | a label, `Put` | a struct, `store::Put`, with a field per field |
 | a kind, `put` | a module, `store::put` |
 | a state, `storing` | an enum of its messages, `store::put::Storing`, and a field of the sources struct, `storing` |
-| a side, `server` | a module of its bindings, `store::server`, and a struct per kind, `store::put::Server` |
+| a side, `server` | a module of its bindings, `store::server`; a struct per kind, `store::put::Server`; and its sources, `store::put::ServerSources` |
 | a field, `key` | a struct field, `key` |
+
+A side's `Bindings` and `Running` take each kind's context type, in order of
+the kinds' names.
 
 Names do not cross the wire: the contract numbers its sides and states, and
 two sides that name them differently still hold one contract. A name that

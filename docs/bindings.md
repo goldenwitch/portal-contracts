@@ -6,6 +6,15 @@ which `contracts-build` generates from the contract. This page describes them;
 [the quick start](quick-start.md) puts them to work. The examples use
 [`store.contract`](../examples/store/store.contract).
 
+Everything here runs on a Tokio runtime. The names used below come from:
+
+```rust
+use contracts_behaviors::typed::{End, Given, Next, Source, stock};
+use contracts_behaviors::{Selection, Trigger, Unbound, Window};
+use contracts_behaviors::testing::{idle, lose, sides_as, within}; // the `testing` feature
+use contracts_portal::{Contracted, Session};
+```
+
 ## The pieces
 
 - A **source** is asked for the message to send in a state where this side
@@ -17,6 +26,13 @@ which `contracts-build` generates from the contract. This page describes them;
 - A **context** is a conversation's own data, which every binding of the
   conversation reads as an `Arc<C>`.
 
+A conversation's **journal** is what this side has recorded of it, in order:
+each message, either side's, and then its end. The runner takes each
+**entry** of the journal, and starting behaviors, giving entries to an action,
+and asking sources follow from what it takes. A conversation **settles** once
+the peer has taken its end. [The vocabulary](../spec/vocabulary.md) defines
+these and the spec's other terms.
+
 ## A side's bindings
 
 Each side has a module, `store::server` and `store::client`, whose `Bindings`
@@ -26,9 +42,14 @@ has a field for each kind. Leaving a kind out does not compile:
 let running = store::server::Bindings { get: .., put: .., list: .. }.run(side)?;
 ```
 
-`run` refuses a side started with another contract, or as the other side. Its
-type parameters are each kind's context type, in the contract's order of kinds
-(by name); the generated docs list which is which.
+`run` refuses a side started with another contract, or as the other side.
+
+`Bindings`' type parameters are each kind's context type, in the contract's
+order of kinds, which is by name: `store::server::Bindings<C0, C1, C2>` is
+`get`, `list`, `put`. `Running`'s, after the session, are the contexts of
+just the kinds this side opens, in the same order. The generated docs list
+which is which. Adding a kind renumbers them, so a type alias for your side's
+`Running` keeps the change in one place.
 
 Each kind's field is made by a constructor on the side's struct for the kind,
 `store::get::Server` or `store::get::Client`, and its form depends on what the
@@ -36,10 +57,13 @@ side does in the kind:
 
 | The side | Sends after opening | Constructor |
 | --- | --- | --- |
-| takes the kind | yes | `new(ServerSources { context: \|opening\| .., state: .. })` |
+| takes the kind | yes | `new(<Side>Sources { context: \|opening\| .., <state>: .. })` |
 | takes the kind | no | `new()`, or `with_context(\|opening\| ..)` |
-| opens the kind | yes | `new(ClientSources { context: Given::<C>::new(), state: .. })` |
+| opens the kind | yes | `new(<Side>Sources { context: Given::<C>::new(), <state>: .. })` |
 | opens the kind | no | `new()` |
+
+`<Side>Sources` is named by the side, `ServerSources` for `server`, and has a
+field for each `<state>` where the side sends.
 
 Behaviors are added after the constructor: `get::Server::new(..).on_end(..)`.
 
@@ -70,7 +94,29 @@ put::Server::new(put::ServerSources {
 `typed::stock` has the two sources that recur: `once` (and `try_once`, which
 can fail), which answers once with what its future works out, and `list`,
 which answers with each item and then a last message. Anything that implements
-`typed::Source<State>` is a source.
+`typed::Source<State>` is a source, such as one that keeps state across the
+messages it sends:
+
+```rust
+// For a state `items = feeder:Item(n u64) items / feeder:Done`.
+struct Counting { left: u64 }
+
+impl Source<feed::Items> for Counting {
+    fn next(&mut self) -> contracts_behaviors::typed::Answer<'_, feed::Items> {
+        let next = match self.left {
+            0 => feed::Items::Done,
+            n => { self.left = n - 1; Item { n }.into() }
+        };
+        Box::pin(async move { Ok(next) })
+    }
+}
+```
+
+A source that cannot answer returns `Err(contracts_behaviors::Failed { reason })`:
+the conversation is cancelled with that reason, where this side may cancel it.
+This is also how the side that takes a conversation cancels it: behaviors and
+sources do not see a conversation's id, and a source decides what this side
+sends next, including that it sends nothing more.
 
 On the side that takes a kind, `context` derives the context from the opening
 message. On the side that opens it, the context is given when a conversation
@@ -130,7 +176,12 @@ list::Client::new().window_key(Window::all_since_previous(), |cx, keys| async mo
 A `Window` is a selection (`Newest`, `Last(n)`, or `All` since the previous
 run) and a trigger (`PreviousRunFinished`, or `Entries(n)`):
 `Window::newest()` runs with the newest message each time the previous run
-finishes. Each message is taken as it arrives, so the peer is not held back by
+finishes, and `Window::all_since_previous()` with every one since; other
+combinations are written out:
+
+```rust
+let batches = Window { selection: Selection::All, trigger: Trigger::Entries(100) };
+``` Each message is taken as it arrives, so the peer is not held back by
 those a window passes over, and once the conversation ends, what a window
 holds goes to one more run.
 
@@ -146,19 +197,33 @@ holds goes to one more run.
   `Next::End(end)`, which each later call gives again. No behavior starts for
   it. Dropping it leaves the rest of the conversation to the runner.
 
-`first` is any of the kind's opening messages, such as `Get { key }`. Taking an
-awaited message returns its credit, so an action that stops asking holds its
-peer to the credit already granted.
+`first` is any of the kind's opening messages, such as `Get { key }`. Opening
+is refused with a `Refusal`: `AtLimit` where the kind is at its limit (which
+`open_when_room` waits out), `OpeningDoesNotMatch` where a value does not
+match its field, such as a `String` past its `text` size, and others the
+`Refusal` docs list. Taking an awaited message returns its credit, so an
+action that stops asking holds its peer to the credit already granted.
 
 `Running` also has `cancel(id, reason)`, where the contract lets this side
 cancel; `close()`, after which it opens no more conversations; `finished()`,
 which resolves once the session has finished and every entry has been taken;
 and `side()`, a read-only view of the side's state.
 
+## A side's life
+
+A side runs from `run` until its session ends: its bindings run in tasks of
+their own, so dropping `Running` does not stop them. `close()` opens no more
+conversations, and lets those open end; the session ends once both sides have
+closed and every conversation has, or when Portal loses it, which ends every
+conversation still open as lost. `finished()` resolves then, once every entry
+has been taken.
+
 ## Testing
 
-With the `testing` feature, `testing::sides(&contract)` starts both sides over
-a session in memory, and `testing::lose` ends it as lost. Run tests with
+With the `testing` feature, `testing::sides_as(&contract, side)` starts both
+sides over a session in memory: the side numbered `side` (such as
+`store::client::SIDE`), the other, and a handle on the session, which
+`testing::lose` ends as lost. Run tests with
 `#[tokio::test(start_paused = true)]`: nothing in the library reads the clock,
 so it moves only when every task waits. `within(future)` fails once every task
 waits and the future has not finished, which is a deadlock, and `idle()`

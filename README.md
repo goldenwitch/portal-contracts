@@ -2,7 +2,9 @@
 
 Typed conversations between two peers over a
 [Portal](https://github.com/goldenwitch/portal) session, held to a protocol
-both peers agree on.
+both peers agree on. Portal connects the members of a group and gives each
+pair a session that carries ordered, reliable streams; this library runs a
+protocol over that session.
 
 You write the protocol down as a **contract**: the kinds of conversation two
 sides have, who sends which message when, each field's type and size, how
@@ -20,11 +22,13 @@ limit get 8
 ```
 
 From that file, a build script generates Rust: a struct for each message, an
-enum for each point in a conversation, and each side's bindings, so code and
-contract cannot disagree.
+enum for each point in a conversation, and each side's bindings. Code that
+sends a message a point does not allow, or a field of the wrong type, does not
+compile; a value past its field's size is refused when sent.
 
 ```rust
-let mut answers = client.get.open_awaited(Get { key: "colour".into() }, ())?;
+// `running` is the client's side, running: one way to open each kind it opens.
+let mut answers = running.get.open_awaited(Get { key: "colour".into() }, ())?;
 match answers.next().await {
     Next::Received(get::Received::Value(value)) => println!("{:?}", value.value),
     Next::Received(get::Received::Missing) => println!("no colour"),
@@ -36,25 +40,42 @@ match answers.next().await {
 
 - **A protocol that is checked before it runs.** The checker refuses a
   contract where a conversation could reach a point it cannot end from, or
-  where both sides could send at once, and gives each contract one encoding.
-  What a side holds has a bound the contract fixes, whatever the peer does,
-  and a side refuses to start where that bound does not fit its community.
+  where both sides could send at once. What a side holds has a bound the
+  contract fixes, whatever the peer does, and a side refuses to start where
+  that bound does not fit the session's settings.
 - **Types in the contract.** A field is `bytes`, `exact`, `text`, `u64`, or
   `bool`, with a size, and the spec gives each type's reading instructions, so
   both sides read a value alike; a value that does not match is refused when
   sent and a violation when received.
-- **Generated bindings.** Each side gives a *source* for each point where it
-  sends, by name (leaving one out does not compile), and binds *behaviors* to
-  what it receives; or an action opens a conversation and awaits its answers
-  in order.
-- **Conversations that share a session.** Credit paces a fast sender to a slow
-  receiver, or to the work its behaviors do; precedence keeps room for small
-  conversations behind large ones; a conversation can be cancelled; a slow or
-  failing piece of the application holds back its own conversation and no
-  other.
+- **Generated bindings.** Each side gives a *source*, code asked for the next
+  message, for each point where it sends, by name (leaving one out does not
+  compile), and binds *behaviors*, code started as messages arrive, to what it
+  receives; or the code that opens a conversation awaits its answers in order.
+- **Conversations that share a session.** Each conversation has a stream of
+  its own. *Credit* paces a fast sender to a slow receiver, or to the work its
+  behaviors do; *precedence* keeps room for small conversations behind large
+  ones; a conversation can be cancelled. A slow or failing piece of the
+  application holds back its own conversation, and the peer's side of it, and
+  no other.
 - **Testable without a clock.** Both sides run over a session in memory, on a
   clock that moves only when every task waits, so a deadlock fails a test at
   once and nothing compares a time.
+
+## What it does not do
+
+- It runs over Portal, or over the session in memory it has for tests; another
+  transport needs an adapter like `contracts-portal`.
+- It connects two sides. A protocol among more parties is pairs of them.
+- The generated bindings are Rust. Another language can implement the
+  [specification](spec/index.md), which is written for that.
+- It has no timeouts or retries of its own: a conversation waits on its peer
+  until the peer answers, cancels, or the session ends, and what to do about a
+  slow peer is the application's.
+- It does not reconcile two contracts. Both members of a group hold the same
+  one, which the group's key covers; a member that holds another is found out
+  only when its peer sends what its contract does not allow, which ends that
+  conversation, or the session where the frame is not one any conversation
+  could take.
 
 ## Documentation
 
@@ -73,6 +94,7 @@ match answers.next().await {
   [behaviors](proposals/behaviors.md) is the layer an application binds to,
   and lists where each of its outcomes is shown.
 - [Research](research/): the surveys of session types behind the proposals.
+- The crates' API docs: `cargo doc --open` in a checkout.
 
 [portal-rescue](https://github.com/goldenwitch/portal-rescue) is an
 application written on the library: a desk that inspects, images, and reboots
@@ -81,10 +103,10 @@ a machine booted into rescue.
 ## Status
 
 The protocol layer and the behavior layer are built to their proposals, and
-the behavior layer is locked for v1. The crates are not yet published to
-crates.io; depend on them from this repository, pinned to a revision. The
-typed bindings are generated for Rust; the encoding, the field types' reading
-instructions, and the wire format are specified for any language.
+the behavior layer is locked for v1: its outcomes, and the tests that show
+each, are listed at the end of [its proposal](proposals/behaviors.md). The
+crates need Rust 1.88 or later and are not yet published to crates.io; depend
+on them from this repository, pinned to a revision.
 
 ## Crates
 

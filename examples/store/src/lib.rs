@@ -85,9 +85,9 @@ pub struct Client<S: Session> {
     running: store::client::Running<S, (), (), ()>,
 }
 
-/// Why an action of the client's did not finish.
+/// Why an action of the client's did not finish as asked.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Failed {
+pub enum StoreError {
     /// The conversation could not be opened.
     Refused(String),
     /// It ended another way than the kind's end.
@@ -119,7 +119,7 @@ impl<S: Session> Client<S> {
     /// # Errors
     ///
     /// The conversation did not reach its end.
-    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Failed> {
+    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
         let opened = self
             .running
             .get
@@ -130,11 +130,11 @@ impl<S: Session> Client<S> {
                 (),
             )
             .await;
-        let mut answers = opened.map_err(|refusal| Failed::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
         match answers.next().await {
             Next::Received(get::Received::Value(value)) => Ok(Some(value.value)),
             Next::Received(get::Received::Missing) => Ok(None),
-            Next::End(end) => Err(Failed::Ended(end)),
+            Next::End(end) => Err(StoreError::Ended(end)),
         }
     }
 
@@ -143,19 +143,19 @@ impl<S: Session> Client<S> {
     /// # Errors
     ///
     /// The server refused it, or the conversation did not reach its end.
-    pub async fn put(&self, key: &str, value: Vec<u8>) -> Result<(), Failed> {
+    pub async fn put(&self, key: &str, value: Vec<u8>) -> Result<(), StoreError> {
         let put = Put {
             key: key.to_owned(),
             value,
         };
         let opened = self.running.put.open_awaited_when_room(put, ()).await;
-        let mut answers = opened.map_err(|refusal| Failed::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
         match answers.next().await {
             Next::Received(put::Received::Stored) => Ok(()),
             Next::Received(put::Received::Refused(refused)) => {
-                Err(Failed::NotStored(refused.reason))
+                Err(StoreError::NotStored(refused.reason))
             }
-            Next::End(end) => Err(Failed::Ended(end)),
+            Next::End(end) => Err(StoreError::Ended(end)),
         }
     }
 
@@ -164,12 +164,12 @@ impl<S: Session> Client<S> {
     /// # Errors
     ///
     /// The conversation did not reach its end, or was cancelled before it did.
-    pub async fn list(&self, prefix: &str, most: usize) -> Result<Vec<String>, Failed> {
+    pub async fn list(&self, prefix: &str, most: usize) -> Result<Vec<String>, StoreError> {
         let list = List {
             prefix: prefix.to_owned(),
         };
         let opened = self.running.list.open_awaited_when_room(list, ()).await;
-        let mut answers = opened.map_err(|refusal| Failed::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
         let mut keys = Vec::new();
         loop {
             match answers.next().await {
@@ -180,7 +180,7 @@ impl<S: Session> Client<S> {
                 Next::Received(list::Received::Key(key)) => keys.push(key.key),
                 Next::Received(list::Received::Listed) => return Ok(keys),
                 Next::End(End::Cancelled { .. }) => return Ok(keys),
-                Next::End(end) => return Err(Failed::Ended(end)),
+                Next::End(end) => return Err(StoreError::Ended(end)),
             }
         }
     }

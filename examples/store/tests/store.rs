@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The store's client and server, over a session in memory, on a paused clock.
 
-use contracts_behaviors::testing::{idle, sides, within};
-use contracts_example_store::{Client, Failed, Values, serve, store};
+use contracts_behaviors::testing::{idle, sides_as, within};
+use contracts_example_store::{Client, StoreError, Values, serve, store};
 
 /// Starts both sides over one session in memory: the client, the server's values, and the
-/// server's side, which runs as long as it is held.
+/// server's running bindings.
 async fn started() -> (
     Client<contracts_portal::memory::Memory>,
     Values,
     store::server::Running<contracts_portal::memory::Memory>,
 ) {
-    let (zero, one, _) = sides(&store::contract()).await.expect("both sides");
-    let (client, server) = if store::client::SIDE == zero.side() {
-        (zero, one)
-    } else {
-        (one, zero)
-    };
+    // The client's side, the server's, and a handle on the session that `testing::lose` ends.
+    let (client, server, _session) = sides_as(&store::contract(), store::client::SIDE)
+        .await
+        .expect("both sides");
     let values = Values::default();
     let server = serve(server, values.clone()).expect("the server's bindings");
     (
@@ -54,7 +52,7 @@ async fn the_server_refuses_an_empty_key() {
     let (client, values, _server) = started().await;
     assert_eq!(
         within(client.put("", b"x".to_vec())).await,
-        Err(Failed::NotStored("a key is not empty".to_owned()))
+        Err(StoreError::NotStored("a key is not empty".to_owned()))
     );
     idle().await;
     assert!(values.lock().expect("unpoisoned").is_empty());

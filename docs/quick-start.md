@@ -2,9 +2,11 @@
 
 This walks through [`examples/store`](../examples/store), a key-value store
 whose client and server talk over a contract. Each step names the file it
-comes from, and the example's tests run every step.
+comes from; the example's tests run steps 1 to 5, and step 6 shows the same
+sides over a real Portal session.
 
-You need a recent stable Rust: 1.88 or later. The crates
+You need Rust 1.88 or later, and a Tokio runtime: the bindings run as Tokio
+tasks. The crates
 are not on crates.io; depend on them from this repository:
 
 ```toml
@@ -62,7 +64,9 @@ precede list put
 
 ## 2. Generate its types
 
-A build script turns the contract into Rust, and the crate includes it. From
+A build script turns the contract into Rust, and the crate includes it as a
+module named by the file's stem: `store.contract` becomes `store`. Name it
+something other than your crate, or doc tests find two `store`s. From
 [`build.rs`](../examples/store/build.rs) and
 [`src/lib.rs`](../examples/store/src/lib.rs):
 
@@ -91,6 +95,15 @@ The module `store` now holds:
 
 A contract the checker refuses, or a state the code could not name, fails the
 build with the reason.
+
+The rest of the example imports:
+
+```rust
+use contracts_behaviors::typed::{End, Given, Next, stock};
+use contracts_behaviors::Unbound;
+use contracts_portal::{Contracted, Session};
+use store::{Get, Put, List, Key, Value, Refused, get, put, list};
+```
 
 ## 3. Bind the server
 
@@ -140,13 +153,18 @@ The client opens every kind, and awaits the answers itself, so it binds no
 source (opening supplies its only message in each kind) and no behavior:
 
 ```rust
-let running = store::client::Bindings {
+let running: store::client::Running<S, (), (), ()> = store::client::Bindings {
     get: get::Client::new(),
     list: list::Client::new(),
     put: put::Client::new(),
 }
 .run(side)?;
 ```
+
+`Running`'s type parameters after the session are the contexts of the kinds
+this side opens, here `get`, `list`, and `put` (kinds are in order of their
+names), each `()` since the client keeps none. The server opens no kind, so its
+`Running` is `store::server::Running<S>`.
 
 Then an action opens a conversation and awaits its answers in order, and then
 its end:
@@ -156,7 +174,7 @@ let mut answers = running.get.open_awaited_when_room(Get { key: key.to_owned() }
 match answers.next().await {
     Next::Received(get::Received::Value(value)) => Ok(Some(value.value)),
     Next::Received(get::Received::Missing) => Ok(None),
-    Next::End(end) => Err(Failed::Ended(end)),
+    Next::End(end) => Err(StoreError::Ended(end)),
 }
 ```
 
@@ -175,10 +193,14 @@ test whose sides deadlock, as soon as they do, and `idle` returns once no task
 can go on. From [`tests/store.rs`](../examples/store/tests/store.rs):
 
 ```rust
+use contracts_behaviors::testing::{idle, sides_as, within};
+
 #[tokio::test(start_paused = true)]
 async fn the_client_puts_gets_and_lists() {
-    let (zero, one, _) = sides(&store::contract()).await.expect("both sides");
-    let (client, server) = if store::client::SIDE == zero.side() { (zero, one) } else { (one, zero) };
+    // The client's side, the server's, and a handle on the session that `testing::lose` ends.
+    let (client, server, _session) = sides_as(&store::contract(), store::client::SIDE)
+        .await
+        .expect("both sides");
     let _server = serve(server, Values::default()).expect("the server's bindings");
     let client = Client::run(client).expect("the client's bindings");
 
@@ -191,7 +213,8 @@ async fn the_client_puts_gets_and_lists() {
 
 Over a real session, each member of a [Portal](https://github.com/goldenwitch/portal)
 group starts its side on its portal, with the community's session settings
-from the manifest:
+from the manifest. This needs Portal itself as a dependency, at the revision
+`contracts-portal` pins (in its `Cargo.toml`), for the portal and its manifest:
 
 ```rust
 use contracts_portal::Contracted;

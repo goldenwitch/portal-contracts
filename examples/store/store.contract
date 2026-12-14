@@ -17,6 +17,7 @@ limit list 2
 pace list server 16
 cancel list client 64
 
-# A put waits for a get or a list already writing.
+# While a put is being written, each side keeps room in the session for gets and lists, so a
+# large value does not hold them back.
 precede get put
 precede list put
