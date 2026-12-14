@@ -337,3 +337,33 @@ async fn a_typed_window_runs_with_the_messages_it_selects() {
         .collect();
     assert_eq!(got, [4, 3, 2, 1, 0], "none twice, none left out, in order");
 }
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "happens before every task waits")]
+async fn a_test_whose_sides_deadlock_fails_at_the_helper_that_awaits() {
+    let (events, _seen) = mpsc::unbounded_channel();
+    let (asker, _feeder) = run(&events).await;
+    // After the feed, the test awaits what no task will give: every task comes to wait, and the
+    // helper fails then, without a time compared.
+    let mut feed = asker
+        .feed
+        .open_awaited(
+            Start {
+                count: 0,
+                note: "deadlock".to_owned(),
+            },
+            (),
+        )
+        .expect("open");
+    while let Next::Received(_) = within(feed.next()).await {}
+    let (_never, waits) = tokio::sync::oneshot::channel::<()>();
+    let _ = within(waits).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_helper_that_waits_for_idleness_returns_once_no_task_can_go_on() {
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (_asker, _feeder) = run(&events).await;
+    idle().await;
+    assert!(seen.try_recv().is_err(), "nothing happens");
+}

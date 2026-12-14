@@ -1322,3 +1322,115 @@ async fn a_window_that_would_never_run_is_refused() {
         Some([Unbound::EmptyWindow { .. }])
     ));
 }
+
+/// Answers with `Start`, a message no state of the feeder's allows.
+struct Wrong;
+
+impl Source for Wrong {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { Ok(Message::new("Start", vec![vec![0]])) })
+    }
+}
+
+/// Panics when asked.
+struct Panicking;
+
+impl Source for Panicking {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { panic!("the source broke") })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_untyped_source_that_answers_with_a_message_its_state_does_not_allow_ends_it() {
+    let (ends, mut ended) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            bindings.on_end("feed", move |_, end| {
+                let _ = ends.send(end);
+                async {}
+            });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Wrong);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        within(ended.recv()).await,
+        Some(End::Violation {
+            found_by: Who::Peer
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_panics_while_asked_ends_its_conversation_and_no_other() {
+    for (text, expected) in [
+        (
+            FEED_FEEDER_CANCELS,
+            End::Cancelled {
+                by: Who::Peer,
+                reason: Vec::new(),
+            },
+        ),
+        (
+            FEED,
+            End::Violation {
+                found_by: Who::Peer,
+            },
+        ),
+    ] {
+        let (ends, mut ended) = mpsc::unbounded_channel();
+        let (asker, _feeder, _) = run(
+            text,
+            |bindings: &mut Bindings<()>, _| {
+                bindings.on_end("feed", move |_, end| {
+                    let _ = ends.send(end);
+                    async {}
+                });
+            },
+            |bindings: &mut Bindings<()>, compiled| {
+                let items = compiled.state("feed", "items").expect("items");
+                bindings.source("feed", &[items], |_, _| Panicking);
+            },
+        )
+        .await;
+        asker.open("feed", start(1), ()).expect("open");
+        assert_eq!(within(ended.recv()).await, Some(expected));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_that_ends_as_a_violation_does_not_settle() {
+    let (events, mut seen) = mpsc::unbounded_channel();
+    let (asker, _feeder, _) = run(
+        FEED,
+        |bindings: &mut Bindings<()>, _| {
+            let (end, settled) = (events.clone(), events.clone());
+            bindings
+                .on_end("feed", move |_, end_| {
+                    let _ = end.send(format!("{end_:?}"));
+                    async {}
+                })
+                .on_settled("feed", move |_| {
+                    let _ = settled.send("settled".to_owned());
+                    async {}
+                });
+        },
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Failing);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("open");
+    assert_eq!(
+        so_far(&mut seen).await,
+        ["Violation { found_by: Peer }"],
+        "its stream is reset, so it does not settle"
+    );
+}

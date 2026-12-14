@@ -1,8 +1,11 @@
 # Proposal: behaviors
 
-Status: agreed intentions and outcomes: the deliverable the behavior layer is
-built to. The mechanism is designed to reach them, and is judged by them; the
-decisions about it are recorded under *Decisions*.
+Status: locked for v1. These are the agreed intentions and outcomes the
+behavior layer is built to, the decisions that reach them are recorded under
+*Decisions*, and each outcome's demonstration runs, as *Where each outcome is
+shown* lists. Converting an application's own types in `bytes` fields is left
+out of v1 (*Left open*). A change to an outcome here is a change to the
+behavior layer's v1.
 
 ## Purpose
 
@@ -241,18 +244,20 @@ not allow; an untyped source that supplies one ends its conversation.
 
 A source that is slow delays its own conversation, and the library goes on
 reading, and other conversations go on, while it waits. A source that fails,
-that cannot supply a message, or that is dropped while its conversation is in
-its states, such as by a task cancelled while it awaits, ends its
-conversation, and no other; where the protocol lets this side cancel, the
+that cannot supply a message, or that panics while it is made or asked, ends
+its conversation, and no other; where the protocol lets this side cancel, the
 peer sees a cancellation, and otherwise a violation, since this side cannot
-keep to the protocol.
+keep to the protocol. The runner holds each source, and drops it only when its
+conversation leaves its states, so no task of the application's can drop a
+source while its conversation waits on it.
 
 *Shown by:* a source that does not answer holds back its own conversation,
-while others proceed and the member keeps reading; a source that fails ends
-its conversation and no other; in a conversation this side may cancel, a
-source dropped mid-conversation, including by a task cancelled while it
-awaits, reaches the peer as a cancellation, and in one it may not, as a
-violation.
+while others proceed and the member keeps reading; a source that fails, one
+that panics while made, and one that panics while asked end their
+conversation and no other, reaching the peer as a cancellation in a
+conversation this side may cancel, and as a violation in one it may not; and
+an untyped source that answers with a message its state does not allow ends
+its conversation as a violation.
 
 ### Ends can be bound
 
@@ -266,11 +271,11 @@ such as letting go of what it used. Settling does not say which end the peer
 took; where a side must know the peer had a particular message, the protocol
 says so with an acknowledgement.
 
-*Shown by:* behaviors bound to each end are started when their conversations
-end that way, in each of the demonstrations of
-[the protocol layer's foundation](contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine);
-a behavior bound to settling is started after the peer has taken the end, and
-not for a conversation whose stream was reset or that was lost.
+*Shown by:* behaviors bound to the kind's end, to a cancellation, to a
+violation, and to a lost session are started when their conversations end
+that way; a behavior bound to settling is started after the peer has taken
+the end and the end's behaviors have finished, and not for a conversation
+that ended as a violation, whose stream is reset, or that was lost.
 
 ### Typed
 
@@ -294,8 +299,10 @@ An application can still work with the contract's values as bytes.
 
 *Shown by:* typed behaviors and sources, generated from a contract, run
 against it; a value of the peer's that does not match its field ends its
-conversation as a violation this side found, and starts no behavior for the
-message; untyped behaviors receive the same messages as bytes; and rescue's
+conversation as a violation this side found, and so starts no behavior for
+the message, since the entry of a violation carries none (shown at the
+protocol layer, whose runtime on the peer's side refuses to send such a
+value); untyped behaviors receive the same messages as bytes; and rescue's
 two sides, written typed, read no value by position, write no value check by
 hand, and find no state by name at run time.
 
@@ -595,10 +602,36 @@ session types. Where the work below is cited in detail, it is from the
   end token on the success path at compile time, and Ferrite enforces
   linearity through its embedding, up to a panic.
 
-The outcomes build on this work. One goes beyond it, and owes its own
-argument: the survey found no library or paper that analyses an async task
-cancelled while it awaits, and *Isolated* makes that a cancellation the peer
-sees.
+The outcomes build on this work. The survey found no library or paper that
+analyses an async task cancelled while it awaits; *Isolated* does not need
+one, since the runner holds each source, and a source ends only by answering,
+failing, or panicking, each of which ends its conversation as the protocol
+allows.
+
+## Where each outcome is shown
+
+Tests are in `contracts-behaviors/tests` (behaviors.rs unless named) and
+`contracts-typed-tests/tests`; rescue's are in goldenwitch/portal-rescue. The
+runner's model, `model/Runner.tla`, states the outcomes that concern order and
+progress, and TLC checks it on every combination of its settings
+(`model/check.sh`); `model/mutants.py` shows it fails where a bug the reviews
+found is put back, and `interleavings.rs` holds the runner itself to the
+model's properties on seeded interleavings.
+
+| Outcome | Shown by | In the model |
+| --- | --- | --- |
+| *Bound to the protocol's points* | `behaviors_start_for_each_message_and_a_source_is_made_once_for_its_states`; rescue end to end | |
+| *Fired and forgotten* | `a_behavior_that_does_not_return_or_fails_leaves_its_conversation_to_its_end`; the `a_kind_taken_in_order_*` tests; `in_a_kind_taken_in_order_the_end_follows_the_message_before_it` | `OneAtATime`, `EndAfterItsMessage` |
+| *Asked, not pushed* | `a_source_is_asked_as_credit_returns_when_the_peers_work_finishes` | `CreditOnce` |
+| *Paced by the world* | `a_source_is_asked_as_credit_returns_when_the_peers_work_finishes`; `an_awaited_conversation_returns_credit_where_the_kinds_behaviors_would` | `PeerGoesOn` |
+| *Windows* | the `a_window_*` tests; `bound_to_each_message_the_same_receiver_starts_a_run_for_each`; `a_typed_window_runs_with_the_messages_it_selects` | `WindowInOrder`, `WindowLeavesNoneOut`, `WindowGivesTheNewest` |
+| *Complete before running* | `bindings_missing_a_source_are_refused_naming_the_state`; the `compile_fail` doc tests of `contracts-typed-tests`; `an_untyped_source_that_answers_with_a_message_its_state_does_not_allow_ends_it` | |
+| *Isolated* | `a_source_that_does_not_answer_holds_back_its_own_conversation_only`; `a_source_that_fails_*`, `a_source_that_panics_*`; `a_reason_past_its_size_is_cut_at_a_character_and_the_source_is_not_asked_again` | |
+| *Ends can be bound* | `ends_and_settling_start_what_is_bound_to_them`; `settling_waits_for_the_ends_behaviors_to_finish`; `a_conversation_that_ends_as_a_violation_does_not_settle`; `a_context_waiting_to_settle_is_let_go_once_the_session_is_lost` | `SettledAfterEnd`, `EndActedOn`, `LetGoOnceOver` |
+| *Typed* | typed.rs and edge.rs; `contracts/tests/types.rs` for the peer's values; rescue | |
+| *Reading one's own conversation* | the `an_awaited_conversation_*` and `an_action_awaits_*` tests, on one thread and several | `ActionInOrder`, `FinishesOnceOver` |
+| *Stock sources* | rescue's machine: `stock::once` for a reboot, `stock::list` for disks | |
+| *Testable without time* | rescue's tests; `a_test_whose_sides_deadlock_fails_at_the_helper_that_awaits`; `the_helper_that_waits_for_idleness_returns_once_no_task_can_go_on` | |
 
 ## How the work proceeds
 
