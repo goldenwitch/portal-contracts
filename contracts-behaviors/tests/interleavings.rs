@@ -58,6 +58,8 @@ enum Event {
     Ran(Vec<u8>),
     End(&'static str),
     EndFinished,
+    DoneStarted,
+    DoneFinished,
     /// The test cancelled the conversation, or lost the session: from here, what the journal
     /// holds is taken at once.
     Cut,
@@ -139,8 +141,10 @@ async fn run(seed: u64, setting: Setting) {
     } else {
         asker.on("feed", "Item", behavior);
     }
+    // A window's run waits for a permit the seed gives, so that entries arrive while it runs.
+    let window_gate = Arc::new(Semaphore::new(0));
     if setting.window {
-        let ran = events.clone();
+        let (ran, gate) = (events.clone(), window_gate.clone());
         asker.window(
             "feed",
             "Item",
@@ -150,10 +154,22 @@ async fn run(seed: u64, setting: Setting) {
                     &ran,
                     Event::Ran(items.iter().map(|m| m.values[0][0]).collect()),
                 );
-                async {}
+                let gate = gate.clone();
+                async move { gate.acquire().await.expect("open").forget() }
             },
         );
     }
+    // `Done`'s behavior waits for gate 5, so that the end must wait for it in a kind taken in
+    // order.
+    let (done, done_gate) = (events.clone(), gates.clone());
+    asker.on("feed", "Done", move |_, _| {
+        let (to, gates) = (done.clone(), done_gate.clone());
+        async move {
+            log(&to, Event::DoneStarted);
+            gates[5].acquire().await.expect("open").forget();
+            log(&to, Event::DoneFinished);
+        }
+    });
     // The end's behavior waits for its own gate, the last, so that settling must wait for it.
     let (ended, end_gate) = (events.clone(), gates.clone());
     asker.on_end("feed", move |_, end| {
@@ -210,21 +226,29 @@ async fn run(seed: u64, setting: Setting) {
     // The seed opens gates one at a time, reads from the awaited conversation, and at most once
     // cancels or loses the session.
     let mut received = Vec::new();
+    // An action that awaits the conversation may read nothing until the end, holding the peer
+    // to its credit.
+    let reads = choices.chance();
     let mut opened = [false; 8];
-    let mut lost = false;
-    let mut cancelled = false;
-    for _ in 0..40 {
+    // In half the runs, one cut, early, at a step the seed chooses; in the others, none.
+    let cut_at = if choices.chance() {
+        choices.below(30)
+    } else {
+        u64::MAX
+    };
+    let cut_loses = choices.chance();
+    for step in 0..40 {
         idle().await;
-        match choices.below(10) {
-            0 if !lost && !cancelled => {
-                log(&events, Event::Cut);
-                cancelled = asker.cancel(id, b"enough".to_vec()).is_ok();
-            }
-            1 if !lost && !cancelled && choices.chance() => {
-                log(&events, Event::Cut);
+        if step == cut_at {
+            log(&events, Event::Cut);
+            if cut_loses {
                 lose(&observer);
-                lost = true;
+            } else {
+                let _ = asker.cancel(id, b"enough".to_vec());
             }
+        }
+        match choices.below(4) {
+            0 => window_gate.add_permits(1),
             _ => {
                 let closed: Vec<usize> = (0..8).filter(|&g| !opened[g]).collect();
                 if !closed.is_empty() {
@@ -236,6 +260,7 @@ async fn run(seed: u64, setting: Setting) {
         }
         let got_end = matches!(received.last(), Some(Taken::End(_)));
         if let Some(awaiting) = awaiting.as_mut()
+            && reads
             && !got_end
             && choices.chance()
             && let Ok(taken) = tokio::time::timeout(Duration::from_secs(1), awaiting.next()).await
@@ -248,6 +273,7 @@ async fn run(seed: u64, setting: Setting) {
     for gate in gates.iter() {
         gate.add_permits(1);
     }
+    window_gate.add_permits(100);
     let unread = choices.chance();
     if unread {
         log(&events, Event::Cut);
@@ -348,12 +374,38 @@ fn check(seed: u64, setting: Setting, count: u8, events: &[Event], received: &[T
             assert!(finished < end_at.expect("an end"), "{context}");
         }
     }
+    // EndAfterItsMessage, for the message that led to the end: in a kind taken in order, the
+    // end's behaviors start once `Done`'s have finished.
+    if setting.in_order && end == Some("finished") {
+        assert!(
+            at(&Event::DoneFinished).is_some_and(|d| end_at.is_some_and(|e| d < e)),
+            "{context}"
+        );
+    }
     // SettledAfterEnd: settling's behaviors start once the end's have finished.
     if let Some(settled) = at(&Event::Settled) {
         assert!(
             at(&Event::EndFinished).is_some_and(|e| e < settled),
             "{context}"
         );
+    }
+    // A window that selects all since its previous run gives a run every item taken before it
+    // started that an earlier run did not have. An item is taken before its behavior starts.
+    if setting.window {
+        let mut had: Vec<u8> = Vec::new();
+        for (p, event) in events.iter().enumerate() {
+            if let Event::Ran(items) = event {
+                for (q, before) in events[..p].iter().enumerate() {
+                    if let Event::Started(x) = before
+                        && !had.contains(x)
+                        && !events[..q].contains(&Event::Cut)
+                    {
+                        assert!(items.contains(x), "{context}");
+                    }
+                }
+                had.extend(items);
+            }
+        }
     }
     // WindowLeavesNoneOut: the window's runs have every item taken, in order, none twice.
     if setting.window {
@@ -382,8 +434,10 @@ fn settings() -> Vec<Setting> {
             settles: bits & 8 != 0,
             window: bits & 16 != 0,
         };
-        // An awaited conversation starts no behavior, so the others change nothing for it.
-        if setting.awaited && bits & !1 != 0 {
+        // An awaited conversation starts no behavior, so the settings of its behaviors change
+        // nothing for it; whether they return credit does, since it leaves the credit to the
+        // application.
+        if setting.awaited && bits & !(1 | 4) != 0 {
             continue;
         }
         all.push(setting);
@@ -394,7 +448,7 @@ fn settings() -> Vec<Setting> {
 #[tokio::test(start_paused = true)]
 async fn the_runner_holds_to_its_model_on_many_interleavings() {
     for setting in settings() {
-        for seed in 0..60 {
+        for seed in 0..120 {
             run(seed, setting).await;
         }
     }
