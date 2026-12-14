@@ -35,6 +35,9 @@ when, and only when, they appear in all capitals, as shown here.
   holds one.
 - **Kind of conversation**: a named machine of the contract, with what the
   contract declares about it.
+- **Field**: a place for a value in a message, with a type and a size, which
+  say which values it carries and what they mean
+  ([encoding](encoding.md#fields)).
 - **Conversation**: one run of a kind's machine between two members, on a
   stream of its own.
 - **State**: a position of a machine, numbered by its place in it. Each state

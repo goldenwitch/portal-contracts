@@ -55,36 +55,34 @@ and so its identity.
 kind write_image = desk:Write(path text 4096, serial text 1024, length u64) deciding
 deciding  = machine:Refused(reason text 4096) / machine:Ready sending
 sending   = desk:Chunk(offset u64, data bytes 65536) sending
-          / desk:Finish(length u64, sha256 bytes =32) verifying
+          / desk:Finish(length u64, sha256 exact 32) verifying
 verifying = machine:Written / machine:Failed(reason text 4096)
 ```
 
-Each type is specified once, in the spec: how its value is written in its
-field's bytes, and what a side checks on receipt. Each language's generator
-reads the same contract and maps each type to a type of its own; the
-specification, not a language, says what the bytes mean.
+Each type is specified once, in the [spec](../spec/encoding.md#fields): the
+values that fit it and what they mean. Each language's generator reads the
+same contract and maps each type to a type of its own; the specification, not
+a language, says what the bytes mean.
 
-| Type | Size | Bytes | Checked on receipt | Rust | TypeScript |
-| --- | --- | --- | --- | --- | --- |
-| `u64` | 8 | little-endian | exactly 8 bytes | `u64` | `bigint` |
-| `bool` | 1 | one byte | the byte 0 or 1 | `bool` | `boolean` |
-| `text N` | at most N | UTF-8 | valid UTF-8 | `String` | `string` |
-| `bytes N` | at most N | as they are | nothing | `Vec<u8>` | `Uint8Array` |
-| `bytes =N` | exactly N | as they are | exactly N bytes | `[u8; N]` | `Uint8Array` |
+| Type | Rust | TypeScript |
+| --- | --- | --- |
+| `bytes N` | `Vec<u8>` | `Uint8Array` |
+| `exact N` | `[u8; N]` | `Uint8Array` |
+| `text N` | `String` | `string` |
+| `u64` | `u64` | `bigint` |
+| `bool` | `bool` | `boolean` |
 
-A field written as before, a name and a size, is `bytes N`, so existing
-writings keep their meaning; their encoding gains the type.
+Every field is written with its type, as it is with its size; a field has no
+type by default.
 
-**What changes in the spec.**
-
-- [Encoding](../spec/encoding.md): each field is its type and its size. The
-  encoding has one form for each typed field, so each contract still has one
-  encoding.
-- [Checking values](../spec/conversations.md#checking-values): the check is
-  the contract's, not the application's. A side MUST take a value that does
-  not read as its field's type as a violation found on receipt, and MUST
-  refuse to send one. `set_check` goes, and so does rescue's hand-written
-  check.
+**What the spec says.** Each field is its type and its size, and a value
+*fits* its field when it is one its type allows
+([encoding](../spec/encoding.md#fields)). A side sends only values that fit,
+and a value of the peer's that does not fit is a violation, found as its
+`Message` arrives where its length cannot fit, and otherwise once it is whole
+([receiving](../spec/conversations.md#receiving)). The check is the
+contract's, not the application's: `set_check` goes, and so does rescue's
+hand-written check.
 
 **An application's own types** stay outside the contract. A structure an
 application encodes itself, such as a serde type in postcard, travels in a

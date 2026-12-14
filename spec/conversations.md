@@ -92,8 +92,8 @@ values total 0 bytes has no `Part`s.
 
 A side MUST NOT send a message in a conversation unless the conversation is
 open, its state is a sending state of this side, the state allows the
-message's label, and the message has a value for each of its fields, each
-within the field's size. A message is sent when the runtime accepts it from
+message's label, and the message has a value for each of its fields, each of
+which fits its field ([encoding](encoding.md#fields)). A message is sent when the runtime accepts it from
 its application, before its frames are written. A conversation's position
 changes then: the conversation enters the state the message leads to, and
 the side's journal records it ([*Journals*](#journals)). The two sides'
@@ -104,27 +104,13 @@ on that conversation's stream a frame other than that message's `Part`s, a
 `Credit`, or a `Cancel`.
 
 A runtime MUST refuse, with nothing sent, a message its application asks for
-whose values do not fit its fields, in number or in size, or that the peer's
-credit does not allow ([*Credit*](#credit)); whether to keep such a message
+whose values do not fit its fields, in number or in what each carries, or
+that the peer's credit does not allow ([*Credit*](#credit)); whether to keep such a message
 and try again is the application's. A runtime MUST end the conversation as a
 violation this side found when its application asks for a message in a state
 that is not a sending state of this side, or with a label the state does not
 allow, or abandons the conversation as one it cannot keep to
 ([*Violations*](#violations)).
-
-### Checking values
-
-An application can give a side a check of a message's values against the
-types it gives the message's fields, such as a `u64` of 8 bytes. Where it does:
-
-- A message of the peer's whose values fail the check is a violation this
-  side found, found when the message is received, before its journal records
-  it ([*Violations*](#violations)).
-- A runtime MUST refuse, with nothing sent, a message of its application's
-  whose values fail the check.
-
-The check is the application's: it is not part of the contract, and the peer
-does not see it except as a violation.
 
 ### Receiving
 
@@ -133,13 +119,16 @@ In a conversation open on this side:
 - A `Message` that arrives while no message of the peer's is in progress
   begins one. It is a violation unless the state is a sending state of the
   peer's, the state allows its label, it has one length for each of the
-  message's fields, each length is within its field's size, the lengths' sum
-  is below $2^{64}$, and, where this side paces the peer, credit allows it.
+  message's fields, each length is one a value that fits its field can have
+  ([encoding](encoding.md#fields)), the lengths' sum is below $2^{64}$, and,
+  where this side paces the peer, credit allows it. A length is checked as
+  the `Message` arrives, before its `Part`s.
 - A `Part` adds to the message in progress. It is a violation when no message
   is in progress, or when the bytes it brings would pass the sum of the
   message's lengths. A message is received once its `Part`s have brought the
-  sum of its lengths: the conversation then enters the state it leads to, and
-  the journal records it.
+  sum of its lengths. It is a violation unless each value fits its field;
+  otherwise the conversation then enters the state it leads to, and the
+  journal records it.
 - A `Cancel` and a `Credit` are as [*Cancellation*](#cancellation) and
   [*Credit*](#credit) say, and either can arrive while a message is in
   progress.

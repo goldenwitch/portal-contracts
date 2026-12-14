@@ -9,7 +9,8 @@ the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
 encodings have different effects: they differ in what a side is allowed to
-send, what it is required to accept, or when it is allowed to write.
+send, what it is required to accept, when it is allowed to write, or what a
+value it sends or receives means.
 
 ## Encoding
 
@@ -21,7 +22,7 @@ A contract is:
 contract = U32(m) message{m} U32(k) kind{k}
 
 message  = Text(label) U8(side) U32(f) field{f}
-field    = U32(size)
+field    = U8(type) U32(size)
 
 kind     = Text(name) U32(n) state{n}
            Opt(U32(reason)) Opt(U32(reason))   ; side 0 and side 1 may cancel
@@ -42,7 +43,8 @@ counted from 0.
 
 - A reader MUST consume the whole input, and MUST refuse an input that ends
   early, has bytes after the contract, or has an index out of range, a `U8`
-  flag other than 0 or 1, or a side other than 0 or 1.
+  flag other than 0 or 1, a side other than 0 or 1, or a type other than
+  those of [*Fields*](#fields).
 - A reader MUST refuse an input that breaks a rule below.
 
 ## Names
@@ -64,12 +66,32 @@ kind and a message may share a name.
   label comes first, is sent by side 0. A contract has two sides, 0 and 1,
   even where side 1 sends no message. Without this rule, exchanging the two
   sides would give a second encoding of one contract.
-- A field is its size: the most bytes its value may take. Values travel by
+- A field is its type and its size ([*Fields*](#fields)). Values travel by
   position, so fields have no names. Every field has a size, so that every
   message has a largest size ([bounds](bounds.md)).
 - Each message is the message of at least one transition. A message no
   transition uses
   would have no effect.
+
+## Fields
+
+A field's type says which values it carries and what they mean, so that two
+sides, in whatever language each is written, read a value alike. A value
+*fits* its field when its bytes are one of the values its type allows:
+
+| Type | Code | Size | A value that fits | What it means |
+| --- | --- | --- | --- | --- |
+| `bytes` | 0 | at least 1 | at most `size` bytes | the bytes |
+| `exact` | 1 | at least 1 | exactly `size` bytes | the bytes |
+| `text` | 2 | at least 1 | at most `size` bytes of UTF-8 ([RFC 3629](https://www.rfc-editor.org/rfc/rfc3629)) | the text |
+| `u64` | 3 | 8 | exactly 8 bytes | an unsigned integer, least significant byte first |
+| `bool` | 4 | 1 | exactly 1 byte, 0 or 1 | false for 0, true for 1 |
+
+- A field's size is one its type allows. A size of 0 is not allowed: every
+  type would then carry only the empty value, and the types would differ in
+  encoding and not in effect.
+- A side sends and accepts only values that fit their fields
+  ([conversations](conversations.md#sending)).
 
 ## Kinds
 
@@ -179,9 +201,9 @@ of 2. `Done` comes first among the labels, so the answering side is side 0.
 | Message | Label | Side | Fields |
 | --- | --- | --- | --- |
 | 0 | `Done` | 0 | none |
-| 1 | `Part` | 0 | one, of at most 1024 bytes |
+| 1 | `Part` | 0 | one `bytes`, of at most 1024 bytes |
 | 2 | `Refuse` | 0 | none |
-| 3 | `Request` | 1 | one, of at most 64 bytes |
+| 3 | `Request` | 1 | one `text`, of at most 64 bytes |
 
 | Kind `ask` | Sender | Transitions |
 | --- | --- | --- |
@@ -194,9 +216,9 @@ Its encoding, in hexadecimal, one part of the grammar to a line:
 ```text
 00000004
 00000004 446f6e65 00 00000000
-00000004 50617274 00 00000001 00000400
+00000004 50617274 00 00000001 00 00000400
 00000006 526566757365 00 00000000
-00000007 52657175657374 01 00000001 00000040
+00000007 52657175657374 01 00000001 02 00000040
 00000001
 00000003 61736b 00000003
 00000001 00000003 00000001

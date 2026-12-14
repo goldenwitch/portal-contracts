@@ -262,28 +262,26 @@ not for a conversation whose stream was reset or that was lost.
 
 ### Typed
 
-Opted into by an application, for the bindings it makes. Behaviors receive
-values of the application language's own types, sources supply them, and a
-mismatch between those types and the contract is reported when they are bound,
-before the session carries a message for them. A value of the peer's that does
-not decode as its type, such as 3 bytes for a `u64`, is a violation this side
-found, found when the message is received
-([spec](../spec/conversations.md#checking-values)). An application that does
-not opt in works with the contract's values directly. Typed bindings give:
+A contract gives each field a type ([spec](../spec/encoding.md#fields)), and
+the runtime holds both sides to it: a value that does not fit its field, such
+as 3 bytes for a `u64`, is refused when this side's application sends it, and
+is a violation this side found when the peer sends it. Behaviors receive, and
+sources supply, values of the application language's own types, generated
+from the contract, so that code and contract cannot disagree. Typed bindings
+give:
 
 - fields read by name, with values of the language's own types;
-- the value check, generated from the types;
 - a context type for each kind, with no default for kinds that do not use one;
-- states and messages named in code, from one declaration with the contract,
-  so that the code and the contract cannot disagree.
+- states and messages named in code, generated from the contract.
 
-*Shown by:* typed behaviors and sources whose types match the contract are
-accepted and run; ones whose types do not match are refused when they are
-bound; a message whose value does not decode ends its conversation as a
-violation this side found, and starts no behavior for the message; untyped
-behaviors receive the same messages as values; and rescue's two sides,
-written typed, read no value by position, write no value check by hand, and
-find no state by name at run time.
+An application can still work with the contract's values as bytes.
+
+*Shown by:* typed behaviors and sources, generated from a contract, run
+against it; a value of the peer's that does not fit its field ends its
+conversation as a violation this side found, and starts no behavior for the
+message; untyped behaviors receive the same messages as bytes; and rescue's
+two sides, written typed, read no value by position, write no value check by
+hand, and find no state by name at run time.
 
 ### Reading one's own conversation
 
