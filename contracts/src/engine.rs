@@ -1702,7 +1702,8 @@ impl Engine {
     }
 
     /// The bytes of the peer's values, and of its reasons for cancelling, in the journals'
-    /// entries not yet taken, with those of its messages in progress: the engine's part of what
+    /// entries not yet taken, with those of its messages in progress, and the bytes of the
+    /// frames each opening that waits holds: the engine's part of what
     /// [`Contract::bound`](contracts_check::Contract::bound) counts.
     #[must_use]
     pub fn held(&self) -> u64 {
@@ -1735,7 +1736,8 @@ impl Engine {
             .filter_map(|c| c.partial.as_ref())
             .map(|p| p.bytes.len() as u64)
             .sum();
-        journals + partial
+        let waiting: u64 = self.parked.iter().flat_map(|p| &p.frames).map(cost).sum();
+        journals + partial + waiting
     }
 
     /// Whether a conversation is open: opened, and not yet ended on this side.

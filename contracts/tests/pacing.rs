@@ -240,6 +240,39 @@ fn credit_is_settled_when_a_conversation_ends() {
 }
 
 #[test]
+fn a_message_that_arrives_after_the_end_is_not_credited() {
+    let mut link = link(2);
+    let (id, theirs) = run(&mut link);
+    assert_eq!(output(&mut link.b, theirs), 2);
+    link.flow(Side::B);
+    assert_eq!(link.drain(Side::A, id).len(), 3);
+    // Taking the two outputs granted two more, which reach the rescue.
+    link.flow(Side::A);
+    assert_eq!(output(&mut link.b, theirs), 2);
+
+    // The desk cancels before the rescue's outputs reach it; they cross on the wire.
+    link.a.cancel(id, b"enough".to_vec()).expect("cancel");
+    journal(&mut link.a, id);
+    link.flow(Side::B);
+    assert_eq!(link.in_flight(Side::A, id), 0, "the desk read them");
+    assert!(
+        journal(&mut link.a, id).is_empty(),
+        "what arrives after the end is dropped"
+    );
+    assert_eq!(link.a.held(), 0);
+    assert!(matches!(
+        link.a.transmit(),
+        Some(Out::Frame(_, Frame::Cancel { .. }))
+    ));
+    assert_eq!(
+        link.a.transmit(),
+        Some(Out::Finish(id)),
+        "no credit for a message taken after the end"
+    );
+    assert_eq!(link.a.transmit(), None);
+}
+
+#[test]
 fn a_credit_behind_a_message_not_yet_taken_still_reaches_the_paced_side() {
     // Both sides send; `a` is paced with a window of one.
     let mut link = Link::new(

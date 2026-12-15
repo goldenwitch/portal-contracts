@@ -81,8 +81,15 @@ fn a_flooding_peer_stays_within_the_bound() {
     }
     deliver(&mut engine, &mut streams);
 
-    // One message for each conversation the limits count, whatever more the peer sent.
-    assert_eq!(engine.held(), 2 * 100 + 100);
+    // One message for each conversation the limits count, whatever more the peer sent, and the
+    // first frame of each of the four notes that wait, read no further.
+    let waiting = 4 * wire_length(&Frame::Message {
+        opens: None,
+        label: "Note".into(),
+        lengths: vec![100],
+    });
+    assert_eq!(engine.held(), 2 * 100 + 100 + waiting);
+    assert!(waiting <= 4 * contracts::wire::longest_frame(engine.contract()));
     assert!(engine.held() <= bound.most_held);
     assert_eq!(bound.largest_message, 100);
 
@@ -90,5 +97,11 @@ fn a_flooding_peer_stays_within_the_bound() {
     let first = streams[0].0;
     while engine.journal(first).is_some() {}
     deliver(&mut engine, &mut streams);
-    assert_eq!(engine.held(), 2 * 100 + 100);
+    assert_eq!(engine.held(), 2 * 100 + 100 + waiting);
+}
+
+fn wire_length(frame: &Frame) -> u64 {
+    let mut bytes = Vec::new();
+    contracts::wire::encode(frame, &mut bytes);
+    bytes.len() as u64
 }

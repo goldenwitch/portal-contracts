@@ -150,9 +150,14 @@ fn mine(id: ConversationId) -> impl Fn(&Engine) -> bool {
     move |engine: &Engine| engine.awaiting_me().iter().any(|(c, _)| *c == id)
 }
 
+/// How long the test may take before it counts as hung. Real portals run on the wall clock, so
+/// the limit is a guard against a hang, not a measure of speed: it is set far past what the test
+/// takes, a few seconds, so that a loaded machine does not fail it.
+const HUNG: Duration = Duration::from_secs(600);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_members_hold_a_contract_over_real_portals() {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(HUNG, async {
         let (manifest, _dropspots) = deploy();
         let (a, b) = portals(&manifest);
         let compiled = contracts::check::notation::compile(CONTRACT).expect("contract");

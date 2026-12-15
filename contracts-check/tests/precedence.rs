@@ -65,6 +65,28 @@ fn a_kind_keeps_room_for_each_conversation_above_it() {
 }
 
 #[test]
+fn precedence_fits_where_the_room_kept_and_a_streams_window_fill_the_session_window() {
+    let contract = check(CONTRACT).expect("contract");
+    // upload keeps (4 + 2) * 1000 bytes; with a stream's window, 7000 is the whole window.
+    let exact = Session {
+        stream_window_bytes: 1000,
+        session_window_bytes: 7000,
+        ..Session::default()
+    };
+    assert_eq!(contract.fits(&exact), Ok(()));
+    assert_eq!(
+        contract.fits(&Session {
+            session_window_bytes: 6999,
+            ..exact
+        }),
+        Err(vec![Unfit {
+            kind: "upload".into(),
+            reserve: 6000
+        }])
+    );
+}
+
+#[test]
 fn precedence_is_held_as_its_transitive_reduction() {
     let contract = check(CONTRACT).expect("contract");
     let redundant = check(&format!("{CONTRACT}precede status upload\n")).expect("contract");
