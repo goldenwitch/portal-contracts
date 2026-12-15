@@ -97,3 +97,22 @@ jobs:
 
       - name: Check that the model can fail
         run: python3 model/mutants.py
+
+  # The bounded proofs of the contract encoding hold (`contracts-check/src/proofs.rs`).
+  # Kani is pinned, since a new release can change what a proof costs; the bounds beside the
+  # proofs keep the run near a quarter of an hour.
+  kani:
+    name: Encoding proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+
+      - name: Prove the encoding
+        run: cargo kani -p contracts-check
