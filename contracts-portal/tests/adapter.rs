@@ -208,11 +208,48 @@ async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
     };
     match Contracted::start(a, contract, contracts::Side::Zero, &settings).await {
         Err(contracts_portal::StartError::Unfit(unfit)) => {
-            assert_eq!(unfit.len(), 1);
-            assert_eq!(unfit[0].kind, "bulk");
+            assert_eq!(
+                unfit,
+                [contracts::check::Unfit::Precedence {
+                    kind: "bulk".into(),
+                    reserve: 20 << 20
+                }]
+            );
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("started"),
+    }
+}
+
+#[tokio::test]
+async fn a_contract_whose_limits_need_more_streams_than_the_community_allows_is_not_run() {
+    let contract = contracts::check::notation::compile(
+        "kind note = a:Note\nkind run = b:Run\nlimit note 40\nlimit run 24\n",
+    )
+    .expect("contract")
+    .into_contract();
+    let (a, _b) = pair();
+    // Forty notes and twenty-four runs, each on a stream of its own, and the control stream: 65
+    // streams, one past the community's 64. The 65th opening would wait for a stream, and hold
+    // back every opening after it.
+    let settings = Settings::default();
+    let Err(error) = Contracted::start(a, contract, contracts::Side::Zero, &settings).await else {
+        panic!("started");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("65") && message.contains("64"),
+        "the report gives the numbers: {message}"
+    );
+    match error {
+        contracts_portal::StartError::Unfit(unfit) => assert_eq!(
+            unfit,
+            [contracts::check::Unfit::Streams {
+                streams: 65,
+                stream_limit: 64
+            }]
+        ),
+        other => panic!("refused for another reason: {other}"),
     }
 }
 

@@ -343,6 +343,22 @@ Portal answers a reset on its own, so a stream can be done for its opener
 while the other side still counts the conversation. The wait keeps the other
 side within the limit then too.
 
+The limits of a contract *fit* a community when the streams of its own that a
+side may hold open under them, one for each conversation it counts and its
+control stream, are at most the community's `stream_limit`:
+
+```math
+\textstyle\sum_k \mathrm{limit}(k) + 1 \le \mathtt{stream\_limit}
+```
+
+A side MUST NOT run a contract whose limits do not fit its community, and MUST
+report the streams the limits need and the `stream_limit`. Portal counts a
+stream against its opener's `stream_limit` until the stream is done for the
+opener, and a side counts a conversation at least that long, so a side whose
+limits fit never waits for Portal to open a stream. Where they do not fit, an
+opening could wait for a stream, and the openings after it would wait behind
+it ([*Streams*](#streams)).
+
 ## Precedence
 
 Precedence keeps room in the session window, `session_window_bytes`,

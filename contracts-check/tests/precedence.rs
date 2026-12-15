@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! Precedence between kinds of conversation, and what it asks of a community's session.
+//! Precedence between kinds of conversation, the streams limits hold open, and what both ask
+//! of a community's session.
 
 use contracts_check::{Contract, Error, Session, Unfit, notation};
 
@@ -57,10 +58,61 @@ fn a_kind_keeps_room_for_each_conversation_above_it() {
     };
     assert_eq!(
         contract.fits(&small),
-        Err(vec![Unfit {
+        Err(vec![Unfit::Precedence {
             kind: "upload".into(),
             reserve: 6000
         }])
+    );
+}
+
+#[test]
+fn a_contract_needs_a_stream_for_each_conversation_its_limits_allow_and_its_control_stream() {
+    let contract = check(CONTRACT).expect("contract");
+    // 4 pings, 2 statuses and 1 upload, and the control stream.
+    assert_eq!(contract.streams(), 8);
+    let exact = Session {
+        stream_limit: 8,
+        ..Session::default()
+    };
+    assert_eq!(contract.fits(&exact), Ok(()));
+    assert_eq!(
+        contract.fits(&Session {
+            stream_limit: 7,
+            ..exact
+        }),
+        Err(vec![Unfit::Streams {
+            streams: 8,
+            stream_limit: 7
+        }])
+    );
+}
+
+#[test]
+fn a_contract_that_fits_in_neither_way_is_reported_both_ways() {
+    let contract = check(CONTRACT).expect("contract");
+    let session = Session {
+        stream_limit: 2,
+        stream_window_bytes: 1000,
+        session_window_bytes: 6500,
+        ..Session::default()
+    };
+    let unfit = contract.fits(&session).expect_err("fits in neither way");
+    assert_eq!(
+        unfit,
+        vec![
+            Unfit::Precedence {
+                kind: "upload".into(),
+                reserve: 6000
+            },
+            Unfit::Streams {
+                streams: 8,
+                stream_limit: 2
+            }
+        ]
+    );
+    assert_eq!(
+        unfit[1].to_string(),
+        "the kinds' limits and the control stream need 8 streams open at once, past the stream_limit of 2"
     );
 }
 

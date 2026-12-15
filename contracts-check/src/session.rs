@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! What a contract asks of the session that carries it: the room its precedence keeps, and
-//! whether that room fits the community's `[session]` settings.
+//! What a contract asks of the session that carries it: the room its precedence keeps, the
+//! streams its limits hold open, and whether both fit the community's `[session]` settings.
 
 use alloc::{string::String, vec::Vec};
 
@@ -31,13 +31,43 @@ impl Default for Session {
     }
 }
 
-/// A kind whose room for the kinds above it does not fit the session's window.
+/// Something a contract asks of a session that the community's settings do not give.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unfit {
-    /// The kind.
-    pub kind: String,
-    /// The bytes kept for the kinds above it.
-    pub reserve: u64,
+pub enum Unfit {
+    /// A kind whose room for the kinds above it, with a stream's window, does not fit the
+    /// session's window.
+    Precedence {
+        /// The kind.
+        kind: String,
+        /// The bytes kept for the kinds above it.
+        reserve: u64,
+    },
+    /// The streams a side may hold open at once under the contract's limits, its control
+    /// stream among them, are more than `stream_limit`.
+    Streams {
+        /// The kinds' limits summed, plus 1 for the control stream.
+        streams: u64,
+        /// The community's `stream_limit`.
+        stream_limit: u64,
+    },
+}
+
+impl core::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Precedence { kind, reserve } => write!(
+                f,
+                "kind {kind} keeps {reserve} bytes for the kinds above it, which leaves no stream's window in the session's"
+            ),
+            Self::Streams {
+                streams,
+                stream_limit,
+            } => write!(
+                f,
+                "the kinds' limits and the control stream need {streams} streams open at once, past the stream_limit of {stream_limit}"
+            ),
+        }
+    }
 }
 
 impl Contract {
@@ -76,25 +106,43 @@ impl Contract {
         false
     }
 
-    /// Whether the contract's precedence fits a community's settings: for each kind, the room
-    /// it keeps for the kinds above it leaves a stream's window of the session's.
+    /// The most streams of its own a side holds open at once under the contract: one for each
+    /// conversation the kinds' limits let it count, and its control stream.
+    #[must_use]
+    pub fn streams(&self) -> u64 {
+        self.kinds
+            .iter()
+            .map(|machine| u64::from(machine.limit()))
+            .fold(1, u64::saturating_add)
+    }
+
+    /// Whether the contract fits a community's settings: for each kind, the room it keeps for
+    /// the kinds above it leaves a stream's window of the session's; and the streams its limits
+    /// hold open, with the control stream, are at most `stream_limit`.
     ///
     /// # Errors
     ///
-    /// Returns each kind whose room does not fit.
+    /// Returns each kind whose room does not fit, then the streams needed if they do not fit.
     pub fn fits(&self, session: &Session) -> Result<(), Vec<Unfit>> {
-        let unfit: Vec<Unfit> = self
+        let mut unfit: Vec<Unfit> = self
             .kinds
             .iter()
             .filter_map(|machine| {
                 let reserve = self.reserve(machine.name(), session);
                 (reserve.saturating_add(session.stream_window_bytes) > session.session_window_bytes)
-                    .then(|| Unfit {
+                    .then(|| Unfit::Precedence {
                         kind: String::from(machine.name()),
                         reserve,
                     })
             })
             .collect();
+        let streams = self.streams();
+        if streams > session.stream_limit {
+            unfit.push(Unfit::Streams {
+                streams,
+                stream_limit: session.stream_limit,
+            });
+        }
         if unfit.is_empty() { Ok(()) } else { Err(unfit) }
     }
 }
