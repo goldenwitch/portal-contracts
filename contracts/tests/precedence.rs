@@ -42,8 +42,10 @@ fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
     }
 
     // With the peer reading nothing, the upload's parts stop where the room for a ping begins.
+    assert!(!a.waits_for_room(), "nothing has been held yet");
     let outs: Vec<Out> = std::iter::from_fn(|| a.transmit()).collect();
     assert_eq!(parts(&outs), 4);
+    assert!(a.waits_for_room(), "the rest waits for acknowledgements");
 
     // A ping is still written.
     let ping = a.open("ping", "Ping", vec![b"1".to_vec()]).expect("ping");
@@ -55,6 +57,7 @@ fn the_kinds_below_fill_the_window_up_to_the_room_kept_for_those_above() {
 
     // As the peer acknowledges, the upload goes on.
     a.set_unacked(0);
+    assert!(!a.waits_for_room(), "there is room again");
     let outs: Vec<Out> = std::iter::from_fn(|| a.transmit()).collect();
     assert_eq!(parts(&outs), 4);
 }

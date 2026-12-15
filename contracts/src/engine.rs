@@ -1592,6 +1592,17 @@ impl Engine {
         }
     }
 
+    /// Whether precedence holds back a frame of this side's for room in the session window. Once
+    /// the peer acknowledges bytes, and the caller says how many this side then holds
+    /// unacknowledged, the frame may be written.
+    #[must_use]
+    pub fn waits_for_room(&self) -> bool {
+        !self.over
+            && self.conversations.values().any(|conversation| {
+                !conversation.outgoing.is_empty() && !self.may_write(conversation)
+            })
+    }
+
     /// The first output of the lowest-numbered of this side's conversations whose stream does
     /// not exist yet: its opening, or, if this side found it in violation first, its reset. A
     /// conversation's number is its stream's, so its stream is opened before those of the
