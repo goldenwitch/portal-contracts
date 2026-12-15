@@ -1556,9 +1556,9 @@ impl Engine {
             .map(|(id, _)| *id)?;
         let conversation = self.conversations.get_mut(&id).expect("found");
         conversation.released = true;
-        // A reset stream has ended both ways already.
-        let out = (!conversation.reset).then_some(Out::Finish(id));
         let written = conversation.written;
+        // A stream to end: one written, which a reset has not ended both ways already.
+        let out = (written && !conversation.reset).then_some(Out::Finish(id));
         // A conversation counts until its stream is done, on both sides: each side can then learn
         // that it settled. One that never had a stream has none to wait for.
         if !written {
@@ -1569,9 +1569,9 @@ impl Engine {
             self.forget(id);
         }
         match out {
-            Some(out) if written => Some(out),
-            // No stream to end, or one already reset.
-            _ => self.release(),
+            Some(out) => Some(out),
+            // No stream to end: the next conversation to let go, if there is one.
+            None => self.release(),
         }
     }
 

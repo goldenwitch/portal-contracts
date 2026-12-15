@@ -999,3 +999,53 @@ fn a_reset_conversation_does_not_settle() {
     assert_eq!(link.a.kind_of(id), None);
     assert_eq!(link.b.kind_of(peer(id)), None);
 }
+
+#[test]
+fn a_conversation_let_go_is_read_no_further() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.run();
+    link.b
+        .send(peer(id), "Exited", vec![vec![0]])
+        .expect("Exited");
+    link.flow(Side::B);
+    journal(&mut link.a, id);
+    assert!(!link.a.is_open(id), "ended at the desk");
+    // Taken whole and ended, the desk lets it go: its half of the stream ends, and the
+    // rescue's has not, so the engine still holds the conversation, but reads none of it.
+    link.flow(Side::A);
+    assert!(
+        !link.a.wants(id),
+        "a conversation let go is read no further"
+    );
+}
+
+#[test]
+fn a_conversation_ended_here_reads_on_to_discard_what_still_arrives() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.run();
+    for line in [b"1", b"2"] {
+        link.b
+            .send(peer(id), "Stdout", vec![line.to_vec()])
+            .expect("Stdout");
+    }
+    link.flow(Side::B);
+    assert!(
+        !link.a.wants(id),
+        "a message of the rescue's waits in the journal"
+    );
+    // The desk cancels with that message still untaken: what the stream still holds is read,
+    // to be discarded, so the stream does not stall behind it.
+    link.a.cancel(id, b"enough".to_vec()).expect("cancel");
+    assert!(
+        link.a.wants(id),
+        "an ended conversation reads on, to discard"
+    );
+}
