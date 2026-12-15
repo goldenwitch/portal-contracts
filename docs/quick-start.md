@@ -100,8 +100,7 @@ The rest of the example imports:
 
 ```rust
 use contracts_behaviors::typed::{End, Given, Next, stock};
-use contracts_behaviors::Unbound;
-use contracts_portal::{Contracted, Session};
+use contracts_behaviors::{Contracted, Refusal, Session, Unbound};
 use store::{Get, Put, List, Key, Value, Refused, get, put, list};
 ```
 
@@ -153,7 +152,7 @@ The client opens every kind, and awaits the answers itself, so it binds no
 source (opening supplies its only message in each kind) and no behavior:
 
 ```rust
-let running: store::client::Running<S, (), (), ()> = store::client::Bindings {
+let running: store::client::Running<S> = store::client::Bindings {
     get: get::Client::new(),
     list: list::Client::new(),
     put: put::Client::new(),
@@ -163,8 +162,9 @@ let running: store::client::Running<S, (), (), ()> = store::client::Bindings {
 
 `Running`'s type parameters after the session are the contexts of the kinds
 this side opens, here `get`, `list`, and `put` (kinds are in order of their
-names), each `()` since the client keeps none. The server opens no kind, so its
-`Running` is `store::server::Running<S>`.
+names). Each defaults to `()`, so a side that keeps no context, as the client
+here, writes `store::client::Running<S>`; the server opens no kind, so its
+`Running` is `store::server::Running<S>` too.
 
 Then an action opens a conversation and awaits its answers in order, and then
 its end:

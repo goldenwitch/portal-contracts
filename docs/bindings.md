@@ -10,9 +10,8 @@ Everything here runs on a Tokio runtime. The names used below come from:
 
 ```rust
 use contracts_behaviors::typed::{End, Given, Next, Source, stock};
-use contracts_behaviors::{Selection, Trigger, Unbound, Window};
+use contracts_behaviors::{Contracted, Refusal, Selection, Session, Trigger, Unbound, Window};
 use contracts_behaviors::testing::{idle, lose, sides_as, within}; // the `testing` feature
-use contracts_portal::{Contracted, Session};
 ```
 
 ## The pieces
@@ -47,9 +46,10 @@ let running = store::server::Bindings { get: .., put: .., list: .. }.run(side)?;
 `Bindings`' type parameters are each kind's context type, in the contract's
 order of kinds, which is by name: `store::server::Bindings<C0, C1, C2>` is
 `get`, `list`, `put`. `Running`'s, after the session, are the contexts of
-just the kinds this side opens, in the same order. The generated docs list
-which is which. Adding a kind renumbers them, so a type alias for your side's
-`Running` keeps the change in one place.
+just the kinds this side opens, in the same order, and each defaults to `()`:
+a side that keeps no context writes `store::client::Running<S>`. The
+generated docs list which is which. Adding a kind renumbers them, so a type
+alias for your side's `Running` keeps the change in one place.
 
 Each kind's field is made by a constructor on the side's struct for the kind,
 `store::get::Server` or `store::get::Client`, and its form depends on what the
@@ -112,7 +112,7 @@ impl Source<feed::Items> for Counting {
 }
 ```
 
-A source that cannot answer returns `Err(contracts_behaviors::Failed { reason })`:
+A source that cannot answer returns `Err(contracts_behaviors::Failed::new(reason))`:
 the conversation is cancelled with that reason, where this side may cancel it.
 This is also how the side that takes a conversation cancels it: behaviors and
 sources do not see a conversation's id, and a source decides what this side
@@ -181,9 +181,11 @@ combinations are written out:
 
 ```rust
 let batches = Window { selection: Selection::All, trigger: Trigger::Entries(100) };
-``` Each message is taken as it arrives, so the peer is not held back by
-those a window passes over, and once the conversation ends, what a window
-holds goes to one more run.
+```
+
+Each message is taken as it arrives, so the peer is not held back by those a
+window passes over, and once the conversation ends, what a window holds goes to
+one more run.
 
 ## Opening conversations
 
@@ -198,7 +200,7 @@ holds goes to one more run.
   it. Dropping it leaves the rest of the conversation to the runner.
 
 `first` is any of the kind's opening messages, such as `Get { key }`. Opening
-is refused with a `Refusal`: `AtLimit` where the kind is at its limit (which
+is refused with a `contracts_behaviors::Refusal`: `AtLimit` where the kind is at its limit (which
 `open_when_room` waits out), `OpeningDoesNotMatch` where a value does not
 match its field, such as a `String` past its `text` size, and others the
 `Refusal` docs list. Taking an awaited message returns its credit, so an

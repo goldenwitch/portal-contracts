@@ -70,9 +70,7 @@ fn feeder(seen: &Seen) -> talk::feeder::Bindings<mpsc::UnboundedSender<String>, 
             items: |_, start| {
                 if start.note == "fail" {
                     return Box::new(stock::try_once(async {
-                        Err(Failed {
-                            reason: b"no items today".to_vec(),
-                        })
+                        Err(Failed::new("no items today"))
                     }))
                         as Box<dyn contracts_behaviors::typed::Source<feed::Items>>;
                 }
@@ -126,7 +124,8 @@ fn feeder(seen: &Seen) -> talk::feeder::Bindings<mpsc::UnboundedSender<String>, 
 async fn run(
     seen: &Seen,
 ) -> (
-    talk::asker::Running<contracts_portal::memory::Memory, (), ()>,
+    // The asker keeps no context, so `Running`'s context parameters take their default, `()`.
+    talk::asker::Running<contracts_portal::memory::Memory>,
     talk::feeder::Running<contracts_portal::memory::Memory, mpsc::UnboundedSender<String>>,
 ) {
     let (zero, one, _) = sides(&talk::contract()).await.expect("sides");
