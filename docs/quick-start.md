@@ -23,7 +23,11 @@ contracts-behaviors = { git = "https://github.com/goldenwitch/portal-contracts",
 tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
 ```
 
-Pin a `rev` for anything you ship.
+Name no `rev`: these crates follow the main branch of this repository and of
+Portal, and your `Cargo.lock` pins the commits. Commit it, and move them with
+`cargo update`. A `rev` in your manifest would be a source of its own, so Cargo
+would build a second copy of a crate rather than share the one the libraries
+use.
 
 ## 1. Write the contract
 

@@ -1094,8 +1094,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether, since the last call, an opening that waited was taken or a conversation settled.
-    /// Either can happen in [`Engine::transmit`] with nothing to write, and a caller whose
+    /// Whether, since the last call, an opening that waited was taken, a conversation settled,
+    /// or a conversation stopped counting, which leaves room in its kind for this side to open
+    /// another. Each can happen in [`Engine::transmit`] with nothing to write, and a caller whose
     /// readers or application wait on them tells them.
     pub fn take_news(&mut self) -> bool {
         std::mem::take(&mut self.news)
@@ -1132,6 +1133,8 @@ impl Engine {
             }
         } else {
             self.conversations.remove(&id);
+            // It no longer counts: an open that waited for room in its kind can be tried again.
+            self.news = true;
             self.admit_parked();
         }
     }
@@ -1560,6 +1563,7 @@ impl Engine {
         // that it settled. One that never had a stream has none to wait for.
         if !written {
             self.conversations.remove(&id);
+            self.news = true;
             self.admit_parked();
         } else if conversation.done {
             self.forget(id);

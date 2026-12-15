@@ -602,6 +602,42 @@ limit feed 1
     }
 }
 
+/// A source that never answers, so its conversation stays open.
+struct Silent;
+
+impl Source for Silent {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_room_in_a_full_kind_lets_the_clock_move() {
+    const ONE_AT_A_TIME: &str = "\
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
+limit feed 1
+";
+    let (asker, _feeder, _) = run(
+        ONE_AT_A_TIME,
+        |_: &mut Bindings<()>, _| {},
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Silent);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("the first opens");
+    // The kind stays full: the wait sleeps until something changes, rather than wake itself
+    // on its own refused tries, so the paused clock reaches the timeout.
+    let waited = timeout(
+        Duration::from_secs(60),
+        asker.open_when_room("feed", start(1), ()),
+    )
+    .await;
+    assert!(waited.is_err(), "no room while the first is open");
+}
+
 #[tokio::test(start_paused = true)]
 async fn in_a_kind_taken_in_order_a_source_waits_for_the_behaviors_before_it() {
     let asked = Arc::new(AtomicUsize::new(0));
