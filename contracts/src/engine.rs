@@ -1094,8 +1094,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether, since the last call, an opening that waited was taken or a conversation settled.
-    /// Either can happen in [`Engine::transmit`] with nothing to write, and a caller whose
+    /// Whether, since the last call, an opening that waited was taken, a conversation settled,
+    /// or a conversation stopped counting, which leaves room in its kind for this side to open
+    /// another. Each can happen in [`Engine::transmit`] with nothing to write, and a caller whose
     /// readers or application wait on them tells them.
     pub fn take_news(&mut self) -> bool {
         std::mem::take(&mut self.news)
@@ -1132,6 +1133,8 @@ impl Engine {
             }
         } else {
             self.conversations.remove(&id);
+            // It no longer counts: an open that waited for room in its kind can be tried again.
+            self.news = true;
             self.admit_parked();
         }
     }
@@ -1553,21 +1556,22 @@ impl Engine {
             .map(|(id, _)| *id)?;
         let conversation = self.conversations.get_mut(&id).expect("found");
         conversation.released = true;
-        // A reset stream has ended both ways already.
-        let out = (!conversation.reset).then_some(Out::Finish(id));
         let written = conversation.written;
+        // A stream to end: one written, which a reset has not ended both ways already.
+        let out = (written && !conversation.reset).then_some(Out::Finish(id));
         // A conversation counts until its stream is done, on both sides: each side can then learn
         // that it settled. One that never had a stream has none to wait for.
         if !written {
             self.conversations.remove(&id);
+            self.news = true;
             self.admit_parked();
         } else if conversation.done {
             self.forget(id);
         }
         match out {
-            Some(out) if written => Some(out),
-            // No stream to end, or one already reset.
-            _ => self.release(),
+            Some(out) => Some(out),
+            // No stream to end: the next conversation to let go, if there is one.
+            None => self.release(),
         }
     }
 
