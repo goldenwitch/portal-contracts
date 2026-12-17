@@ -337,7 +337,13 @@ impl<S: Session> Contracted<S> {
         label: &str,
         values: Vec<Vec<u8>>,
     ) -> Result<ConversationId, Refusal> {
-        self.with(|engine| engine.open(kind, label, values))
+        // A refused open changes nothing, so it tells no task: one that waits for room, and
+        // tries again on each change, would otherwise wake itself without end.
+        let opened = self.shared.lock().engine.open(kind, label, values);
+        if opened.is_ok() {
+            self.shared.bump();
+        }
+        opened
     }
 
     /// Sends a message in a conversation, as [`Engine::send`] does.
