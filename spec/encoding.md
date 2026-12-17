@@ -10,8 +10,9 @@ the machines within the protocol layer's
 [*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
 encodings have different effects: they differ in what a side is allowed to
-send, what it is required to accept, when it is allowed to write, or the
-reading instructions for a value it sends or receives.
+send, what it is required to accept, when it is allowed to write, the
+reading instructions for a value it sends or receives, or the version their
+author gave them.
 
 ## Encoding
 
@@ -20,7 +21,7 @@ reading instructions for a value it sends or receives.
 A contract is:
 
 ```text
-contract = U32(m) message{m} U32(k) kind{k}
+contract = U32(m) message{m} U32(k) kind{k} [Text(version)]
 
 message  = Text(label) U8(side) U32(f) field{f}
 field    = U8(type) U32(size)
@@ -37,7 +38,8 @@ transition = U32(message) U32(to)
 Opt(x)   = U8(0) / U8(1) x
 ```
 
-`x{n}` is `n` encodings of `x`, one after another. A `message` in a
+`x{n}` is `n` encodings of `x`, one after another, and `[x]` is `x` or no
+bytes at all. A `message` in a
 `transition` is an index into the contract's messages, `to` is an index into
 its kind's states, and `below` is an index into the contract's kinds, each
 counted from 0.
@@ -47,6 +49,31 @@ counted from 0.
   flag other than 0 or 1, a side other than 0 or 1, a type other than those
   of [*Fields*](#fields), or a size its type does not allow.
 - A reader MUST refuse an input that breaks a rule below.
+
+## Version
+
+A contract's author MAY give it a version, a version as
+[SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) writes one. Since a
+contract's identity is its encoding
+([*What a contract gives a session*](#what-a-contract-gives-a-session)),
+two contracts whose machines are the same and whose versions differ are
+different contracts, and members holding them never meet. An author marks
+with a version a change their machines do not show, such as a new meaning for
+a value, or one in the frames that carry them.
+
+- The version is the last part of the encoding, and a contract without one
+  ends after its kinds. Absence is no bytes, so each contract has one
+  encoding, and a contract without a version has the bytes its messages and
+  kinds give it.
+- A reader reads a version wherever bytes follow the kinds, and MUST refuse
+  one that is not `MAJOR.MINOR.PATCH`, optionally followed by `-` and a
+  pre-release, then optionally by `+` and build metadata, as SemVer 2.0.0
+  defines them. A numeric part of the core or of the pre-release has no
+  leading zero. SemVer gives each version one spelling under these rules, so
+  each contract has one encoding.
+- Build metadata is part of the encoding, so an author can separate members
+  by build: two contracts whose versions differ only in their build metadata
+  are different contracts, and their members never meet.
 
 ## Names
 
@@ -182,7 +209,8 @@ conversations have one machine, and that machine one numbering
 - A contract's identity is its encoding: two contracts are the same if and
   only if their encodings are equal. The encoding is what a group's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
-  carry, so `group_key` covers it.
+  carry, so `group_key` covers it. Its version, where it has one, is part of
+  the encoding, so `group_key` covers that too.
 - A member holds side 0 or side 1. A conversation's position is the number of
   a state of its kind, or one of the library's ends, cancelled, violation, and
   lost, which each kind has beside its machine
@@ -200,7 +228,8 @@ an end can be reached from each state, such as a grammar, by:
 4. dropping the messages no transition uses;
 5. naming side 0 the sender of the message, among those left, whose label
    comes first;
-6. reducing precedence to its transitive reduction.
+6. reducing precedence to its transitive reduction;
+7. giving it the version its author chose, if any.
 
 What remains is the contract's one encoding. A description whose machines are
 not deterministic, have a state with two senders, or have a state from which

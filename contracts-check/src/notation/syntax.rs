@@ -23,6 +23,8 @@ pub(crate) struct Grammar {
     pub limits: Vec<Declared>,
     /// `precede kind below`, with the kind below as the declaration's side.
     pub precedes: Vec<Declared>,
+    /// `version 1.2.0`, each with its line.
+    pub versions: Vec<(String, usize)>,
 }
 
 /// A declaration about a kind of conversation, and, for some, a side in it.
@@ -40,6 +42,7 @@ enum Statement {
     Cancel(Declared),
     Limit(Declared),
     Precede(Declared),
+    Version(String),
 }
 
 #[derive(Debug)]
@@ -88,6 +91,7 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
     let (mut paces, mut cancels, mut limits) = (Vec::new(), Vec::new(), Vec::new());
     let mut precedes = Vec::new();
+    let mut versions = Vec::new();
     let mut errors = Vec::new();
     for (line, source) in logical_rules(text, &mut errors) {
         match parse_statement(&source, line) {
@@ -96,6 +100,7 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             Ok(Statement::Cancel(declared)) => cancels.push(declared),
             Ok(Statement::Limit(declared)) => limits.push(declared),
             Ok(Statement::Precede(declared)) => precedes.push(declared),
+            Ok(Statement::Version(version)) => versions.push((version, line)),
             Err(error) => errors.push(error),
         }
     }
@@ -106,6 +111,7 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             cancels,
             limits,
             precedes,
+            versions,
         })
     } else {
         Err(errors)
@@ -225,6 +231,14 @@ struct Parser {
 }
 
 fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
+    // A version is written as SemVer writes it, which the notation's tokens do not cover, so its
+    // line is read whole. A rule named `version` has `=` after its name instead.
+    if let Some(rest) = source.strip_prefix("version")
+        && rest.starts_with(char::is_whitespace)
+        && !rest.trim_start().starts_with('=')
+    {
+        return Ok(Statement::Version(String::from(rest.trim())));
+    }
     let mut p = Parser {
         tokens: tokens(source, line)?,
         at: 0,

@@ -42,6 +42,10 @@
 //!   takes precedence over itself, directly or through a chain of these lines.
 //! - `pace kind side credit`, below.
 //!
+//! A line `version 1.2.0` gives the contract its version, as SemVer 2.0.0 writes one, at most
+//! once and anywhere among the lines ([`Contract::version`]). A rule may still be named
+//! `version`: its line has `=` after the name.
+//!
 //! A line `pace kind side credit` paces `side`'s messages in conversations of `kind` with credit:
 //! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
 //! The peer may grant at most `credit` messages beyond those it has consumed, its credit window,

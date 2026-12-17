@@ -1,4 +1,5 @@
 # Two sides, an asker and a feeder, in three kinds of conversation.
+version 1.0.0
 
 # The asker asks for items, which the feeder sends, paced.
 kind feed = asker:Start(count u64, note text 16) items
