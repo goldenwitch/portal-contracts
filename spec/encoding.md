@@ -71,8 +71,9 @@ a value, or one in the frames that carry them.
   defines them. A numeric part of the core or of the pre-release has no
   leading zero. SemVer gives each version one spelling under these rules, so
   each contract has one encoding.
-- Build metadata is part of the encoding, so two contracts whose versions
-  differ only in their build metadata are different contracts.
+- Build metadata is part of the encoding, so an author can separate members
+  by build: two contracts whose versions differ only in their build metadata
+  are different contracts, and their members never meet.
 
 ## Names
 
@@ -227,7 +228,8 @@ an end can be reached from each state, such as a grammar, by:
 4. dropping the messages no transition uses;
 5. naming side 0 the sender of the message, among those left, whose label
    comes first;
-6. reducing precedence to its transitive reduction.
+6. reducing precedence to its transitive reduction;
+7. giving it the version its author chose, if any.
 
 What remains is the contract's one encoding. A description whose machines are
 not deterministic, have a state with two senders, or have a state from which

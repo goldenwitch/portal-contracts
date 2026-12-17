@@ -221,8 +221,6 @@ from the manifest. This needs Portal itself as a dependency, at the revision
 `contracts-portal` pins (in its `Cargo.toml`), for the portal and its manifest:
 
 ```rust
-use contracts_portal::Contracted;
-
 let session = manifest.settings().session;
 let settings = contracts::check::Session {
     stream_limit: session.stream_limit,
