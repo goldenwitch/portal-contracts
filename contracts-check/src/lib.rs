@@ -73,6 +73,7 @@ impl fmt::Display for Side {
 pub struct Contract {
     messages: Vec<Message>,
     kinds: Vec<Machine>,
+    version: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -112,6 +113,12 @@ impl Contract {
     /// Refuses a contract whose numbers do not fit in 64 bits under these settings.
     pub fn bound(&self, side: Side, session: &Session) -> Result<Bound, Unbounded> {
         bound::bound(self, side, session)
+    }
+
+    /// The version its author gave the contract, a SemVer 2.0.0 version, if it has one.
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     /// The contract's encoding: two contracts are the same if and only if their encodings are.
@@ -384,6 +391,10 @@ pub enum Problem {
     Encoding(&'static str),
     /// The notation could not be read.
     Syntax(String),
+    /// A contract's version is not a SemVer 2.0.0 version in its one spelling.
+    BadVersion(String),
+    /// The writing gives the contract's version more than once.
+    DuplicateVersion,
     /// Two rules have this name.
     DuplicateRule(String),
     /// `rule` refers to `name`, which no rule defines.
@@ -529,6 +540,11 @@ impl fmt::Display for Problem {
         match self {
             Self::Encoding(rule) => write!(f, "not a contract's encoding: {rule}"),
             Self::Syntax(message) => f.write_str(message),
+            Self::BadVersion(version) => write!(
+                f,
+                "`{version}` is not a SemVer 2.0.0 version, such as `1.2.0` or `1.2.0-rc.1`"
+            ),
+            Self::DuplicateVersion => f.write_str("the contract's version is given twice"),
             Self::DuplicateRule(name) => write!(f, "two rules are named `{name}`"),
             Self::UndefinedRule { rule, name } => {
                 write!(f, "`{rule}` refers to `{name}`, which no rule defines")
@@ -644,4 +660,35 @@ impl fmt::Display for Problem {
 /// Whether a name is one or more ASCII letters, digits, or `_`.
 pub(crate) fn is_name(name: &[u8]) -> bool {
     !name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
+/// Whether `version` is a version as SemVer 2.0.0 writes one: `MAJOR.MINOR.PATCH`, then
+/// optionally `-` and a pre-release, then optionally `+` and build metadata. A numeric part has
+/// no leading zero, so each version has one spelling.
+pub(crate) fn is_semver(version: &[u8]) -> bool {
+    fn identifiers(part: &[u8], numeric_without_leading_zero: bool) -> bool {
+        part.split(|&b| b == b'.').all(|id| {
+            !id.is_empty()
+                && id.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+                && !(numeric_without_leading_zero
+                    && id.len() > 1
+                    && id[0] == b'0'
+                    && id.iter().all(u8::is_ascii_digit))
+        })
+    }
+    let (rest, build) = match version.iter().position(|&b| b == b'+') {
+        Some(at) => (&version[..at], Some(&version[at + 1..])),
+        None => (version, None),
+    };
+    let (core, pre) = match rest.iter().position(|&b| b == b'-') {
+        Some(at) => (&rest[..at], Some(&rest[at + 1..])),
+        None => (rest, None),
+    };
+    let numbers: Vec<&[u8]> = core.split(|&b| b == b'.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|n| {
+            !n.is_empty() && n.iter().all(u8::is_ascii_digit) && (n.len() == 1 || n[0] != b'0')
+        })
+        && pre.is_none_or(|pre| identifiers(pre, true))
+        && build.is_none_or(|build| identifiers(build, false))
 }

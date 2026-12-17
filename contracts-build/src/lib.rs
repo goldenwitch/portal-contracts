@@ -611,6 +611,16 @@ impl Out {
         );
         w!(self, "pub const ENCODING: &[u8] = &{:?};", contract.bytes());
         w!(self, "");
+        w!(
+            self,
+            "/// The version its author gave the contract, a SemVer 2.0.0 version, if it has one."
+        );
+        w!(
+            self,
+            "pub const VERSION: Option<&str> = {:?};",
+            contract.version()
+        );
+        w!(self, "");
         w!(self, "/// The contract these bindings were generated from.");
         w!(self, "#[must_use]");
         w!(self, "pub fn contract() -> {B}::Contract {{");

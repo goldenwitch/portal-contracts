@@ -90,6 +90,18 @@ the peer sends as a violation, which ends the conversation. With typed
 bindings, a value the types cannot carry does not compile; a `String` or a
 `Vec<u8>` past its size is refused when it is sent.
 
+## Version
+
+A line `version 1.2.0` gives the contract a version, as
+[SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) writes one, pre-release
+and build metadata included (`version 2.0.0-rc.1+build.7`). A contract has at
+most one, anywhere among its lines. The version is part of the contract's
+[encoding](../spec/encoding.md#version), so two contracts that differ only in
+their versions are different contracts, and members holding them never meet.
+Raise it for a change the machines do not show, such as a new meaning for a
+value. `Contract::version` reads it, and the generated bindings carry it as
+`VERSION`.
+
 ## Declarations
 
 Four kinds of line declare more about a kind:
