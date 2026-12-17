@@ -276,7 +276,11 @@ was sent in it and its stream is done
 ([spec](../spec/conversations.md#limits)), and an opening past that count
 waits on its stream until one has been let go, so a member holds at most the
 limit of them unread, including while the peer keeps opening and ending
-conversations.
+conversations. Each conversation a side opens holds a stream of its own while
+it counts, so the limits, with the control stream, fit within the community's
+`stream_limit`; a contract whose limits need more is reported, with the
+numbers, and is not run in it, since an opening would wait for a stream and
+hold back the openings after it.
 
 A size is the most a value may take, not what it usually takes: a value past
 it is refused when sent, and a conversation whose side cannot send the value

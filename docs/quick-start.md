@@ -232,8 +232,8 @@ let side = Contracted::start(portal, store::contract(), store::server::SIDE, &se
 let running = serve(side, values)?;
 ```
 
-`Contracted::start` refuses a contract whose precedence does not fit the
-community, or whose bound on what a side holds does not fit. Each conversation
+`Contracted::start` refuses a contract whose precedence or limits do not fit
+the community, or whose bound on what a side holds does not fit. Each conversation
 then runs on a stream of its own.
 [portal-rescue](https://github.com/goldenwitch/portal-rescue), an example
 application, has a test that does this end to end over real portals.
