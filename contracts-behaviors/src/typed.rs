@@ -415,9 +415,7 @@ pub mod stock {
             match self.0.take() {
                 Some(answer) => answer,
                 None => Box::pin(async {
-                    Err(Failed {
-                        reason: b"a source that answers once was asked again".to_vec(),
-                    })
+                    Err(Failed::new("a source that answers once was asked again"))
                 }),
             }
         }
@@ -428,9 +426,10 @@ pub mod stock {
 
     impl<M: Send + 'static> Source<M> for List<M> {
         fn next(&mut self) -> Answer<'_, M> {
-            let next = self.0.next().ok_or_else(|| Failed {
-                reason: b"a list source was asked past its last message".to_vec(),
-            });
+            let next = self
+                .0
+                .next()
+                .ok_or_else(|| Failed::new("a list source was asked past its last message"));
             Box::pin(async move { next })
         }
     }
@@ -490,11 +489,7 @@ pub mod generated {
 
     impl crate::Source for Ending {
         fn next(&mut self, _state: usize) -> Answer<'_> {
-            Box::pin(async {
-                Err(Failed {
-                    reason: b"the conversation's context could not be made".to_vec(),
-                })
-            })
+            Box::pin(async { Err(Failed::new("the conversation's context could not be made")) })
         }
     }
 

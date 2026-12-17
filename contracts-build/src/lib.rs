@@ -611,9 +611,19 @@ impl Out {
         );
         w!(self, "pub const ENCODING: &[u8] = &{:?};", contract.bytes());
         w!(self, "");
+        w!(
+            self,
+            "/// The version its author gave the contract, a SemVer 2.0.0 version, if it has one."
+        );
+        w!(
+            self,
+            "pub const VERSION: Option<&str> = {:?};",
+            contract.version()
+        );
+        w!(self, "");
         w!(self, "/// The contract these bindings were generated from.");
         w!(self, "#[must_use]");
-        w!(self, "pub fn contract() -> {G}::Contract {{");
+        w!(self, "pub fn contract() -> {B}::Contract {{");
         w!(
             self,
             "    {G}::read(ENCODING).expect(\"generated from a contract\")"
@@ -1266,7 +1276,7 @@ impl Out {
         w!(self, "/// The side `{name}`.");
         w!(self, "pub mod {module} {{");
         w!(self, "    /// The side's number in the contract.");
-        w!(self, "    pub const SIDE: {G}::Side = {G}::Side::{side:?};");
+        w!(self, "    pub const SIDE: {B}::Side = {B}::Side::{side:?};");
         w!(self, "");
         w!(
             self,
@@ -1291,16 +1301,27 @@ impl Out {
         }
         w!(self, "    }}");
         w!(self, "");
-        w!(
-            self,
-            "    /// The side's bindings running, with a way to open each kind it opens. Its"
-        );
-        w!(
-            self,
-            "    /// type parameters are the contexts of those kinds, as `Bindings` numbers them."
-        );
-        let mut running_generics = vec![format!("S: {G}::Session")];
-        running_generics.extend(running_params.iter().cloned());
+        if running_params.is_empty() {
+            w!(
+                self,
+                "    /// The side's bindings running. The side opens no kind of conversation."
+            );
+        } else {
+            w!(
+                self,
+                "    /// The side's bindings running, with a way to open each kind it opens. Its"
+            );
+            w!(
+                self,
+                "    /// type parameters after the session are the contexts of those kinds, as"
+            );
+            w!(
+                self,
+                "    /// `Bindings` numbers them, each `()` unless given."
+            );
+        }
+        let mut running_generics = vec![format!("S: {B}::Session")];
+        running_generics.extend(running_params.iter().map(|p| format!("{p} = ()")));
         w!(
             self,
             "    pub struct Running<{}> {{",
@@ -1342,7 +1363,7 @@ impl Out {
         );
         w!(
             self,
-            "        pub fn run<S: {G}::Session>(self, side: {G}::Contracted<S>) -> ::std::result::Result<Running<{}>, ::std::vec::Vec<{G}::Unbound>> {{",
+            "        pub fn run<S: {B}::Session>(self, side: {B}::Contracted<S>) -> ::std::result::Result<Running<{}>, ::std::vec::Vec<{B}::Unbound>> {{",
             {
                 let mut args = vec!["S".to_owned()];
                 args.extend(running_params.iter().cloned());
@@ -1379,7 +1400,7 @@ impl Out {
         w!(self, "        }}");
         w!(self, "    }}");
         w!(self, "");
-        let mut impl_generics = vec![format!("S: {G}::Session")];
+        let mut impl_generics = vec![format!("S: {B}::Session")];
         impl_generics.extend(running_params.iter().map(|p| format!("{p}{bound}")));
         let mut type_args = vec!["S".to_owned()];
         type_args.extend(running_params.iter().cloned());
@@ -1415,7 +1436,7 @@ impl Out {
         w!(self, "        /// As the Portal adapter's `cancel`.");
         w!(
             self,
-            "        pub fn cancel(&self, id: {G}::ConversationId, reason: &str) -> ::std::result::Result<(), {G}::Refusal> {{"
+            "        pub fn cancel(&self, id: {B}::ConversationId, reason: &str) -> ::std::result::Result<(), {B}::Refusal> {{"
         );
         w!(
             self,
@@ -1430,7 +1451,7 @@ impl Out {
         w!(self, "        #[must_use]");
         w!(
             self,
-            "        pub fn side(&self) -> {G}::SideView<'_, S> {{"
+            "        pub fn side(&self) -> {B}::SideView<'_, S> {{"
         );
         w!(self, "            self.__running.side()");
         w!(self, "        }}");

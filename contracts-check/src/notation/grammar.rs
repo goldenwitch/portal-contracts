@@ -206,11 +206,20 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
             }
         }
     }
+    // The contract's version is given at most once, and is a version as SemVer writes one.
+    for (at, (version, line)) in grammar.versions.iter().enumerate() {
+        if at > 0 {
+            errors.push(Error::at(*line, Problem::DuplicateVersion));
+        } else if !crate::is_semver(version.as_bytes()) {
+            errors.push(Error::at(*line, Problem::BadVersion(version.clone())));
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
 
     Ok(Draft {
+        version: grammar.versions.first().map(|(version, _)| version.clone()),
         messages: by_label
             .into_values()
             .map(|m| DraftMessage {

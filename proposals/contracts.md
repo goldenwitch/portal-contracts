@@ -499,10 +499,10 @@ serves.
 ### Contracts are their machines, in one encoding
 
 A contract is the machine of each of its kinds of conversation and what it
-declares about them, in one encoding, and it holds nothing that has no effect:
-two contracts with different encodings differ in what a side is allowed to
-send, what it is required to accept, when it is allowed to write, or the
-reading instructions for a value. How a
+declares about them, in one encoding, with a version its author may give it.
+Every other part has an effect: two contracts with different encodings differ
+in what a side is allowed to send, what it is required to accept, when it is
+allowed to write, the reading instructions for a value, or their versions. How a
 contract is produced, such as from a grammar or from code, is a tool's,
 outside the contract.
 

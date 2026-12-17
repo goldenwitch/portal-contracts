@@ -11,7 +11,7 @@ use alloc::{
 
 use crate::{
     Contract, Error, Field, FieldType, Machine, Message, Problem, Side, State, Transition,
-    encoding, graph, is_name,
+    encoding, graph, is_name, is_semver,
 };
 
 /// Machines as their producer describes them: states in its order and with its names, sides by
@@ -23,6 +23,8 @@ pub struct Draft {
     pub messages: Vec<DraftMessage>,
     /// The kinds of conversation.
     pub kinds: Vec<DraftKind>,
+    /// The version its author gives the contract, a SemVer 2.0.0 version, if any.
+    pub version: Option<String>,
 }
 
 /// A message of a [`Draft`].
@@ -96,6 +98,11 @@ impl Draft {
     pub fn canonical(&self) -> Result<Canonical, Vec<Error>> {
         let mut errors = Vec::new();
         let problem = |errors: &mut Vec<Error>, p: Problem| errors.push(Error::anywhere(p));
+        if let Some(version) = &self.version
+            && !is_semver(version.as_bytes())
+        {
+            problem(&mut errors, Problem::BadVersion(version.clone()));
+        }
 
         // A draft may repeat a message, as a grammar does wherever it names one; a repeat that
         // differs would make one label two messages.
@@ -311,7 +318,7 @@ impl Draft {
             return Err(errors);
         }
 
-        let bytes = encoding::write(&messages, &kinds);
+        let bytes = encoding::write(&messages, &kinds, self.version.as_deref());
         let contract = encoding::read(&bytes).map_err(|error| vec![error])?;
         debug_assert_eq!(contract.kinds, kinds);
         Ok(Canonical {
