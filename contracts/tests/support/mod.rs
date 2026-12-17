@@ -157,6 +157,13 @@ impl Link {
     /// Carries out what `from` has to do on the streams, then lets the other side read what
     /// it wants of them. Returns whether anything happened.
     pub fn flow(&mut self, from: Side) -> bool {
+        let wrote = self.write(from);
+        self.read(from.other()) | wrote
+    }
+
+    /// Carries out what `from` has to do on the streams, and reads nothing: what it writes on a
+    /// conversation's stream stays on the wire. Returns whether anything happened.
+    pub fn write(&mut self, from: Side) -> bool {
         let to = from.other();
         let mut moved = false;
         while let Some(out) = self.engine(from).transmit() {
@@ -227,7 +234,14 @@ impl Link {
                 self.engine(side).done(id);
             }
         }
-        // The other side reads what it wants.
+        moved
+    }
+
+    /// Lets `to` read what it wants of what the other side wrote on the conversations' streams.
+    /// Returns whether it read anything.
+    pub fn read(&mut self, to: Side) -> bool {
+        let from = to.other();
+        let mut moved = false;
         let keys: Vec<(Side, u64)> = self.pipes.keys().copied().collect();
         for key in keys {
             let id = Self::id(to, key);
@@ -286,13 +300,27 @@ impl Link {
         while self.flow(Side::A) | self.flow(Side::B) {}
     }
 
+    /// The frames, and the end, on a conversation's stream, as `to` names it, that the other
+    /// side wrote and `to` has not read.
+    pub fn in_flight(&self, to: Side, id: ConversationId) -> usize {
+        let key = Self::key(to, id);
+        self.pipes.get(&key).map_or(0, |pipe| {
+            if key.0 == to {
+                pipe.from_other.items.len()
+            } else {
+                pipe.from_opener.items.len()
+            }
+        })
+    }
+
     /// Whether the conversation's stream, as `side` names it, is done.
     pub fn done(&self, side: Side, id: ConversationId) -> bool {
         self.pipes.get(&Self::key(side, id)).is_some_and(|p| p.done)
     }
 
     /// Ends the session, as Portal does once the peer has been gone too long: each side first
-    /// takes what had reached it, then loses the rest.
+    /// takes what its adapter had read ahead of each stream, as many whole frames as fit in the
+    /// longest frame, then loses the rest.
     pub fn lose(&mut self) {
         for side in [Side::A, Side::B] {
             let keys: Vec<(Side, u64)> = self.pipes.keys().copied().collect();
@@ -304,11 +332,23 @@ impl Link {
                 } else {
                     &mut pipe.from_opener
                 };
-                let items: Vec<Item> = half.items.drain(..).collect();
-                for item in items {
-                    if let Item::Frame(frame) = item {
-                        let _ = self.engine(side).receive(Stream::Conversation(id), frame);
+                let mut read = Vec::new();
+                let mut ahead = 0u64;
+                while let Some(Item::Frame(frame)) = half.items.front() {
+                    let mut bytes = Vec::new();
+                    encode(frame, &mut bytes);
+                    ahead += bytes.len() as u64;
+                    if ahead > self.longest {
+                        break;
                     }
+                    let Some(Item::Frame(frame)) = half.items.pop_front() else {
+                        unreachable!("a frame is at the front")
+                    };
+                    read.push(frame);
+                }
+                half.items.clear();
+                for frame in read {
+                    let _ = self.engine(side).receive(Stream::Conversation(id), frame);
                 }
             }
             self.engine(side).lose();

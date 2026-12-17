@@ -305,8 +305,15 @@ fn a_message_with_the_wrong_number_of_values_ends_the_conversation() {
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
     outs(&mut desk);
+    journal(&mut desk, id);
+    // `Stdout` has one field; the peer gives it none.
     receive(&mut desk, id, message(None, "Stdout", &[]));
-    assert!(!desk.is_open(id));
+    assert_eq!(
+        journal(&mut desk, id),
+        [ended(Position::Violation { found_by: Who::Me })]
+    );
+    assert_eq!(outs(&mut desk), [Out::Reset(id)], "the peer is told");
+    assert_eq!(desk.held(), 0);
 }
 
 #[test]
@@ -429,12 +436,25 @@ fn a_message_that_crosses_a_cancellation_is_dropped() {
     journal(&mut link.a, id);
     journal(&mut link.b, peer(id));
 
-    // Each acts before hearing from the other.
+    // Each acts before hearing from the other, and each writes before reading: the cancel and
+    // the message cross on the wire.
     link.a.cancel(id, b"interrupted".to_vec()).expect("cancel");
     link.b
         .send(peer(id), "Stdout", vec![b"y\n".to_vec()])
         .expect("Stdout");
+    link.write(Side::A);
+    link.write(Side::B);
+    assert!(
+        link.in_flight(Side::A, id) > 0,
+        "the message is on its way to a"
+    );
+    assert!(
+        link.in_flight(Side::B, peer(id)) > 0,
+        "the cancel is on its way to b"
+    );
     link.run();
+    assert!(link.violations.is_empty());
+    assert_eq!(link.a.held(), 0, "a dropped the message");
 
     assert_eq!(
         journal(&mut link.a, id),
@@ -729,6 +749,40 @@ fn losing_the_session_ends_each_open_conversation_as_lost() {
         Err(Refusal::SessionOver)
     );
     assert_eq!(link.a.transmit(), None);
+}
+
+#[test]
+fn losing_the_session_gives_a_conversation_only_what_was_read_ahead() {
+    let mut link = link();
+    let running = link
+        .a
+        .open("run_command", "Run", vec![b"cat".to_vec()])
+        .expect("open");
+    link.run();
+    journal(&mut link.a, running);
+    link.b
+        .send(peer(running), "Stdout", vec![b"z".to_vec()])
+        .expect("Stdout");
+    link.b
+        .send(peer(running), "Stdout", vec![vec![b'y'; 65536]])
+        .expect("Stdout");
+    link.flow(Side::B);
+    assert!(
+        link.in_flight(Side::A, running) > 2,
+        "the large one waits on the wire"
+    );
+
+    // What was read ahead of the stream is within the longest frame: the large message's start,
+    // and not its parts. It is discarded, as a message whose parts have not all arrived.
+    link.lose();
+    assert_eq!(
+        journal(&mut link.a, running),
+        [
+            entered("running", Who::Peer, "Stdout", &[b"z"]),
+            ended(Position::Lost),
+        ]
+    );
+    assert_eq!(link.a.held(), 0);
 }
 
 #[test]

@@ -237,6 +237,160 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
     );
 }
 
+/// Lets go of a job of the peer's that `b` holds: answers it, takes its journal, and is told its
+/// stream is done.
+fn finish(b: &mut Engine, number: u64) {
+    journal(b, peers(number));
+    b.send(peers(number), "Done", vec![]).expect("Done");
+    journal(b, peers(number));
+    while b.transmit().is_some() {}
+    b.done(peers(number));
+}
+
+/// Gives `b` a job of the peer's as an adapter reads it: its first frame, then its part only
+/// once `b` wants it. Returns the part, if it was not read.
+fn arrive(b: &mut Engine, number: u64) -> Option<Frame> {
+    let mut frames = vec![
+        Frame::Message {
+            opens: Some("job".into()),
+            label: "Start".into(),
+            lengths: vec![1],
+        },
+        Frame::Part(vec![b'0' + number as u8]),
+    ];
+    let part = frames.pop();
+    b.receive(Stream::Conversation(peers(number)), frames.remove(0))
+        .expect("no violation of the session");
+    if b.wants(peers(number)) {
+        b.receive(Stream::Conversation(peers(number)), part.expect("a part"))
+            .expect("no violation of the session");
+        return None;
+    }
+    part
+}
+
+fn opening_length() -> u64 {
+    let mut bytes = Vec::new();
+    contracts::wire::encode(
+        &Frame::Message {
+            opens: None,
+            label: "Start".into(),
+            lengths: vec![1],
+        },
+        &mut bytes,
+    );
+    bytes.len() as u64
+}
+
+#[test]
+fn openings_that_wait_are_taken_in_the_order_they_arrived() {
+    let mut b = engine("b");
+    arrive(&mut b, 0);
+    arrive(&mut b, 1);
+    // Streams 4, 2 and 3 arrive in that order, past the limit of 2.
+    let mut parts = std::collections::BTreeMap::new();
+    for number in [4, 2, 3] {
+        parts.insert(
+            number,
+            arrive(&mut b, number).expect("not read past its opening"),
+        );
+    }
+    // Each holds its first frame, its opening, and no more.
+    assert_eq!(b.held(), 2 + 3 * opening_length());
+    for (freed, taken) in [(0, 4), (1, 2), (4, 3)] {
+        if freed == 4 {
+            b.receive(
+                Stream::Conversation(peers(4)),
+                parts.remove(&4).expect("4's part"),
+            )
+            .expect("no violation of the session");
+        }
+        finish(&mut b, freed);
+        assert!(
+            b.is_open(peers(taken)),
+            "{taken} is taken when {freed} goes"
+        );
+        for later in [4, 2, 3].into_iter().skip_while(|n| *n != taken).skip(1) {
+            assert!(!b.is_open(peers(later)), "{later} still waits");
+        }
+    }
+}
+
+#[test]
+fn an_opening_reset_while_it_waits_is_dropped_and_the_next_takes_its_place() {
+    let mut b = engine("b");
+    arrive(&mut b, 0);
+    arrive(&mut b, 1);
+    arrive(&mut b, 2).expect("waits");
+    let part = arrive(&mut b, 3).expect("waits");
+    b.peer_reset(peers(2)).expect("no violation of the session");
+    assert!(!b.holds(peers(2)), "nothing is held for it");
+    assert_eq!(b.held(), 2 + opening_length());
+    finish(&mut b, 0);
+    assert!(b.is_open(peers(3)), "the next one takes its place");
+    assert!(!b.is_open(peers(2)));
+    assert!(journal(&mut b, peers(2)).is_empty(), "it leaves no entry");
+    b.receive(Stream::Conversation(peers(3)), part)
+        .expect("no violation of the session");
+    assert_eq!(journal(&mut b, peers(3)).len(), 1, "with its message");
+}
+
+#[test]
+fn an_opening_of_another_kind_does_not_wait_behind_those_that_wait() {
+    let mut b = engine("b");
+    for number in 0..4 {
+        start(&mut b, number, b"j");
+    }
+    assert!(!b.is_open(peers(2)) && !b.is_open(peers(3)));
+    for frame in [
+        Frame::Message {
+            opens: Some("note".into()),
+            label: "Note".into(),
+            lengths: vec![2],
+        },
+        Frame::Part(b"hi".to_vec()),
+    ] {
+        b.receive(Stream::Conversation(peers(4)), frame)
+            .expect("no violation of the session");
+    }
+    assert_eq!(b.kind_of(peers(4)), Some("note"), "a note is taken at once");
+    assert_eq!(journal(&mut b, peers(4)).len(), 1);
+}
+
+#[test]
+fn reading_an_opening_that_waits_past_its_first_frame_is_counted() {
+    let mut b = engine("b");
+    start(&mut b, 0, b"a");
+    start(&mut b, 1, b"b");
+    b.receive(
+        Stream::Conversation(peers(2)),
+        Frame::Message {
+            opens: Some("job".into()),
+            label: "Start".into(),
+            lengths: vec![1],
+        },
+    )
+    .expect("no violation of the session");
+    assert!(!b.wants(peers(2)), "its stream is read no further");
+    assert_eq!(b.held(), 2 + opening_length());
+    // A reader that read on regardless would hold more, and the count shows it.
+    b.receive(Stream::Conversation(peers(2)), Frame::Part(b"w".to_vec()))
+        .expect("no violation of the session");
+    assert!(b.held() > 2 + opening_length());
+}
+
+#[test]
+fn a_stream_of_the_peers_unreadable_before_its_first_frame_ends_the_session() {
+    let mut b = engine("b");
+    start(&mut b, 0, b"a");
+    assert_eq!(
+        b.unreadable(Stream::Conversation(peers(1))),
+        Err(contracts::SessionViolation::NotOpened(peers(1)))
+    );
+    assert!(b.is_finished());
+    assert!(violated_by_me(&journal(&mut b, peers(0))));
+}
+
 #[test]
 fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken() {
     let mut a = engine("a");

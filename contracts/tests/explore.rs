@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Every interleaving of two honest sides of a small contract, over a model of Portal's streams,
 //! checked against the invariants the protocol layer promises. Where an invariant fails, the
-//! explorer reports the shortest trace it found that leads there.
+//! explorer reports a trace that leads there: the shortest of those its walk followed. The walk is
+//! depth-first and visits each state once, so a shorter trace to the same failure can exist
+//! through a state it reached first by a longer path.
 //!
 //! The model of Portal: each conversation's stream carries each side's frames in order, then
 //! that side's end; a reset drops what is still in flight both ways, and reaches the peer's
-//! engine whether or not it is reading; a side learns of the frames and the end that arrive on a
+//! engine whether or not it is reading, even where the peer reset the stream too, crossing it; a side learns of the frames and the end that arrive on a
 //! stream as the adapter would, reading a conversation's stream while the engine wants its
 //! frames, and a stream of the peer's first frame whatever the engine says. A stream is
 //! done for its opener once both halves have ended, or once it has been reset. The session can
@@ -56,8 +58,10 @@ struct Pipe {
     flight: [VecDeque<Item>; 2],
     /// Each side has ended its half.
     ended: [bool; 2],
-    /// Who reset the stream first.
-    reset: Option<S>,
+    /// Each side has reset the stream: one, or both, crossing.
+    resets: [bool; 2],
+    /// The kind its opening names.
+    kind: Option<String>,
     /// Each side has been told of the peer's reset.
     told_reset: [bool; 2],
     /// The side that did not open it has read its first frame.
@@ -68,7 +72,8 @@ struct Pipe {
 
 #[derive(Clone, Debug)]
 struct App {
-    opens: u32,
+    /// The kinds it opens, each with how many more it opens.
+    opens: Vec<(&'static str, u32)>,
     cancels: u32,
     /// Messages the application may still send, so that loops end.
     sends: u32,
@@ -83,6 +88,12 @@ struct App {
     kinds: BTreeMap<ConversationId, String>,
     /// The conversations it learned have settled.
     settled: Vec<ConversationId>,
+    /// The conversations in which it made a mistake.
+    misstepped: Vec<ConversationId>,
+    /// The peer's openings, in the order their first frames were read.
+    arrivals: Vec<Key>,
+    /// The peer's openings it has taken in.
+    admitted: BTreeSet<Key>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +115,7 @@ enum Event {
     Done(S, Key),
     Settled(S),
     Control(S),
-    Open(S, String),
+    Open(S, &'static str, String),
     Send(S, ConversationId, String),
     Cancel(S, ConversationId),
     Misstep(S, ConversationId),
@@ -128,8 +139,9 @@ fn id_for(s: S, key: Key) -> ConversationId {
 }
 
 /// Values for a message: for each field, the shortest value that matches it, of at least one
-/// byte.
+/// byte, or, where the scenario says, the longest.
 fn values(engine: &Engine, label: &str) -> Vec<Vec<u8>> {
+    let full = FULL.with(std::cell::Cell::get);
     engine
         .contract()
         .message(label)
@@ -138,6 +150,7 @@ fn values(engine: &Engine, label: &str) -> Vec<Vec<u8>> {
         .iter()
         .map(|field| {
             let length = match field.ty {
+                FieldType::Bytes | FieldType::Text if full => field.size as usize,
                 FieldType::Bytes | FieldType::Text => 1,
                 FieldType::Exact | FieldType::U64 | FieldType::Bool => field.size as usize,
             };
@@ -149,8 +162,10 @@ fn values(engine: &Engine, label: &str) -> Vec<Vec<u8>> {
 
 struct Scenario {
     contract: &'static str,
-    /// The kind each side opens, and how many.
-    opens: [(Option<&'static str>, u32); 2],
+    /// The kinds each side opens, and how many of each.
+    opens: [&'static [(&'static str, u32)]; 2],
+    /// Values take their fields' full sizes, rather than one byte.
+    full: bool,
     cancels: [u32; 2],
     sends: [u32; 2],
     missteps: [u32; 2],
@@ -163,6 +178,8 @@ struct Explorer {
     outcomes: BTreeSet<String>,
     states: usize,
     bound: [u64; 2],
+    /// The most each side held at once, anywhere in the walk.
+    peak: [u64; 2],
 }
 
 impl World {
@@ -180,12 +197,14 @@ impl World {
             if self.lost {
                 // Nothing more travels; the application can still take its entries.
             }
-            if !app.closed && app.opens > 0 && !self.lost {
-                let kind = self.scenario_kind(s);
-                if let Some(kind) = kind {
+            if !app.closed && !self.lost {
+                for (kind, left) in &app.opens {
+                    if *left == 0 {
+                        continue;
+                    }
                     let machine = engine.contract().kind(kind).expect("kind");
                     for m in machine.states()[0].transitions() {
-                        out.push(Event::Open(s, m.label.clone()));
+                        out.push(Event::Open(s, kind, m.label.clone()));
                     }
                 }
             }
@@ -249,7 +268,7 @@ impl World {
             for (key, pipe) in &self.pipes {
                 for reader in [S::A, S::B] {
                     let writer = reader.other();
-                    let reset = pipe.reset == Some(writer) && !pipe.told_reset[reader.i()];
+                    let reset = pipe.resets[writer.i()] && !pipe.told_reset[reader.i()];
                     let frames = !pipe.flight[writer.i()].is_empty() && self.reads(reader, *key);
                     if reset || frames {
                         out.push(Event::Deliver(reader, *key));
@@ -258,7 +277,7 @@ impl World {
                 // Ending a half acknowledges, and discards, what the peer still sends on it.
                 let both_ended = pipe.ended[0] && pipe.ended[1];
                 for s in [S::A, S::B] {
-                    if !pipe.done[s.i()] && (both_ended || pipe.reset.is_some()) {
+                    if !pipe.done[s.i()] && (both_ended || pipe.reset()) {
                         out.push(Event::Done(s, *key));
                     }
                 }
@@ -270,17 +289,13 @@ impl World {
         out
     }
 
-    fn scenario_kind(&self, s: S) -> Option<&'static str> {
-        SCENARIO_KINDS.with(|k| k.borrow()[s.i()])
-    }
-
     /// Whether the reader's adapter reads this stream now: its own conversations while the
     /// engine wants their frames, and a stream of the peer's for its first frame whatever the
     /// engine says, then as the engine wants. A side that has ended or reset its half reads no
     /// more.
     fn reads(&self, reader: S, key: Key) -> bool {
         let pipe = &self.pipes[&key];
-        if pipe.ended[reader.i()] || pipe.reset == Some(reader) {
+        if pipe.ended[reader.i()] || pipe.resets[reader.i()] {
             return false;
         }
         let id = id_for(reader, key);
@@ -302,21 +317,29 @@ impl World {
                     Out::Frame(Stream::Control, frame) => self.control[s.i()].push_back(frame),
                     Out::Frame(Stream::Conversation(id), frame) => {
                         let pipe = self.pipes.entry(key_of(*s, id)).or_default();
-                        if pipe.reset.is_none() && !pipe.ended[s.i()] {
+                        if let Frame::Message {
+                            opens: Some(kind), ..
+                        } = &frame
+                        {
+                            pipe.kind = Some(kind.clone());
+                        }
+                        if !pipe.reset() && !pipe.ended[s.i()] {
                             pipe.flight[s.i()].push_back(Item::Frame(frame));
                         }
                     }
                     Out::Finish(id) => {
                         let pipe = self.pipes.entry(key_of(*s, id)).or_default();
-                        if pipe.reset.is_none() && !pipe.ended[s.i()] {
+                        if !pipe.reset() && !pipe.ended[s.i()] {
                             pipe.ended[s.i()] = true;
                             pipe.flight[s.i()].push_back(Item::End);
                         }
                     }
                     Out::Reset(id) => {
                         let pipe = self.pipes.entry(key_of(*s, id)).or_default();
-                        if pipe.reset.is_none() {
-                            pipe.reset = Some(*s);
+                        // A side resets a stream at most once; the peer may reset it too, before
+                        // it hears of this reset, and each then hears of the other's.
+                        if !pipe.resets[s.i()] {
+                            pipe.resets[s.i()] = true;
                             pipe.flight = Default::default();
                         }
                     }
@@ -335,8 +358,9 @@ impl World {
                 let writer = reader.other();
                 let id = id_for(*reader, *key);
                 let pipe = self.pipes.get_mut(key).expect("pipe");
-                if key.0 != *reader {
+                if key.0 != *reader && !pipe.first_read {
                     pipe.first_read = true;
+                    self.apps[reader.i()].arrivals.push(*key);
                 }
                 let item = pipe.flight[writer.i()].pop_front();
                 let engine = &mut self.engines[reader.i()];
@@ -362,8 +386,8 @@ impl World {
                 pipe.done[s.i()] = true;
                 let id = id_for(*s, *key);
                 // Portal says how the stream ended: a reset by the peer is reported as one, even
-                // to a side that had let the stream go.
-                if pipe.reset == Some(s.other()) {
+                // to a side that had let the stream go, or had reset it too.
+                if pipe.resets[s.other().i()] {
                     pipe.told_reset[s.i()] = true;
                     self.engines[s.i()].peer_reset(id).map_err(|v| {
                         format!("a violation of the session between honest sides: {v}")
@@ -376,7 +400,7 @@ impl World {
                 let id = self.engines[s.i()].settled().expect("settled");
                 let key = key_of(*s, id);
                 let pipe = &self.pipes[&key];
-                if pipe.reset.is_some() {
+                if pipe.reset() {
                     return Err(format!("{s:?} learns a reset conversation settled"));
                 }
                 // Settling means the peer has taken the conversation's end from its journal.
@@ -398,12 +422,17 @@ impl World {
                 }
                 self.apps[s.i()].settled.push(id);
             }
-            Event::Open(s, label) => {
-                let kind = self.scenario_kind(*s).expect("kind");
+            Event::Open(s, kind, label) => {
                 let v = values(&self.engines[s.i()], label);
                 if self.engines[s.i()].open(kind, label, v).is_ok() {
-                    self.apps[s.i()].opens -= 1;
-                    self.apps[s.i()].opened += 1;
+                    let app = &mut self.apps[s.i()];
+                    let left = app
+                        .opens
+                        .iter_mut()
+                        .find(|(k, _)| k == kind)
+                        .expect("a kind it opens");
+                    left.1 -= 1;
+                    app.opened += 1;
                 }
             }
             Event::Send(s, id, label) => {
@@ -421,8 +450,19 @@ impl World {
                 let machine = engine.contract().kind(&kind).expect("kind");
                 let label = machine.states()[0].transitions()[0].label.clone();
                 let v = values(engine, &label);
-                let _ = engine.send(*id, &label, v);
+                // It ends the conversation, as a violation this side found.
+                if engine.send(*id, &label, v) != Err(contracts::Refusal::Violated(*id)) {
+                    return Err(format!("{s:?}'s misstep is not refused as a violation"));
+                }
+                if engine.peek_last(*id).map(|e| &e.to)
+                    != Some(&Position::Violation { found_by: Who::Me })
+                {
+                    return Err(format!(
+                        "{s:?}'s misstep does not end the conversation as its violation"
+                    ));
+                }
                 self.apps[s.i()].missteps -= 1;
+                self.apps[s.i()].misstepped.push(*id);
                 self.misstepped = true;
             }
             Event::Cancel(s, id) => {
@@ -451,6 +491,91 @@ impl World {
             let held = self.engines[s.i()].held();
             if held > BOUND.with(|b| b.borrow()[s.i()]) {
                 return Err(format!("{s:?} holds {held} bytes, past its bound"));
+            }
+            // Tighter: a message or reason for each conversation the limits count, and a frame
+            // for each opening that waits. The rest of the bound is what an adapter reads ahead.
+            let waiting = self.waiting(s);
+            let most = HOLDS.with(|h| h.borrow()[s.i()])
+                + waiting.len() as u64 * LONGEST.with(std::cell::Cell::get);
+            if held > most {
+                return Err(format!(
+                    "{s:?} holds {held} bytes, past one message for each conversation and a frame for each of {} openings that wait",
+                    waiting.len()
+                ));
+            }
+            PEAK.with(|p| {
+                let peak = &mut p.borrow_mut()[s.i()];
+                *peak = (*peak).max(held);
+            });
+            self.check_openings(s)?;
+        }
+        Ok(())
+    }
+
+    /// The peer's openings that `s` holds, waiting for their kinds' counts to fall.
+    fn waiting(&self, s: S) -> Vec<Key> {
+        let engine = &self.engines[s.i()];
+        self.apps[s.i()]
+            .arrivals
+            .iter()
+            .filter(|key| {
+                let id = id_for(s, **key);
+                engine.holds(id) && engine.kind_of(id).is_none()
+            })
+            .copied()
+            .collect()
+    }
+
+    /// An opening waits only while its kind is at its limit, so that one of another kind does
+    /// not wait behind it, and openings of one kind are taken in the order they arrived.
+    fn check_openings(&mut self, s: S) -> Result<(), String> {
+        let waiting = self.waiting(s);
+        let engine = &self.engines[s.i()];
+        let own = (0..self.apps[s.i()].opened).map(|number| ConversationId {
+            opener: Who::Me,
+            number,
+        });
+        let theirs = self
+            .pipes
+            .keys()
+            .filter(|key| key.0 != s)
+            .map(|key| id_for(s, *key));
+        let counted: Vec<&str> = own
+            .chain(theirs)
+            .filter_map(|id| engine.kind_of(id))
+            .collect();
+        for key in &waiting {
+            let kind = self.pipes[key]
+                .kind
+                .as_deref()
+                .expect("an opening names its kind");
+            let limit = engine.contract().kind(kind).expect("kind").limit() as usize;
+            let count = counted.iter().filter(|k| **k == kind).count();
+            if count < limit {
+                return Err(format!(
+                    "{s:?} holds an opening of {kind} waiting, with {count} of {limit} counted"
+                ));
+            }
+        }
+        let arrivals = self.apps[s.i()].arrivals.clone();
+        for key in &arrivals {
+            if engine.kind_of(id_for(s, *key)).is_some() {
+                self.apps[s.i()].admitted.insert(*key);
+            }
+        }
+        let app = &self.apps[s.i()];
+        for (at, key) in arrivals.iter().enumerate() {
+            if !waiting.contains(key) {
+                continue;
+            }
+            let kind = &self.pipes[key].kind;
+            if arrivals[at + 1..]
+                .iter()
+                .any(|later| self.pipes[later].kind == *kind && app.admitted.contains(later))
+            {
+                return Err(format!(
+                    "{s:?} took an opening of {kind:?} before one that arrived first"
+                ));
             }
         }
         Ok(())
@@ -485,11 +610,20 @@ impl World {
                     ));
                 }
             }
+            // A conversation in which a side made a mistake ends there as a violation it found.
+            for id in &self.apps[s.i()].misstepped {
+                let last = self.apps[s.i()].taken.get(id).and_then(|e| e.last());
+                if last.map(|e| &e.to) != Some(&Position::Violation { found_by: Who::Me }) {
+                    problems.push(format!(
+                        "{s:?}'s misstep in {id:?} does not end there as its violation: {last:?}"
+                    ));
+                }
+            }
         }
         // A conversation whose stream ended both ways without a reset settles on each side.
         if !self.lost {
             for (key, pipe) in &self.pipes {
-                if pipe.reset.is_none() && pipe.ended[0] && pipe.ended[1] {
+                if !pipe.reset() && pipe.ended[0] && pipe.ended[1] {
                     for s in [S::A, S::B] {
                         if !self.apps[s.i()].settled.contains(&id_for(s, *key)) {
                             problems.push(format!("{s:?} never learns {key:?} settled"));
@@ -585,10 +719,43 @@ fn describe(position: &Position, s: S) -> String {
     }
 }
 
+impl Pipe {
+    fn reset(&self) -> bool {
+        self.resets[0] || self.resets[1]
+    }
+}
+
 thread_local! {
-    static SCENARIO_KINDS: std::cell::RefCell<[Option<&'static str>; 2]> =
-        const { std::cell::RefCell::new([None, None]) };
+    static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BOUND: std::cell::RefCell<[u64; 2]> = const { std::cell::RefCell::new([0, 0]) };
+    /// For each side, one of the peer's messages or reasons, the largest, for each conversation
+    /// the limits count.
+    static HOLDS: std::cell::RefCell<[u64; 2]> = const { std::cell::RefCell::new([0, 0]) };
+    static LONGEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PEAK: std::cell::RefCell<[u64; 2]> = const { std::cell::RefCell::new([0, 0]) };
+}
+
+/// One of the peer's messages or reasons, the largest, for each conversation the limits count:
+/// what a side's engine may hold for its conversations.
+fn holds(contract: &contracts::Contract, side: contracts::Side) -> u64 {
+    let peer = side.other();
+    contract
+        .kinds()
+        .iter()
+        .map(|machine| {
+            let message = machine
+                .states()
+                .iter()
+                .flat_map(|state| state.transitions())
+                .filter_map(|t| contract.message(&t.label))
+                .filter(|m| m.side == peer)
+                .map(|m| m.fields.iter().map(|f| u64::from(f.size)).sum::<u64>())
+                .max()
+                .unwrap_or(0);
+            let reason = machine.cancel(peer).map_or(0, u64::from);
+            u64::from(machine.limit()) * message.max(reason)
+        })
+        .sum()
 }
 
 fn fingerprint(world: &World) -> u64 {
@@ -633,7 +800,16 @@ fn explore_one(scenario: &Scenario) -> Explorer {
     let compiled = support::compile(scenario.contract);
     let a = compiled.side("a").unwrap_or(contracts::Side::Zero);
     let contract = compiled.into_contract();
-    let session = Session::default();
+    // The fewest streams the contract fits in, so that the bound is as tight as its rule allows.
+    let session = Session {
+        stream_limit: contract
+            .kinds()
+            .iter()
+            .map(|k| u64::from(k.limit()))
+            .sum::<u64>()
+            + 1,
+        ..Session::default()
+    };
     let bound = [
         contract.bound(a, &session).expect("bounded").most_held,
         contract
@@ -641,10 +817,13 @@ fn explore_one(scenario: &Scenario) -> Explorer {
             .expect("bounded")
             .most_held,
     ];
-    SCENARIO_KINDS.with(|k| *k.borrow_mut() = [scenario.opens[0].0, scenario.opens[1].0]);
+    FULL.with(|f| f.set(scenario.full));
     BOUND.with(|b| *b.borrow_mut() = bound);
+    HOLDS.with(|h| *h.borrow_mut() = [holds(&contract, a), holds(&contract, a.other())]);
+    LONGEST.with(|l| l.set(contracts::wire::longest_frame(&contract)));
+    PEAK.with(|p| *p.borrow_mut() = [0, 0]);
     let app = |i: usize| App {
-        opens: scenario.opens[i].1,
+        opens: scenario.opens[i].to_vec(),
         cancels: scenario.cancels[i],
         sends: scenario.sends[i],
         missteps: scenario.missteps[i],
@@ -653,6 +832,9 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         taken: BTreeMap::new(),
         kinds: BTreeMap::new(),
         settled: Vec::new(),
+        misstepped: Vec::new(),
+        arrivals: Vec::new(),
+        admitted: BTreeSet::new(),
     };
     let mut engines = [
         Engine::new(contract.clone(), a),
@@ -678,15 +860,17 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         outcomes: BTreeSet::new(),
         states: 0,
         bound,
+        peak: [0, 0],
     };
     explorer.walk(&world, &mut Vec::new());
+    explorer.peak = PEAK.with(|p| *p.borrow());
     explorer
 }
 
 fn report(name: &str, explorer: &Explorer) {
     println!(
-        "== {name}: {} states, bound {:?}",
-        explorer.states, explorer.bound
+        "== {name}: {} states, bound {:?}, most held {:?}",
+        explorer.states, explorer.bound, explorer.peak
     );
     for outcome in &explorer.outcomes {
         println!("   outcome: {outcome}");
@@ -715,10 +899,45 @@ pace feed b 1
 cancel feed a 4
 ";
 
+/// A message larger than one part, and an answer, either side may cancel.
+const PUT: &str = "\
+kind put = a:Put(data bytes 17000) answer
+answer = b:Ok(x bytes 4) / b:No
+limit put 1
+cancel put a 8
+cancel put b 8
+";
+
+/// Two kinds, one each side opens.
+const BOTH: &str = "\
+kind ask = a:Req(q bytes 4) answer
+answer = b:Yes(x bytes 4) / b:No
+kind tell = b:Tell(x bytes 2) a:Ack
+limit ask 1
+limit tell 1
+cancel ask a 8
+cancel tell b 8
+";
+
+/// Two kinds of one message each, from `a`, one at a time.
+const ONE_WAY: &str = "\
+kind ping = a:Ping(x bytes 1)
+kind note = a:Note(x bytes 1)
+limit ping 1
+limit note 1
+";
+
 fn base(contract: &'static str, kind: &'static str) -> Scenario {
+    let opens: &'static [(&'static str, u32)] = match kind {
+        "ask" => &[("ask", 1)],
+        "feed" => &[("feed", 1)],
+        "put" => &[("put", 1)],
+        _ => unreachable!("a kind of the scenarios"),
+    };
     Scenario {
         contract,
-        opens: [(Some(kind), 1), (None, 0)],
+        opens: [opens, &[]],
+        full: false,
         cancels: [0, 0],
         sends: [4, 4],
         missteps: [0, 0],
@@ -727,7 +946,7 @@ fn base(contract: &'static str, kind: &'static str) -> Scenario {
 }
 
 #[test]
-#[ignore = "an explorer, run by hand: cargo test -p contracts --test explore -- --ignored --nocapture"]
+#[ignore = "an explorer, run by hand: cargo test -p contracts --release --test explore -- --ignored --nocapture"]
 fn explore() {
     let runs: Vec<(&str, Scenario)> = vec![
         ("ask: no cancel, no loss", base(ASK, "ask")),
@@ -741,6 +960,14 @@ fn explore() {
         (
             "ask: the session may be lost",
             Scenario {
+                may_lose: true,
+                ..base(ASK, "ask")
+            },
+        ),
+        (
+            "ask: either side may cancel, and the session may be lost",
+            Scenario {
+                cancels: [1, 1],
                 may_lose: true,
                 ..base(ASK, "ask")
             },
@@ -760,9 +987,24 @@ fn explore() {
             },
         ),
         (
+            "ask: both make a mistake, and their resets may cross",
+            Scenario {
+                missteps: [1, 1],
+                ..base(ASK, "ask")
+            },
+        ),
+        (
+            "ask: a side makes a mistake, and the session may be lost",
+            Scenario {
+                missteps: [1, 1],
+                may_lose: true,
+                ..base(ASK, "ask")
+            },
+        ),
+        (
             "ask: two asks, one at a time",
             Scenario {
-                opens: [(Some("ask"), 2), (None, 0)],
+                opens: [&[("ask", 2)], &[]],
                 ..base(ASK, "ask")
             },
         ),
@@ -774,12 +1016,64 @@ fn explore() {
                 ..base(FEED, "feed")
             },
         ),
+        (
+            "feed: paced, the asker may cancel, and the session may be lost",
+            Scenario {
+                cancels: [1, 0],
+                sends: [1, 2],
+                may_lose: true,
+                ..base(FEED, "feed")
+            },
+        ),
+        (
+            "put: full-size values in parts, either side may cancel",
+            Scenario {
+                full: true,
+                cancels: [1, 1],
+                ..base(PUT, "put")
+            },
+        ),
+        (
+            "put: full-size values in parts, cancelled or lost",
+            Scenario {
+                full: true,
+                cancels: [1, 0],
+                may_lose: true,
+                ..base(PUT, "put")
+            },
+        ),
+        (
+            "both: each side opens, the openings cross",
+            Scenario {
+                opens: [&[("ask", 1)], &[("tell", 1)]],
+                sends: [1, 1],
+                ..base(BOTH, "ask")
+            },
+        ),
+        (
+            "one way: a second ping waits, and a note does not wait behind it",
+            Scenario {
+                opens: [&[("ping", 2), ("note", 1)], &[]],
+                sends: [0, 0],
+                ..base(ONE_WAY, "ask")
+            },
+        ),
     ];
     let mut failed = false;
     for (name, scenario) in &runs {
         let explorer = explore_one(scenario);
         report(name, &explorer);
         failed |= !explorer.findings.is_empty();
+        if scenario.full {
+            // The check of what is held reaches a whole message of full size, so a side that held
+            // one byte more than the rule allows would fail it.
+            let largest = 17_000;
+            assert!(
+                explorer.peak.iter().any(|peak| *peak >= largest),
+                "{name}: the most held, {:?}, never reaches a whole message",
+                explorer.peak
+            );
+        }
     }
     assert!(!failed, "an invariant failed; see above");
 }

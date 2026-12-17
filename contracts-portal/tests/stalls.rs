@@ -200,3 +200,39 @@ async fn a_peer_stream_that_ends_part_way_through_its_first_frame_is_a_violation
     within(rescue.until(contracts::Engine::is_finished)).await;
     assert_eq!(rescue.violations().len(), 1, "{:?}", rescue.violations());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_stream_whose_first_frame_is_longer_than_any_frame_may_be_is_a_violation_of_the_session()
+ {
+    let compiled = contracts::check::notation::compile(ONE_RUN).expect("contract");
+    let rescue_side = compiled.side("rescue").expect("rescue");
+    let contract = compiled.into_contract();
+    let longest = contracts::wire::longest_frame(&contract);
+    let (a, raw) = pair();
+    let rescue = Contracted::start(a, contract, rescue_side, &Settings::default())
+        .await
+        .expect("rescue");
+    // A peer written by hand: its control stream, then a stream whose first frame is an
+    // `Opening` with a label longer than the contract's longest frame.
+    let _control = raw.open_stream().await.expect("control");
+    let mut bytes = Vec::new();
+    contracts::wire::encode(
+        &contracts::Frame::Message {
+            opens: Some("run".into()),
+            label: "R".repeat(usize::try_from(longest).expect("fits")),
+            lengths: vec![1],
+        },
+        &mut bytes,
+    );
+    assert!(bytes.len() as u64 > longest);
+    let mut stream = raw.open_stream().await.expect("a stream");
+    stream.write_all(&bytes).await.expect("the frame");
+    within(rescue.until(contracts::Engine::is_finished)).await;
+    assert_eq!(
+        rescue.violations(),
+        [contracts::SessionViolation::NotOpened(ConversationId {
+            opener: Who::Peer,
+            number: 0,
+        })]
+    );
+}
