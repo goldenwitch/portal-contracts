@@ -54,6 +54,11 @@ pub trait Session: Send + Sync + 'static {
     /// The bytes this side holds unacknowledged across its streams.
     fn unacked(&self) -> u64;
 
+    /// Resolves once the peer has acknowledged bytes of this side's since it was called, so that
+    /// what [`Session::unacked`] says may have fallen, or once the session has ended. The adapter
+    /// waits on it while precedence holds a frame back for room.
+    fn acked(&self) -> impl Future<Output = ()> + Send + 'static;
+
     /// Resolves once the session has ended.
     fn ended(&self) -> impl Future<Output = ()> + Send + 'static;
 }
@@ -547,12 +552,19 @@ async fn drive<S: Session>(
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let (outs, news): (Vec<Out>, bool) = {
+        // An acknowledgement after this is seen by the wait below, so none that comes after the
+        // count of unacknowledged bytes is read is missed.
+        let acked = session.acked();
+        let (outs, news, held): (Vec<Out>, bool, bool) = {
             let mut state = shared.lock();
             let unacked = session.unacked().saturating_add(state.queued);
             state.engine.set_unacked(unacked);
             let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
-            (outs, state.engine.take_news())
+            (
+                outs,
+                state.engine.take_news(),
+                state.engine.waits_for_room(),
+            )
         };
         // Taking the output can change more than the output: a conversation let go, even one
         // with nothing to write, can admit an opening that waited, or settle. The other tasks are
@@ -564,9 +576,13 @@ async fn drive<S: Session>(
         if worked {
             shared.bump();
         }
+        // A frame precedence holds back is written once the peer's acknowledgements leave room,
+        // which nothing on this side changes.
         tokio::select! {
-            changed = changes.changed() => if changed.is_err() { return },
+            biased;
             () = &mut ended => break,
+            changed = changes.changed() => if changed.is_err() { return },
+            () = acked, if held => {}
         }
     }
     // At the end, the engine is given the frames already read, past what the reading rule would

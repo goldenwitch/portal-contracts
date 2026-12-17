@@ -28,6 +28,15 @@ impl Session for Portal {
         progress.written.saturating_sub(progress.acked)
     }
 
+    fn acked(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut state = self.state();
+        let acked = state.now().progress.acked;
+        async move {
+            // Once the session settles, no more acknowledgements come: that resolves it too.
+            let _ = state.until(|now| now.progress.acked != acked).await;
+        }
+    }
+
     fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut state = self.state();
         async move {

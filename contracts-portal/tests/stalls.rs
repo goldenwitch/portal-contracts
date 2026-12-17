@@ -200,3 +200,57 @@ async fn a_peer_stream_that_ends_part_way_through_its_first_frame_is_a_violation
     within(rescue.until(contracts::Engine::is_finished)).await;
     assert_eq!(rescue.violations().len(), 1, "{:?}", rescue.violations());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_part_held_back_for_room_is_written_once_the_peer_acknowledges_bytes() {
+    // A stream's window of 64 KiB and the session's of 128 KiB: `bulk` keeps 64 KiB for `ping`,
+    // so of a 64 KiB message, the last part is held until the peer acknowledges what came first.
+    let settings = Settings {
+        stream_window_bytes: 1 << 16,
+        session_window_bytes: 1 << 17,
+        ..Settings::default()
+    };
+    let compiled = contracts::check::notation::compile(PRECEDENCE).expect("contract");
+    let side = compiled.side("a").expect("a");
+    let contract = compiled.into_contract();
+    let longest = contracts::wire::longest_frame(&contract);
+    let (mine, raw) = pair();
+    let a = Contracted::start(mine, contract, side, &settings)
+        .await
+        .expect("start");
+    // A peer written by hand, which reads, and so acknowledges, only when the test says.
+    let _control = raw.accept_stream().await.expect("a's control stream");
+    let id = a
+        .open("bulk", "Blob", vec![vec![7u8; 65536]])
+        .expect("open");
+    let mut stream = within(raw.accept_stream())
+        .await
+        .expect("the bulk's stream");
+    idle().await;
+    assert!(a.has_unwritten(id), "precedence holds the last part");
+    let unacked = a.session().unacked();
+    assert!(
+        unacked > 0,
+        "what a wrote is unacknowledged until it is read"
+    );
+
+    // Reading what a wrote acknowledges it. Nothing else changes on a's side, so only the
+    // acknowledgement can let the held part be written.
+    let mut decoder = contracts::wire::Decoder::new(longest);
+    let mut values = 0;
+    let mut buffer = vec![0u8; 1 << 17];
+    while values < 65536 {
+        let n = within(tokio::io::AsyncReadExt::read(&mut stream, &mut buffer))
+            .await
+            .expect("read");
+        assert!(n > 0, "the stream ends only once the message is whole");
+        decoder.push(&buffer[..n]);
+        while let Some(frame) = decoder.next_frame().expect("frames") {
+            if let contracts::Frame::Part(bytes) = frame {
+                values += bytes.len();
+            }
+        }
+    }
+    assert_eq!(values, 65536);
+    assert!(!a.has_unwritten(id), "the held part was written");
+}

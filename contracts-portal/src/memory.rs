@@ -3,7 +3,9 @@
 //! streams are numbered from 1 in the order it opens them; a stream is done once each side has
 //! let its half go, or once it is reset, which the peer answers at once; closing the session
 //! lets the peer take no more streams once those it opened are taken; and losing it makes
-//! reads and writes fail. For tests of the adapter, and of what is built on it.
+//! reads and writes fail. A side holds the bytes it wrote unacknowledged until the peer reads
+//! them, or they are discarded by a reset or by the peer letting its half go. For tests of the
+//! adapter, and of what is built on it.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -46,6 +48,21 @@ struct Book {
     waiting: [VecDeque<(usize, u64)>; 2],
     closed: [bool; 2],
     lost: bool,
+    /// The bytes each side wrote that the peer has not read, and that were not discarded.
+    unacked: [u64; 2],
+    /// The bytes of each side's that the peer has read, over the session.
+    acked: [u64; 2],
+}
+
+impl Book {
+    fn ended(&self) -> bool {
+        self.lost || (self.closed[0] && self.closed[1] && self.pipes.values().all(Pipe::done))
+    }
+
+    /// Lets go of the bytes `side` wrote that will never be read.
+    fn discard(&mut self, side: usize, bytes: usize) {
+        self.unacked[side] = self.unacked[side].saturating_sub(bytes as u64);
+    }
 }
 
 struct Shared {
@@ -177,18 +194,23 @@ impl Session for Memory {
     }
 
     fn unacked(&self) -> u64 {
-        0
+        self.shared.lock().unacked[self.side]
+    }
+
+    fn acked(&self) -> impl Future<Output = ()> + Send + 'static {
+        let (shared, side) = (self.shared.clone(), self.side);
+        let acked = shared.lock().acked[side];
+        async move {
+            shared
+                .until(|book| book.acked[side] != acked || book.ended())
+                .await;
+        }
     }
 
     fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
         let shared = self.shared.clone();
         async move {
-            shared
-                .until(|book| {
-                    book.lost
-                        || (book.closed[0] && book.closed[1] && book.pipes.values().all(Pipe::done))
-                })
-                .await;
+            shared.until(Book::ended).await;
         }
     }
 }
@@ -202,10 +224,15 @@ pub struct MemoryStream {
 
 impl MemoryStream {
     fn with<R>(&self, f: impl FnOnce(&mut Pipe, bool) -> R) -> R {
+        self.with_book(|book| {
+            let lost = book.lost;
+            f(book.pipes.get_mut(&self.key).expect("pipe"), lost)
+        })
+    }
+
+    fn with_book<R>(&self, f: impl FnOnce(&mut Book) -> R) -> R {
         let mut book = self.shared.lock();
-        let lost = book.lost;
-        let pipe = book.pipes.get_mut(&self.key).expect("pipe");
-        let result = f(pipe, lost);
+        let result = f(&mut book);
         drop(book);
         self.shared.bump();
         result
@@ -233,6 +260,11 @@ impl AsyncRead for MemoryStream {
             let n = buf.remaining().min(half.bytes.len());
             let bytes: Vec<u8> = half.bytes.drain(..n).collect();
             buf.put_slice(&bytes);
+            // Reading them acknowledges them, which the writer may be waiting for.
+            book.discard(1 - side, n);
+            book.acked[1 - side] += n as u64;
+            drop(book);
+            self.shared.bump();
             return Poll::Ready(Ok(()));
         }
         if half.ended {
@@ -249,17 +281,23 @@ impl AsyncWrite for MemoryStream {
         _: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let side = self.side;
-        Poll::Ready(self.with(|pipe, lost| {
+        let (side, key) = (self.side, self.key);
+        Poll::Ready(self.with_book(|book| {
+            let lost = book.lost;
+            let pipe = book.pipes.get_mut(&key).expect("pipe");
             if lost || pipe.reset.is_some() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             let half = &mut pipe.halves[side];
-            if !half.gone {
+            let kept = !half.gone;
+            if kept {
                 half.bytes.extend(buf);
             }
             if let Some(waker) = half.reader.take() {
                 waker.wake();
+            }
+            if kept {
+                book.unacked[side] += buf.len() as u64;
             }
             Ok(buf.len())
         }))
@@ -287,16 +325,23 @@ impl Stream for MemoryStream {
     }
 
     fn reset(&self, code: u64) {
-        let side = self.side;
-        self.with(|pipe, _| {
-            if pipe.reset.is_none() {
-                pipe.reset = Some((code, side));
-                for half in &mut pipe.halves {
-                    half.bytes.clear();
-                    if let Some(waker) = half.reader.take() {
-                        waker.wake();
-                    }
+        let (side, key) = (self.side, self.key);
+        self.with_book(|book| {
+            let pipe = book.pipes.get_mut(&key).expect("pipe");
+            if pipe.reset.is_some() {
+                return;
+            }
+            pipe.reset = Some((code, side));
+            let mut discarded = [0; 2];
+            for (writer, half) in pipe.halves.iter_mut().enumerate() {
+                discarded[writer] = half.bytes.len();
+                half.bytes.clear();
+                if let Some(waker) = half.reader.take() {
+                    waker.wake();
                 }
+            }
+            for (writer, bytes) in discarded.into_iter().enumerate() {
+                book.discard(writer, bytes);
             }
         });
     }
@@ -320,8 +365,9 @@ impl Stream for MemoryStream {
     }
 
     fn close(self) -> impl Future<Output = Ended> + Send + 'static {
-        let side = self.side;
-        self.with(|pipe, _| {
+        let (side, key) = (self.side, self.key);
+        self.with_book(|book| {
+            let pipe = book.pipes.get_mut(&key).expect("pipe");
             pipe.let_go[side] = true;
             pipe.halves[side].ended = true;
             if let Some(waker) = pipe.halves[side].reader.take() {
@@ -329,7 +375,9 @@ impl Stream for MemoryStream {
             }
             let theirs = &mut pipe.halves[1 - side];
             theirs.gone = true;
+            let discarded = theirs.bytes.len();
             theirs.bytes.clear();
+            book.discard(1 - side, discarded);
         });
         let (shared, key) = (self.shared.clone(), self.key);
         async move {

@@ -368,7 +368,9 @@ through a chain. A kind with nothing above it has a reserve of 0.
   frame, and $\mathrm{reserve}(k)$ together are at most
   `session_window_bytes`. The bytes it holds count every frame Portal holds
   unacknowledged and every frame the side has handed Portal and Portal has
-  not yet written. Kinds with a reserve of 0 are not held by precedence, and
+  not yet written. A side MUST write a frame it holds back once the peer's
+  acknowledgements leave room for it, whether or not anything else changes on
+  this side. Kinds with a reserve of 0 are not held by precedence, and
   neither are `Credit` and `Cancel` frames: each is small, and a conversation
   needs it to go on or to end. A side whose `Opening` is held opens no stream
   after it until it is written ([*Streams*](#streams)).
