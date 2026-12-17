@@ -608,3 +608,49 @@ fn a_draft_is_made_canonical() {
     assert_eq!(walk.precedes().collect::<Vec<_>>(), ["b"]);
     assert_eq!(read(contract.bytes()).as_ref(), Ok(contract));
 }
+
+#[test]
+fn a_draft_gives_its_version_only_as_semver_writes_one() {
+    use contracts_check::{Draft, DraftKind, DraftMessage, DraftState, Error};
+    let draft = |version: &str| Draft {
+        messages: vec![DraftMessage {
+            label: "Go".into(),
+            side: "x".into(),
+            fields: vec![],
+        }],
+        kinds: vec![DraftKind {
+            name: "a".into(),
+            states: vec![
+                DraftState {
+                    name: "s".into(),
+                    transitions: vec![("Go".into(), 1)],
+                },
+                DraftState {
+                    name: "e".into(),
+                    transitions: vec![],
+                },
+            ],
+            cancel: vec![],
+            pace: vec![],
+            limit: Some(1),
+            precede: vec![],
+        }],
+        version: Some(version.into()),
+    };
+    // A contract built from code gives its version as the notation does, and reads back.
+    let canonical = draft("1.2.0+build.5").canonical().expect("canonical");
+    let contract = &canonical.contract;
+    assert_eq!(contract.version(), Some("1.2.0+build.5"));
+    assert_eq!(read(contract.bytes()).as_ref(), Ok(contract));
+    // One a reader would refuse is refused here, so no contract has bytes that do not read.
+    for bad in ["1.0", "01.0.0", "1.0.0-", ""] {
+        assert_eq!(
+            draft(bad).canonical().map(|c| c.contract),
+            Err(vec![Error {
+                line: None,
+                problem: Problem::BadVersion(bad.into()),
+            }]),
+            "{bad:?}",
+        );
+    }
+}
