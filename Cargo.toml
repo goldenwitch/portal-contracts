@@ -19,6 +19,8 @@ repository = "https://github.com/goldenwitch/portal-contracts"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Kani sets `cfg(kani)` for the proofs in `contracts-check`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 all = "warn"

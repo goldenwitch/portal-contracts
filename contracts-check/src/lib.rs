@@ -20,6 +20,8 @@ mod canonical;
 mod encoding;
 mod graph;
 pub mod notation;
+#[cfg(kani)]
+mod proofs;
 mod session;
 
 use alloc::{string::String, vec::Vec};
@@ -174,7 +176,16 @@ impl FieldType {
     /// The type a code stands for, if any.
     #[must_use]
     pub fn of_code(code: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.code() == code)
+        // A match rather than a search of `ALL`, so the reader has no loop here for its proofs
+        // (`proofs.rs`) to unwind.
+        match code {
+            0 => Some(Self::Bytes),
+            1 => Some(Self::Exact),
+            2 => Some(Self::Text),
+            3 => Some(Self::U64),
+            4 => Some(Self::Bool),
+            _ => None,
+        }
     }
 
     /// Its name in the notation and the spec.

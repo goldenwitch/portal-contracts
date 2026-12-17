@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The encoding: one for each contract, and nothing else read as one.
 
-use contracts_check::{Problem, Side, notation, read};
+use contracts_check::{FieldType, Problem, Side, notation, read};
 
 /// The contract of `spec/encoding.md`'s test vector.
 const VECTOR: &str = "\
@@ -652,5 +652,13 @@ fn a_draft_gives_its_version_only_as_semver_writes_one() {
             }]),
             "{bad:?}",
         );
+    }
+}
+
+#[test]
+fn each_field_type_is_read_from_its_code_and_no_other() {
+    for code in 0..=u8::MAX {
+        let named = FieldType::ALL.into_iter().find(|ty| ty.code() == code);
+        assert_eq!(FieldType::of_code(code), named, "code {code}");
     }
 }

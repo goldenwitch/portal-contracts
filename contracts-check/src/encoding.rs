@@ -13,13 +13,14 @@ fn refuse<T>(rule: &'static str) -> Result<T, Error> {
     Err(Error::anywhere(Problem::Encoding(rule)))
 }
 
-struct Reader<'b> {
-    bytes: &'b [u8],
-    at: usize,
+/// Reads the encoding's parts from bytes, from `at` on.
+pub(crate) struct Reader<'b> {
+    pub(crate) bytes: &'b [u8],
+    pub(crate) at: usize,
 }
 
 impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], Error> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], Error> {
         let end = self
             .at
             .checked_add(n)
@@ -32,18 +33,18 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn u8(&mut self) -> Result<u8, Error> {
+    pub(crate) fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.take(1)?[0])
     }
 
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// A count of items each at least `least` bytes long, so that a count the input cannot
     /// hold is refused before anything is allocated for it.
-    fn count(&mut self, least: usize) -> Result<usize, Error> {
+    pub(crate) fn count(&mut self, least: usize) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         if n.saturating_mul(least) > self.bytes.len() - self.at {
             return refuse("the input ends early");
@@ -51,7 +52,7 @@ impl Reader<'_> {
         Ok(n)
     }
 
-    fn index(&mut self, below: usize) -> Result<usize, Error> {
+    pub(crate) fn index(&mut self, below: usize) -> Result<usize, Error> {
         let i = self.u32()? as usize;
         if i >= below {
             return refuse("an index is out of range");
@@ -59,13 +60,14 @@ impl Reader<'_> {
         Ok(i)
     }
 
-    fn name(&mut self) -> Result<String, Error> {
+    pub(crate) fn name(&mut self) -> Result<String, Error> {
         let n = self.count(1)?;
         let bytes = self.take(n)?;
-        if !is_name(bytes) {
-            return refuse("a name is not one or more ASCII letters, digits, or `_`");
+        // A name is ASCII, so it is UTF-8 as it is.
+        match core::str::from_utf8(bytes) {
+            Ok(name) if is_name(bytes) => Ok(name.into()),
+            _ => refuse("a name is not one or more ASCII letters, digits, or `_`"),
         }
-        Ok(bytes.iter().map(|&b| char::from(b)).collect())
     }
 
     fn version(&mut self) -> Result<String, Error> {
@@ -77,7 +79,7 @@ impl Reader<'_> {
         Ok(bytes.iter().map(|&b| char::from(b)).collect())
     }
 
-    fn flag(&mut self) -> Result<bool, Error> {
+    pub(crate) fn flag(&mut self) -> Result<bool, Error> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -85,12 +87,31 @@ impl Reader<'_> {
         }
     }
 
-    fn opt(&mut self) -> Result<Option<u32>, Error> {
+    pub(crate) fn opt(&mut self) -> Result<Option<u32>, Error> {
         Ok(if self.flag()? {
             Some(self.u32()?)
         } else {
             None
         })
+    }
+
+    pub(crate) fn side(&mut self) -> Result<Side, Error> {
+        match self.u8()? {
+            0 => Ok(Side::Zero),
+            1 => Ok(Side::One),
+            _ => refuse("a side is neither 0 nor 1"),
+        }
+    }
+
+    pub(crate) fn field(&mut self) -> Result<Field, Error> {
+        let Some(ty) = FieldType::of_code(self.u8()?) else {
+            return refuse("a field's type is not one the encoding has");
+        };
+        let size = self.u32()?;
+        if !ty.allows_size(size) {
+            return refuse("a field's size is not one its type allows");
+        }
+        Ok(Field { ty, size })
     }
 }
 
@@ -116,22 +137,11 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
     let mut messages = Vec::with_capacity(m);
     for _ in 0..m {
         let label = r.name()?;
-        let side = match r.u8()? {
-            0 => Side::Zero,
-            1 => Side::One,
-            _ => return refuse("a side is neither 0 nor 1"),
-        };
+        let side = r.side()?;
         let f = r.count(5)?;
         let mut fields = Vec::with_capacity(f);
         for _ in 0..f {
-            let Some(ty) = FieldType::of_code(r.u8()?) else {
-                return refuse("a field's type is not one the encoding has");
-            };
-            let size = r.u32()?;
-            if !ty.allows_size(size) {
-                return refuse("a field's size is not one its type allows");
-            }
-            fields.push(Field { ty, size });
+            fields.push(r.field()?);
         }
         messages.push(Message {
             label,
@@ -317,12 +327,12 @@ fn u32_of(n: usize) -> [u8; 4] {
         .to_be_bytes()
 }
 
-fn text(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn text(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&u32_of(s.len()));
     out.extend_from_slice(s.as_bytes());
 }
 
-fn opt(out: &mut Vec<u8>, value: Option<u32>) {
+pub(crate) fn opt(out: &mut Vec<u8>, value: Option<u32>) {
     match value {
         None => out.push(0),
         Some(n) => {
@@ -332,6 +342,15 @@ fn opt(out: &mut Vec<u8>, value: Option<u32>) {
     }
 }
 
+pub(crate) fn side(out: &mut Vec<u8>, side: Side) {
+    out.push(u8::from(side == Side::One));
+}
+
+pub(crate) fn field(out: &mut Vec<u8>, field: &Field) {
+    out.push(field.ty.code());
+    out.extend_from_slice(&field.size.to_be_bytes());
+}
+
 /// Writes messages, machines, and a version in the encoding. They are assumed to be in canonical
 /// form; reading the result checks that they are.
 pub(crate) fn write(messages: &[Message], kinds: &[Machine], version: Option<&str>) -> Vec<u8> {
@@ -339,11 +358,10 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine], version: Option<&st
     out.extend_from_slice(&u32_of(messages.len()));
     for message in messages {
         text(&mut out, &message.label);
-        out.push(u8::from(message.side == Side::One));
+        side(&mut out, message.side);
         out.extend_from_slice(&u32_of(message.fields.len()));
-        for field in &message.fields {
-            out.push(field.ty.code());
-            out.extend_from_slice(&field.size.to_be_bytes());
+        for f in &message.fields {
+            field(&mut out, f);
         }
     }
     let message_index = |label: &str| {
