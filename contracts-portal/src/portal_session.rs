@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::io;
 
-use portal::{Ending, Portal, PortalStream};
+use portal::{Ending, NotStarted, Portal, PortalStream};
 
 use crate::{Ended, Session, Stream};
 
@@ -28,10 +28,15 @@ impl Session for Portal {
         progress.written.saturating_sub(progress.acked)
     }
 
+    fn started(&self) -> impl Future<Output = Result<(), NotStarted>> + Send + 'static {
+        let state = self.state();
+        async move { state.started().await }
+    }
+
     fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
-        let mut state = self.state();
+        let state = self.state();
         async move {
-            state.settled().await;
+            state.ended().await;
         }
     }
 }

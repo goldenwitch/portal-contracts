@@ -215,25 +215,51 @@ async fn the_client_puts_gets_and_lists() {
 
 ## 6. Run over Portal
 
-Over a real session, each member of a [Portal](https://github.com/goldenwitch/portal)
-group starts its side on its portal, with the community's session settings
-from the manifest. This needs Portal itself as a dependency, at the revision
-`contracts-portal` pins (in its `Cargo.toml`), for the portal and its manifest:
+Over a real session, the community carries the contract: its manifest is
+minted with the contract among the community's extensions, which its
+community hash covers and every member's `portal.key` holds. This needs Portal
+itself as a dependency, for the manifest, the key, and the portal. Minting the
+community, then a group in it:
 
 ```rust
-let session = manifest.settings().session;
-let settings = contracts::check::Session {
-    stream_limit: session.stream_limit,
-    stream_total: session.stream_total,
-    stream_window_bytes: session.stream_window_bytes,
-    session_window_bytes: session.session_window_bytes,
+let settings = ManifestSettings {
+    extensions: contracts_portal::extensions(&store::contract()),
+    ..settings // the community's name, Dropspots, and settings
 };
-let side = Contracted::start(portal, store::contract(), store::server::SIDE, &settings).await?;
+let manifest = Manifest::new(settings)?;
+let key = PortalKey::from_secret(manifest, "store".to_owned(), &mut secret)?;
+std::fs::write("portal.key", &*key.to_file())?;
+```
+
+Or with Portal's CLI, `portal-cli mint`, from a community source whose
+`[extensions]` table holds the contract's encoding, `store::contract().bytes()`,
+in lowercase hexadecimal, then `portal-cli mint-key` for the group:
+
+```toml
+[extensions]
+contracts = { hex = "…" }
+```
+
+Then each member opens its portal and starts its side from it:
+
+```rust
+let portal = Portal::open(portal::turn("portal.key")?, Surface::listen(&[address]))?;
+let state = portal.state(); // to watch the session while the side waits for it
+let side = Contracted::start(portal, store::server::SIDE).await?;
 let running = serve(side, values)?;
 ```
 
-`Contracted::start` refuses a contract whose precedence does not fit the
-community, or whose bound on what a side holds does not fit. Each conversation
-then runs on a stream of its own.
+`Contracted::start` reads the contract and the session settings from the
+community's manifest, and refuses a community that carries no contract, a contract whose precedence does not fit the community, or whose
+bound on what a side holds does not fit. It returns once the session has
+started: once a link with the peer carries it, so what the side sends reaches
+the peer. A portal looks for its first peer until it is closed; to wait less,
+drop the future when your own deadline passes. Bindings generated from another
+contract than the community carries are refused with `Unbound::OtherContract`.
+Each conversation then runs on a stream of its own.
 [portal-rescue](https://github.com/goldenwitch/portal-rescue), an example
 application, has a test that does this end to end over real portals.
+
+`Contracted::start_with` starts a side over any other `Session`, such as the
+one in memory that the `testing` feature uses, with a contract and settings
+you give.

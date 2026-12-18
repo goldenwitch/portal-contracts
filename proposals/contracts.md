@@ -17,8 +17,10 @@ agreed on when they were minted, carried as
 Contracts are an
 [extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
 built on what a `PortalKey` and a session expose. The contract a member runs
-over a portal is the one its group's extensions carry, which `group_key`
-covers, so members that hold different contracts cannot find each other.
+over a portal is the one its community's extensions carry, which the
+community hash covers, so members that hold different contracts cannot find
+each other ([starting on a portal](starting-on-a-portal.md) chose the
+community over the group, for now).
 Which of its sides the member holds is the application's choice.
 
 The library has two layers. The protocol layer is a way to write protocols
@@ -139,8 +141,8 @@ stated result, it says so.
   for some good one; the literature makes that distinction for
   k-synchronisability (Di Giusto, Laversa, Lozes 2020, Remark 1; Bollig et al.
   2021), and contracts apply it here.
-- **Agreement is equality.** Both sides hold the same contract, since the
-  group's key covers it, and two contracts are the same if and only if their
+- **Agreement is equality.** Both sides hold the same contract, since their
+  community hash covers it, and two contracts are the same if and only if their
   canonical forms are. Where one protocol is checked against another,
   synchronous subtyping is decidable in O(n²) and precise for safety
   (Udomsrirungruang and Yoshida; Ghilezan et al. 2019), and fair subtyping
@@ -298,6 +300,10 @@ the library can decide.
 *Shown by:* group contracts in one community, within and past its ceiling;
 see *Fit*.
 
+For now the community carries the contract itself, and no group carries one
+([starting on a portal](starting-on-a-portal.md)), so there is no group
+contract for a ceiling to bound: ceilings wait until groups carry contracts.
+
 ## B. What the library holds to
 
 The demonstrations in this part run across the protocols of part A, and
@@ -371,7 +377,7 @@ sent.
 
 *Shown by:*
 
-- two members holding different group contracts do not exchange messages;
+- two members holding different contracts do not exchange messages;
 - a contract not in canonical form is not accepted: one with a machine that is
   not minimal, states out of their order, precedence that is not reduced, or a
   state or message that is never reached;

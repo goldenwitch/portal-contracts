@@ -67,10 +67,10 @@ where
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let a = Contracted::start(a, contract.clone(), asker_side, &settings)
+    let a = Contracted::start_with(a, contract.clone(), asker_side, &settings)
         .await
         .expect("asker");
-    let b = Contracted::start(b, contract, feeder_side, &settings)
+    let b = Contracted::start_with(b, contract, feeder_side, &settings)
         .await
         .expect("feeder");
     (
@@ -239,7 +239,7 @@ async fn bindings_missing_a_source_are_refused_naming_the_state() {
         compiled.side("feeder").expect("feeder"),
     );
     let (_, b) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         b,
         compiled.contract().clone(),
         compiled.side("feeder").expect("feeder"),
@@ -259,7 +259,7 @@ async fn bindings_missing_a_source_are_refused_naming_the_state() {
         Bindings::<()>::new(compiled.contract(), compiled.side("asker").expect("asker"));
     asker.on("feed", "Start", |_, _| async {});
     let (a, _) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         a,
         compiled.contract().clone(),
         compiled.side("asker").expect("asker"),
@@ -665,12 +665,27 @@ async fn in_a_kind_taken_in_order_a_source_waits_for_the_behaviors_before_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn bindings_for_another_contract_are_refused() {
+    // A side of a version of the feed in which the feeder cancels, and bindings generated from
+    // the one in which the asker does: the same kinds and states, but another contract.
+    let running = compile(FEED_FEEDER_CANCELS);
+    let generated = compile(FEED);
+    let asker = running.side("asker").expect("asker");
+    let (a, _) = pair();
+    let side = Contracted::start_with(a, running.contract().clone(), asker, &Settings::default())
+        .await
+        .expect("asker");
+    let bindings = Bindings::<()>::new(generated.contract(), asker);
+    assert_eq!(bindings.run(side).err(), Some(vec![Unbound::OtherContract]));
+}
+
+#[tokio::test(start_paused = true)]
 async fn bindings_for_another_side_are_refused() {
     let compiled = compile(FEED);
     let asker = compiled.side("asker").expect("asker");
     let feeder = compiled.side("feeder").expect("feeder");
     let (a, _) = pair();
-    let side = Contracted::start(a, compiled.contract().clone(), asker, &Settings::default())
+    let side = Contracted::start_with(a, compiled.contract().clone(), asker, &Settings::default())
         .await
         .expect("asker");
     let mut bindings = Bindings::<()>::new(compiled.contract(), feeder);
@@ -952,10 +967,10 @@ limit push 1
     let side = compiled.side("asker").expect("asker");
     let (a, b) = pair();
     let settings = Settings::default();
-    let a = Contracted::start(a, contract.clone(), side, &settings)
+    let a = Contracted::start_with(a, contract.clone(), side, &settings)
         .await
         .expect("asker");
-    let b = Contracted::start(b, contract.clone(), side.other(), &settings)
+    let b = Contracted::start_with(b, contract.clone(), side.other(), &settings)
         .await
         .expect("the other side");
     let mut bindings = Bindings::<()>::new(&contract, side);
@@ -1345,7 +1360,7 @@ async fn a_window_that_would_never_run_is_refused() {
         |_, _| async {},
     );
     let (a, _b) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         a,
         compiled.contract().clone(),
         compiled.side("asker").expect("asker"),

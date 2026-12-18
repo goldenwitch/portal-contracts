@@ -205,10 +205,10 @@ async fn run(seed: u64, setting: Setting) {
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let a = Contracted::start(a, contract.clone(), asker_side, &settings)
+    let a = Contracted::start_with(a, contract.clone(), asker_side, &settings)
         .await
         .expect("asker");
-    let b = Contracted::start(b, contract, feeder_side, &settings)
+    let b = Contracted::start_with(b, contract, feeder_side, &settings)
         .await
         .expect("feeder");
     let asker: Running<Memory, Context> = asker.run(a).expect("complete");

@@ -29,10 +29,10 @@ async fn sides() -> (Contracted<Memory>, Contracted<Memory>, Memory) {
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let desk = Contracted::start(a, contract.clone(), desk_side, &settings)
+    let desk = Contracted::start_with(a, contract.clone(), desk_side, &settings)
         .await
         .expect("desk");
-    let rescue = Contracted::start(b, contract, rescue_side, &settings)
+    let rescue = Contracted::start_with(b, contract, rescue_side, &settings)
         .await
         .expect("rescue");
     (desk, rescue, observer)
@@ -206,7 +206,7 @@ async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
         session_window_bytes: 16 << 20,
         ..Settings::default()
     };
-    match Contracted::start(a, contract, contracts::Side::Zero, &settings).await {
+    match Contracted::start_with(a, contract, contracts::Side::Zero, &settings).await {
         Err(contracts_portal::StartError::Unfit(unfit)) => {
             assert_eq!(unfit.len(), 1);
             assert_eq!(unfit[0].kind, "bulk");

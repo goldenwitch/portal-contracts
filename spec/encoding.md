@@ -207,10 +207,11 @@ conversations have one machine, and that machine one numbering
 ## What a contract gives a session
 
 - A contract's identity is its encoding: two contracts are the same if and
-  only if their encodings are equal. The encoding is what a group's
+  only if their encodings are equal. The encoding is what a community's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
-  carry, so `group_key` covers it. Its version, where it has one, is part of
-  the encoding, so `group_key` covers that too.
+  carry ([conversations](conversations.md#sides-and-contracts)), so the
+  community hash covers it. Its version, where it has one, is part of the
+  encoding, so the community hash covers that too.
 - A member holds side 0 or side 1. A conversation's position is the number of
   a state of its kind, or one of the library's ends, cancelled, violation, and
   lost, which each kind has beside its machine

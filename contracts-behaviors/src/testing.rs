@@ -51,8 +51,8 @@ pub async fn sides(
     let (zero, one) = memory::pair();
     let handle = zero.handle();
     let settings = Settings::default();
-    let zero = Contracted::start(zero, contract.clone(), Side::Zero, &settings).await?;
-    let one = Contracted::start(one, contract.clone(), Side::One, &settings).await?;
+    let zero = Contracted::start_with(zero, contract.clone(), Side::Zero, &settings).await?;
+    let one = Contracted::start_with(one, contract.clone(), Side::One, &settings).await?;
     Ok((zero, one, handle))
 }
 
