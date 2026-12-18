@@ -93,7 +93,8 @@ pub enum Unbound {
     /// A window that never gives a run an entry: it selects the last 0, or runs every 0 entries.
     EmptyWindow { kind: String, label: String },
     /// The side to run over holds another contract than the bindings were generated from: from
-    /// a portal, one whose group was minted with another contract, or another version of it.
+    /// a portal, one whose community was minted with another contract, or another version of
+    /// it.
     OtherContract,
     /// The side to run over holds the other side of the bindings' contract.
     OtherSide,
