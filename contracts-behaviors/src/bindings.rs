@@ -92,7 +92,10 @@ pub enum Unbound {
     TwoSources { kind: String, state: usize },
     /// A window that never gives a run an entry: it selects the last 0, or runs every 0 entries.
     EmptyWindow { kind: String, label: String },
-    /// The side to run over holds another contract, or the other side of this one.
+    /// The side to run over holds another contract than the bindings were generated from: from
+    /// a portal, one whose group was minted with another contract, or another version of it.
+    OtherContract,
+    /// The side to run over holds the other side of the bindings' contract.
     OtherSide,
 }
 
@@ -122,9 +125,12 @@ impl fmt::Display for Unbound {
                     "a window on `{label}` in `{kind}` never gives a run an entry"
                 )
             }
-            Self::OtherSide => f.write_str(
-                "the side holds another contract, or the other side of the bindings' contract",
-            ),
+            Self::OtherContract => {
+                f.write_str("the side holds another contract than the bindings were generated from")
+            }
+            Self::OtherSide => {
+                f.write_str("the side holds the other side of the bindings' contract")
+            }
         }
     }
 }
@@ -449,7 +455,9 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
     pub fn run<S: Session>(self, side: Contracted<S>) -> Result<Running<S, C>, Vec<Unbound>> {
         let mut problems = self.problems();
         // Bindings name kinds and number states; another contract's would match the wrong ones.
-        if side.contract() != self.contract || side.side() != self.side {
+        if side.contract() != self.contract {
+            problems.push(Unbound::OtherContract);
+        } else if side.side() != self.side {
             problems.push(Unbound::OtherSide);
         }
         if !problems.is_empty() {
