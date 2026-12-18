@@ -215,21 +215,25 @@ async fn the_client_puts_gets_and_lists() {
 
 ## 6. Run over Portal
 
-Over a real session, the group's `portal.key` carries the contract: it is
-minted with the contract among the group's extensions, which every member's
-copy holds and its `group_key` covers. This needs Portal itself as a
-dependency, for the key, the portal, and its manifest. Minting, once for the
-group:
+Over a real session, the community carries the contract: its manifest is
+minted with the contract among the community's extensions, which its
+community hash covers and every member's `portal.key` holds. This needs Portal
+itself as a dependency, for the manifest, the key, and the portal. Minting the
+community, then a group in it:
 
 ```rust
-let extensions = contracts_portal::extensions(&store::contract());
-let key = PortalKey::with_extensions(manifest, "store".to_owned(), extensions, &mut secret)?;
+let settings = ManifestSettings {
+    extensions: contracts_portal::extensions(&store::contract()),
+    ..settings // the community's name, Dropspots, and settings
+};
+let manifest = Manifest::new(settings)?;
+let key = PortalKey::from_secret(manifest, "store".to_owned(), &mut secret)?;
 std::fs::write("portal.key", &*key.to_file())?;
 ```
 
-Or with Portal's CLI, `portal-cli mint-key --extensions FILE`, where `FILE`
-holds the contract's encoding, `store::contract().bytes()`, in lowercase
-hexadecimal:
+Or with Portal's CLI, `portal-cli mint`, from a community source whose
+`[extensions]` table holds the contract's encoding, `store::contract().bytes()`,
+in lowercase hexadecimal, then `portal-cli mint-key` for the group:
 
 ```toml
 [extensions]
@@ -245,14 +249,13 @@ let side = Contracted::start(portal, store::server::SIDE).await?;
 let running = serve(side, values)?;
 ```
 
-`Contracted::start` reads the contract the group carries and the community's
-session settings from the portal, and refuses a group that carries no
-contract, a contract whose precedence does not fit the community, or whose
+`Contracted::start` reads the contract and the session settings from the
+community's manifest, and refuses a community that carries no contract, a contract whose precedence does not fit the community, or whose
 bound on what a side holds does not fit. It returns once the session has
 started: once a link with the peer carries it, so what the side sends reaches
 the peer. A portal looks for its first peer until it is closed; to wait less,
 drop the future when your own deadline passes. Bindings generated from another
-contract than the group carries are refused with `Unbound::OtherContract`.
+contract than the community carries are refused with `Unbound::OtherContract`.
 Each conversation then runs on a stream of its own.
 [portal-rescue](https://github.com/goldenwitch/portal-rescue), an example
 application, has a test that does this end to end over real portals.

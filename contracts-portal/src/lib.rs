@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The Portal adapter: runs a side of a contract over a session that carries streams, as
-//! Portal's does. The contract is the one the group's extensions carry: the application chooses
-//! the side it holds and starts a [`Contracted`] from its [`portal::Portal`], which reads the
-//! contract from the group's extensions under [`EXTENSION`] and the community's settings from
-//! its manifest. The adapter refuses a contract whose precedence does not fit the community,
+//! Portal's does. The contract is the one the community's manifest carries: the application
+//! chooses the side it holds and starts a [`Contracted`] from its [`portal::Portal`], which reads
+//! the contract from the community's extensions under [`EXTENSION`] and its settings from the
+//! same manifest. The adapter refuses a contract whose precedence does not fit the community,
 //! waits until the session has started, puts each conversation on a stream of its own, runs
 //! this side's control stream, reads each stream as the conversation's journal is taken, and
 //! ends the conversations still open as lost once the session ends.
@@ -37,12 +37,12 @@ use tokio::sync::{mpsc, watch};
 /// specification gives it (`spec/conversations.md`).
 pub const VIOLATION: u64 = 1;
 
-/// The name of the group extension that carries the group's contract, in its encoding: the
-/// extension layer's own name, as Portal advises (`spec/conversations.md`).
+/// The name of the community extension that carries the community's contract, in its encoding:
+/// the extension layer's own name, as Portal advises (`spec/conversations.md`).
 pub const EXTENSION: &str = "contracts";
 
-/// The group's extensions that carry `contract`, for minting its `portal.key` with
-/// `PortalKey::with_extensions`. A group that carries more builds its set with [`EXTENSION`]
+/// The community's extensions that carry `contract`, for minting its manifest: the `extensions`
+/// of its `ManifestSettings`. A community that carries more builds its set with [`EXTENSION`]
 /// and `Extension::new(contract.bytes().to_vec())` among them.
 #[must_use]
 pub fn extensions(contract: &Contract) -> Extensions {
@@ -133,9 +133,10 @@ pub enum StartError {
     Unbounded(Unbounded),
     /// The control stream could not be opened.
     Io(io::Error),
-    /// The portal's group carries no contract: its extensions have none under [`EXTENSION`].
+    /// The portal's community carries no contract: its manifest's extensions have none under
+    /// [`EXTENSION`].
     NoContract,
-    /// The portal's group carries bytes under [`EXTENSION`] that are not a contract's one
+    /// The portal's community carries bytes under [`EXTENSION`] that are not a contract's one
     /// encoding.
     UnreadableContract(check::Error),
     /// The session ended before it started, and how.
@@ -157,13 +158,13 @@ impl std::fmt::Display for StartError {
             Self::Io(error) => write!(f, "the control stream could not be opened: {error}"),
             Self::NoContract => write!(
                 f,
-                "the portal's group carries no contract: mint its key with one, under the \
-                 extension `{EXTENSION}`"
+                "the portal's community carries no contract: mint its manifest with one, under \
+                 the extension `{EXTENSION}`"
             ),
             Self::UnreadableContract(error) => write!(
                 f,
-                "the portal's group carries no contract the library can read under `{EXTENSION}`: \
-                 {error}"
+                "the portal's community carries no contract the library can read under \
+                 `{EXTENSION}`: {error}"
             ),
             Self::NotStarted(not) => not.fmt(f),
         }
@@ -309,7 +310,7 @@ pub struct Contracted<S: Session> {
 }
 
 impl Contracted<Portal> {
-    /// Starts side `side` of the contract `portal`'s group carries, under its community's
+    /// Starts side `side` of the contract `portal`'s community carries, under its
     /// `[session]` settings, once the session has started: once a link with its peer carries it.
     /// It returns then, so what the side sends reaches the peer. A portal looks for its first
     /// peer until it is closed; an application that will not wait forever drops this future when
@@ -318,13 +319,14 @@ impl Contracted<Portal> {
     ///
     /// # Errors
     ///
-    /// Refuses a portal whose group carries no contract, or none the library can read; refuses
+    /// Refuses a portal whose community carries no contract, or none the library can read; refuses
     /// a contract whose precedence does not fit the community, or whose bound does not fit in 64
     /// bits under its settings; and fails when the session ends before it starts, or the control
     /// stream cannot be opened.
     pub async fn start(portal: Portal, side: Side) -> Result<Self, StartError> {
         let carried = portal
-            .group_extensions()
+            .manifest()
+            .extensions()
             .get(EXTENSION)
             .ok_or(StartError::NoContract)?;
         let contract = check::read(carried.value()).map_err(StartError::UnreadableContract)?;

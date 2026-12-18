@@ -1,16 +1,15 @@
 # Proposal: a side starts from its portal
 
 Status: proposed, and implemented with it. It builds on Portal's session API
-(goldenwitch/portal#37) and on a portal showing its group's extensions and its
-community's manifest (goldenwitch/portal#38). It closes #21.
+(goldenwitch/portal#37) and on a portal showing its community's manifest
+(goldenwitch/portal#38). It closes #21.
 
 ## Need
 
-The specification says the contract a member runs is the one its group's
-extensions carry, which `group_key` covers, so both members of a session hold
-the same contract and no frame carries it
-([conversations](../spec/conversations.md#sides-and-contracts)). Nothing in
-the library reads them. `Contracted::start(session, contract, side,
+The specification said the contract a member runs is the one its group's
+extensions carry, so both members of a session hold the same contract and no
+frame carries it ([conversations](../spec/conversations.md#sides-and-contracts)).
+Nothing in the library read them. `Contracted::start(session, contract, side,
 settings)` takes the contract from its caller, and the community's
 `[session]` settings with it, which every caller copies out of the manifest
 by hand. So the path the specification describes is the one no application
@@ -27,8 +26,8 @@ and tells the operator the desk is there before any desk is found
 ## Decisions taken (from review)
 
 1. **The default starts from a portal.** `Contracted::start(portal, side)`
-   reads the contract from the portal's group extensions and the `[session]`
-   settings from its community's manifest, checks them as `start` does today,
+   reads the contract and the `[session]` settings from its community's
+   manifest, checks them as `start` does today,
    waits until the session has started, and starts the side. An application
    keeps `portal.state()` before it hands the portal on, to watch the session
    while it waits.
@@ -41,26 +40,36 @@ and tells the operator the desk is there before any desk is found
    started when it is made. `start` and `start_with` return once it has. A
    session that ends first is `StartError::NotStarted`, with how it ended.
    Dropping the future stops the wait and lets the session go.
-4. **The extension is named `contracts`.** Portal advises an extension layer
-   to name its extensions after itself. Its value is the contract's encoding,
-   and it is not secret. The specification names it.
+4. **The community carries the contract, under the extension `contracts`.**
+   Portal has extensions at two scopes: a community's, in its manifest, which
+   its community hash covers, and a group's, in its `portal.key`, which its
+   `group_key` covers. The contract lives in the community's, for now: it is
+   chosen once, when the community is minted, and every group minted in it
+   holds it, rather than at each group's minting. A disagreement is safe in
+   either scope, as its members never meet, but it is a dead portal; fewer
+   mintings leave fewer chances for one. Portal advises an extension layer to
+   name its extensions after itself, so it is `contracts`. Its value is the
+   contract's encoding, and it is not secret. The specification names it.
 5. **Minting puts it there.** `contracts_portal::extensions(&contract)` is the
-   group's extensions holding the contract, for `PortalKey::with_extensions`.
-   `portal-cli mint-key --extensions FILE` takes the same, written as
-   `contracts = { hex = "…" }`.
+   community's extensions holding the contract, for its `ManifestSettings`.
+   `portal-cli mint` takes the same from a community source, written as
+   `contracts = { hex = "…" }` in its `[extensions]` table.
 6. **A missing or different contract is said plainly.** `start` refuses a
-   portal whose group carries no contract (`StartError::NoContract`) or one it
-   cannot read (`StartError::UnreadableContract`). Bindings generated from one
+   portal whose community carries no contract (`StartError::NoContract`) or one
+   it cannot read (`StartError::UnreadableContract`). Bindings generated from one
    contract and run on a side of another report `Unbound::OtherContract`, not
    `OtherSide`.
 
 ## API sketch
 
-Minting, once for the group:
+Minting, once for the community:
 
 ```rust
-let extensions = contracts_portal::extensions(&store::contract());
-let key = PortalKey::with_extensions(manifest, "store".into(), extensions, &mut secret)?;
+let manifest = Manifest::new(ManifestSettings {
+    extensions: contracts_portal::extensions(&store::contract()),
+    ..settings
+})?;
+let key = PortalKey::from_secret(manifest, "store".into(), &mut secret)?;
 ```
 
 Each member:
@@ -69,7 +78,7 @@ Each member:
 let portal = Portal::open(portal::turn("portal.key")?, Surface::listen(&[address]))?;
 let state = portal.state();                          // to watch while it waits
 let side = Contracted::start(portal, store::server::SIDE).await?;
-let running = serve(side, values)?;                  // Unbound::OtherContract if the key's differs
+let running = serve(side, values)?;                  // Unbound::OtherContract if the community's differs
 ```
 
 A test over a session in memory:
@@ -91,6 +100,7 @@ let side = Contracted::start_with(one, store::contract(), store::client::SIDE, &
   `EXTENSION`, `extensions`, and `settings` (a community's `[session]` table as
   the checker takes it); `StartError`'s new variants.
 - `contracts-behaviors`: `Unbound::OtherContract`.
-- `spec/conversations.md`: the extension's name and value.
+- `spec/conversations.md`: the contract in the community's extensions, its
+  name, and its value.
 - The quick start, the store example, and the tests follow; the tests over
   real portals mint their keys with the contract and start from the portal.

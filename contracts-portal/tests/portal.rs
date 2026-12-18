@@ -36,7 +36,7 @@ fn dropspot_ip(index: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 0, 2 + index as u8)
 }
 
-fn settings(port: u16) -> ManifestSettings {
+fn settings(port: u16, extensions: Extensions) -> ManifestSettings {
     ManifestSettings {
         name: "urn:portal:test:contracts".to_owned(),
         version: Version {
@@ -80,14 +80,14 @@ fn settings(port: u16) -> ManifestSettings {
             stream_window_bytes: 1 << 20,
             session_window_bytes: 1 << 24,
         },
-        extensions: Extensions::none(),
+        extensions,
     }
 }
 
 /// Serves the community's Dropspots, all on one port free at each of their addresses, and
-/// mints its manifest.
-fn deploy() -> (Manifest, Vec<Dropspot>) {
-    let served = DropspotSettings::of(&settings(0).community);
+/// mints its manifest with `extensions`.
+fn deploy(extensions: Extensions) -> (Manifest, Vec<Dropspot>) {
+    let served = DropspotSettings::of(&settings(0, Extensions::none()).community);
     for _ in 0..20 {
         let first = Dropspot::serve(SocketAddr::from((dropspot_ip(0), 0)), served.clone())
             .expect("a loopback address binds");
@@ -100,7 +100,7 @@ fn deploy() -> (Manifest, Vec<Dropspot>) {
             }
         }
         if dropspots.len() == DROPSPOTS {
-            let manifest = Manifest::new(settings(port)).expect("manifest");
+            let manifest = Manifest::new(settings(port, extensions)).expect("manifest");
             return (manifest, dropspots);
         }
     }
@@ -112,17 +112,17 @@ fn contract() -> contracts::check::notation::Compiled {
     contracts::check::notation::compile(CONTRACT).expect("contract")
 }
 
-/// A group's `portal.key`, minted with `extensions`.
-fn key_file(manifest: &Manifest, extensions: Extensions) -> Vec<u8> {
+/// A group's `portal.key`, in the community of `manifest`.
+fn key_file(manifest: &Manifest) -> Vec<u8> {
     let mut secret = [7u8; GROUP_SECRET_BYTES];
-    let key = PortalKey::with_extensions(
-        manifest.clone(),
-        "contracts".to_owned(),
-        extensions,
-        &mut secret,
-    )
-    .expect("key");
+    let key =
+        PortalKey::from_secret(manifest.clone(), "contracts".to_owned(), &mut secret).expect("key");
     key.to_file().to_vec()
+}
+
+/// A community minted with `contract`, and its Dropspots.
+fn deploy_with(contract: &Contract) -> (Manifest, Vec<Dropspot>) {
+    deploy(contracts_portal::extensions(contract))
 }
 
 /// A portal of the group whose key file is `file`, reached on loopback.
@@ -135,9 +135,9 @@ fn portal(file: &[u8]) -> Portal {
     .expect("open")
 }
 
-/// Two portals of a group minted with `contract`.
-fn portals(manifest: &Manifest, contract: &Contract) -> (Portal, Portal) {
-    let file = key_file(manifest, contracts_portal::extensions(contract));
+/// Two portals of a group of the community of `manifest`.
+fn portals(manifest: &Manifest) -> (Portal, Portal) {
+    let file = key_file(manifest);
     (portal(&file), portal(&file))
 }
 
@@ -182,7 +182,6 @@ fn mine(id: ConversationId) -> impl Fn(&Engine) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_members_hold_a_contract_over_real_portals() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let (manifest, _dropspots) = deploy();
         let compiled = contract();
         let (desk_side, rescue_side) = (
             compiled.side("desk").expect("desk"),
@@ -190,8 +189,9 @@ async fn two_members_hold_a_contract_over_real_portals() {
         );
         let contract = compiled.into_contract();
         let end = contract.kind("run_command").expect("run_command").end();
-        let (a, b) = portals(&manifest, &contract);
-        // Each side reads the contract its group carries, and starts once the session has.
+        let (manifest, _dropspots) = deploy_with(&contract);
+        let (a, b) = portals(&manifest);
+        // Each side reads the contract its community carries, and starts once the session has.
         let (desk, rescue) = tokio::join!(
             Contracted::start(a, desk_side),
             Contracted::start(b, rescue_side)
@@ -283,11 +283,11 @@ async fn two_members_hold_a_contract_over_real_portals() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_side_waits_for_its_session_to_start() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let (manifest, _dropspots) = deploy();
         let compiled = contract();
         let desk_side = compiled.side("desk").expect("desk");
         let rescue_side = compiled.side("rescue").expect("rescue");
-        let file = key_file(&manifest, contracts_portal::extensions(compiled.contract()));
+        let (manifest, _dropspots) = deploy_with(compiled.contract());
+        let file = key_file(&manifest);
         let alone = portal(&file);
         let mut looking = alone.state();
         let starting = Contracted::start(alone, desk_side);
@@ -317,9 +317,9 @@ async fn a_side_waits_for_its_session_to_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_side_on_a_portal_closed_before_any_peer_does_not_start() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let (manifest, _dropspots) = deploy();
         let compiled = contract();
-        let file = key_file(&manifest, contracts_portal::extensions(compiled.contract()));
+        let (manifest, _dropspots) = deploy_with(compiled.contract());
+        let file = key_file(&manifest);
         let closed = portal(&file);
         closed.close();
         let started = Contracted::start(closed, compiled.side("desk").expect("desk")).await;
@@ -336,13 +336,13 @@ async fn a_side_on_a_portal_closed_before_any_peer_does_not_start() {
     .expect("in time");
 }
 
-/// A group minted without a contract, or with bytes that are none, starts no side: it is
+/// A community minted without a contract, or with bytes that are none, starts no side: it is
 /// refused before the portal waits for any peer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_side_needs_the_contract_its_group_carries() {
-    let (manifest, _dropspots) = deploy();
+async fn a_side_needs_the_contract_its_community_carries() {
     let side = contract().side("desk").expect("desk");
-    let none = portal(&key_file(&manifest, Extensions::none()));
+    let (bare, _bare_dropspots) = deploy(Extensions::none());
+    let none = portal(&key_file(&bare));
     let refused = Contracted::start(none, side).await;
     assert!(
         matches!(refused, Err(StartError::NoContract)),
@@ -357,7 +357,8 @@ async fn a_side_needs_the_contract_its_group_carries() {
         .into(),
     )
     .expect("extensions");
-    let unreadable = portal(&key_file(&manifest, junk));
+    let (junked, _junked_dropspots) = deploy(junk);
+    let unreadable = portal(&key_file(&junked));
     let refused = Contracted::start(unreadable, side).await;
     assert!(
         matches!(refused, Err(StartError::UnreadableContract(_))),
