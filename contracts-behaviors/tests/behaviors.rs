@@ -40,6 +40,9 @@ limit feed 2
 cancel feed feeder 16
 ";
 
+/// How many are sent for one to meet the race, which one in some hundreds does.
+const NOTES: u32 = 10_000;
+
 fn compile(text: &str) -> Compiled {
     notation::compile(text).expect("contract")
 }
@@ -904,6 +907,32 @@ async fn an_awaited_conversation_is_in_order_on_several_threads() {
             }
         }
         assert_eq!(got, (0..100).rev().collect::<Vec<u8>>());
+    }
+}
+
+/// A conversation of one message is over as soon as it arrives, and its stream can be done while
+/// another thread is taking that message, its last entry: its behavior has it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_ends_its_conversation_is_not_lost_on_several_threads() {
+    let (told, mut heard) = mpsc::unbounded_channel();
+    let hears = move |bindings: &mut Bindings<()>, _: &Compiled| {
+        bindings.on("note", "Note", move |_, message| {
+            let _ = told.send(message.values[0].clone());
+            async {}
+        });
+    };
+    let text = "\
+kind note = asker:Note(number bytes 4)
+kind reply = feeder:Reply
+limit note 1
+limit reply 1
+";
+    let (asker, _feeder, _) = run(text, |_: &mut Bindings<()>, _| {}, hears).await;
+    for number in 0..NOTES {
+        let note = Message::new("Note", vec![number.to_be_bytes().to_vec()]);
+        asker.open_when_room("note", note, ()).await.expect("open");
+        let came = timeout(Duration::from_secs(10), heard.recv()).await;
+        assert_eq!(came.expect("heard"), Some(number.to_be_bytes().to_vec()));
     }
 }
 
