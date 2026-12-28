@@ -9,7 +9,11 @@
 //!   `Received`, the messages the side that opens the kind receives in it;
 //! - for each kind and each side, the side's bindings of the kind: a constructor that takes a
 //!   source for each of the side's sending states, by name, and behaviors added after it;
-//! - for each side, a module with `Bindings`, which has a field for each kind, and `Running`.
+//! - for each side, a module with `Bindings`, which has a field for each kind, and `Running`,
+//!   whose `Kinds` open conversations.
+//!
+//! A contract can include a library's, whose bindings the library's own build generates: they are
+//! one more field of `Bindings`, and of `Kinds` ([`Build::include`]).
 //!
 //! ```text
 //! // build.rs
@@ -35,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use contracts_check::notation;
+use contracts_check::notation::{self, Included};
 use contracts_check::{Contract, DraftField, DraftKind, FieldType, Machine, Side};
 
 /// Why a contract file could not be turned into bindings.
@@ -69,38 +73,142 @@ impl std::error::Error for Error {}
 
 /// Reads the contract file at `path`, in the notation, and writes its bindings to
 /// `$OUT_DIR/<stem>.rs`, where `<stem>` is the file's name without its extension. Cargo runs the
-/// build script again when the file changes.
+/// build script again when the file changes. It is [`Build`], for a contract with no includes.
 ///
 /// # Errors
 ///
-/// When the file cannot be read, when the contract has problems, or when what would be
-/// generated from it does not name each of its states once.
+/// As [`Build::compile`].
 pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
-    let path = path.as_ref();
-    println!("cargo:rerun-if-changed={}", path.display());
-    let text = std::fs::read_to_string(path).map_err(|e| Error::Io(path.to_owned(), e))?;
-    let code = generate(&text).map_err(|problems| Error::Contract(path.to_owned(), problems))?;
-    let out = std::env::var_os("OUT_DIR").ok_or(Error::NoOutDir)?;
-    // `include_contract!` names the module, and the file, by the stem.
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
-    let mut problems = Vec::new();
-    check_ident(stem, &mut problems);
-    if KEYWORDS.contains(&stem)
-        || stem.is_empty()
-        || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        problems.push(format!(
-            "the file's name before its extension, `{stem}`, is not a name `include_contract!` can take"
+    Build::new(path).compile()
+}
+
+/// A contract file to generate bindings from, with where each contract it includes comes from.
+///
+/// ```text
+/// contracts_build::Build::new("rescue.contract")
+///     .include("remote", "::portal_remote::remote")
+///     .compile()
+///     .expect("the rescue contract");
+/// ```
+///
+/// A library whose contract others include declares `links` in its `Cargo.toml`, as its crate's
+/// name in code: `links = "portal_remote"`. Its build then publishes each contract it generates
+/// bindings from, for the builds of the packages that depend on it.
+#[derive(Clone, Debug)]
+pub struct Build {
+    path: PathBuf,
+    includes: BTreeMap<String, String>,
+}
+
+impl Build {
+    /// The contract file at `path`.
+    #[must_use]
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        Self {
+            path: path.as_ref().to_owned(),
+            includes: BTreeMap::new(),
+        }
+    }
+
+    /// Where the contract the file includes as `name` comes from: `module`, the path of the module
+    /// generated from it, in a package this one depends on. Its first part names the package's
+    /// crate, and its last the contract.
+    #[must_use]
+    pub fn include(mut self, name: &str, module: &str) -> Self {
+        self.includes.insert(name.to_owned(), module.to_owned());
+        self
+    }
+
+    /// Writes the bindings.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, when a contract to include is not published, when the
+    /// contract has problems, or when what would be generated from it does not name each of its
+    /// states once.
+    pub fn compile(&self) -> Result<(), Error> {
+        let path = &self.path;
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(path).map_err(|e| Error::Io(path.clone(), e))?;
+        let out = std::env::var_os("OUT_DIR").ok_or(Error::NoOutDir)?;
+        let refused = |problems| Error::Contract(path.clone(), problems);
+        // `include_contract!` names the module, and the file, by the stem.
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        check_ident(stem, &mut problems);
+        if KEYWORDS.contains(&stem)
+            || stem.is_empty()
+            || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            problems.push(format!(
+                "the file's name before its extension, `{stem}`, is not a name `include_contract!` can take"
+            ));
+        }
+        let mut given = BTreeMap::new();
+        for (name, module) in &self.includes {
+            match published(module, |name| std::env::var(name).ok()) {
+                Ok(included) => {
+                    given.insert(name.clone(), included);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(refused(problems));
+        }
+        let (code, contract) = bindings(&text, &given, &self.includes).map_err(refused)?;
+        if std::env::var_os("CARGO_MANIFEST_LINKS").is_some() {
+            println!("cargo::metadata={stem}={}", publish(&contract));
+        }
+        let target = Path::new(&out).join(format!("{stem}.rs"));
+        std::fs::write(&target, code).map_err(|e| Error::Io(target, e))
+    }
+}
+
+/// A contract as a build publishes it: its sides' names, and its encoding in hexadecimal.
+fn publish(contract: &Included) -> String {
+    let [zero, one] = &contract.sides;
+    let mut out = format!("{zero} {one} ");
+    for byte in contract.contract.bytes() {
+        write!(out, "{byte:02x}").expect("writing to a string");
+    }
+    out
+}
+
+/// The contract `module` was generated from, as its package's build published it: Cargo gives it
+/// to the builds of the packages that depend on that one, in a variable that `read` reads.
+fn published(module: &str, read: impl Fn(&str) -> Option<String>) -> Result<Included, String> {
+    let parts: Vec<&str> = module.trim_start_matches("::").split("::").collect();
+    let [package, .., contract] = &parts[..] else {
+        return Err(format!(
+            "`{module}` is not the path of a module in another package, such as `::portal_remote::remote`"
         ));
-    }
-    if !problems.is_empty() {
-        return Err(Error::Contract(path.to_owned(), problems));
-    }
-    let target = Path::new(&out).join(format!("{stem}.rs"));
-    std::fs::write(&target, code).map_err(|e| Error::Io(target, e))
+    };
+    let variable = format!("DEP_{package}_{contract}").to_ascii_uppercase();
+    let value = read(&variable).ok_or_else(|| {
+        format!(
+            "no contract is published for `{module}`: `{package}` has to be a dependency of this \
+             package, under its own name, with `links = \"{package}\"` in its Cargo.toml and a build that generates \
+             bindings from `{contract}.contract`"
+        )
+    })?;
+    let unread = || format!("what is published for `{module}`, in {variable}, is not a contract");
+    let words: Vec<&str> = value.split(' ').collect();
+    let [zero, one, encoding] = &words[..] else {
+        return Err(unread());
+    };
+    let bytes: Option<Vec<u8>> = (0..encoding.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(encoding.get(at..at + 2)?, 16).ok())
+        .collect();
+    let contract = contracts_check::read(&bytes.ok_or_else(unread)?).map_err(|_| unread())?;
+    Ok(Included {
+        contract,
+        sides: [(*zero).to_owned(), (*one).to_owned()],
+    })
 }
 
 /// The bindings for a contract written in the notation, as Rust source, for a module of its own.
@@ -110,10 +218,21 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
 /// Returns each problem with the contract, and each name that would not stand for one thing in
 /// the generated code.
 pub fn generate(text: &str) -> Result<String, Vec<String>> {
+    bindings(text, &BTreeMap::new(), &BTreeMap::new()).map(|(code, _)| code)
+}
+
+/// As [`generate`], for a contract that includes those `given`, each generated in the module
+/// `modules` gives it, by the name it is included as. It gives the contract too, for another to
+/// include.
+fn bindings(
+    text: &str,
+    given: &BTreeMap<String, Included>,
+    modules: &BTreeMap<String, String>,
+) -> Result<(String, Included), Vec<String>> {
     let strings = |errors: Vec<contracts_check::Error>| -> Vec<String> {
         errors.iter().map(ToString::to_string).collect()
     };
-    let draft = notation::draft(text).map_err(strings)?;
+    let draft = notation::draft_including(text, given).map_err(strings)?;
     let canonical = draft.canonical().map_err(strings)?;
     let contract = &canonical.contract;
 
@@ -123,6 +242,8 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
     for message in &draft.messages {
         fields.entry(&message.label).or_insert(&message.fields);
     }
+    // An included kind or message has a qualified name, and its types are in its own module.
+    let own = |name: &str| !name.contains('.');
     let sides: Vec<(String, Side)> = {
         let mut sides: Vec<(String, Side)> = canonical
             .sides
@@ -147,7 +268,7 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
                 .to_owned(),
         );
     }
-    for message in contract.messages() {
+    for message in contract.messages().iter().filter(|m| own(&m.label)) {
         check_ident(&message.label, &mut problems);
         top.add(
             message.label.clone(),
@@ -159,7 +280,7 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
         }
     }
     let mut kinds = Vec::new();
-    for machine in contract.kinds() {
+    for machine in contract.kinds().iter().filter(|k| own(k.name())) {
         check_ident(machine.name(), &mut problems);
         top.add(
             machine.name().to_owned(),
@@ -190,22 +311,99 @@ pub fn generate(text: &str) -> Result<String, Vec<String>> {
     for kind in &kinds {
         kind.check_names(contract, &mut problems);
     }
+    let mut includes = Vec::new();
+    for (name, module) in modules {
+        check_ident(name, &mut problems);
+        let prefix = format!("{name}.");
+        // A dotted name is one that an included contract includes, whose own build gives it.
+        let included = contract
+            .kinds()
+            .iter()
+            .any(|k| k.name().starts_with(&prefix));
+        if name.contains('.') || !included {
+            problems.push(format!(
+                "`{name}` is given a contract, and no line of this one includes it"
+            ));
+        }
+        includes.push(Include {
+            name: name.clone(),
+            module: module.clone(),
+            sides: inner_sides(&prefix, contract, &given[name]),
+            encoding: given[name].contract.bytes().to_vec(),
+        });
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
 
     let mut out = Out::default();
     out.header(contract);
-    for message in contract.messages() {
+    out.includes(&includes);
+    for message in contract.messages().iter().filter(|m| own(&m.label)) {
         out.message(&message.label, fields[message.label.as_str()]);
     }
     for kind in &kinds {
         out.kind(contract, kind, &sides);
     }
+    let placed = placed(contract);
     for (name, side) in &sides {
-        out.side(name, *side, &kinds);
+        out.side(name, *side, &kinds, &includes, &placed);
     }
-    Ok(out.0)
+    let names = sides.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    let included = Included {
+        contract: canonical.contract.clone(),
+        sides: names.try_into().expect("a contract names both its sides"),
+    };
+    Ok((out.0, included))
+}
+
+/// A contract this one includes, for the code generated.
+struct Include {
+    name: String,
+    /// The path of the module generated from it.
+    module: String,
+    /// The names its own sides have, by this contract's side.
+    sides: [String; 2],
+    encoding: Vec<u8>,
+}
+
+/// The names of an included contract's sides, by this contract's side: its messages are here with
+/// their labels qualified, and each is sent by the side its own contract gives, or by the other.
+fn inner_sides(prefix: &str, contract: &Contract, included: &Included) -> [String; 2] {
+    let [zero, one] = included.sides.clone();
+    let first = &included.contract.messages()[0];
+    match contract.message(&format!("{prefix}{}", first.label)) {
+        Some(message) if message.side != first.side => [one, zero],
+        _ => [zero, one],
+    }
+}
+
+/// Each kind of a contract, with the side that opens it, in the order that a side's types take the
+/// kinds' contexts: its own kinds, by name, and then each include's, by the include's name, in the
+/// same order within it.
+fn placed(contract: &Contract) -> Vec<(String, Side)> {
+    let mut kinds: Vec<(String, Side)> = contract
+        .kinds()
+        .iter()
+        .map(|kind| {
+            let opener = kind.states()[0].sender();
+            (
+                kind.name().to_owned(),
+                opener.expect("a conversation opens with a message"),
+            )
+        })
+        .collect();
+    // A name's parts but the last are its includes. Where two names part, a kind comes before an
+    // include, and otherwise the parts' own order holds.
+    let key = |name: &str| -> Vec<(bool, String)> {
+        let parts: Vec<&str> = name.split('.').collect();
+        let last = parts.len() - 1;
+        (parts.iter().enumerate())
+            .map(|(at, part)| (at < last, (*part).to_owned()))
+            .collect()
+    };
+    kinds.sort_by_key(|(name, _)| key(name));
+    kinds
 }
 
 /// The names in one module of the generated code, each for one thing.
@@ -629,6 +827,25 @@ impl Out {
             "    {G}::read(ENCODING).expect(\"generated from a contract\")"
         );
         w!(self, "}}");
+    }
+
+    /// The included contracts' modules are generated by their own packages, so the code here checks
+    /// that each was generated from the contract included: a source is bound to a state by its
+    /// number.
+    fn includes(&mut self, includes: &[Include]) {
+        for include in includes {
+            w!(self, "");
+            w!(
+                self,
+                "const _: () = ::std::assert!({G}::same({}::ENCODING, &{:?}), {:?});",
+                include.module,
+                include.encoding,
+                format!(
+                    "`{}` was not generated from the contract included as `{}`",
+                    include.module, include.name
+                )
+            );
+        }
     }
 
     fn message(&mut self, label: &str, fields: &[DraftField]) {
@@ -1099,7 +1316,7 @@ impl Out {
         w!(self, "        #[must_use]");
         w!(self, "        pub fn in_order(self) -> Self {{");
         w!(self, "            self.bind(::std::boxed::Box::new(|b| {{");
-        w!(self, "                b.in_order(KIND);");
+        w!(self, "                {G}::bind_in_order(b, KIND);");
         w!(self, "            }}))");
         w!(self, "        }}");
         for label in kind.sent_by(contract, side.other()) {
@@ -1261,17 +1478,71 @@ impl Out {
         }
     }
 
-    fn side(&mut self, name: &str, side: Side, kinds: &[Kind]) {
+    fn side(
+        &mut self,
+        name: &str,
+        side: Side,
+        kinds: &[Kind],
+        includes: &[Include],
+        placed: &[(String, Side)],
+    ) {
         let module = ident(name);
-        let params: Vec<String> = (0..kinds.len()).map(|i| format!("C{i}")).collect();
-        let opened: Vec<(usize, &Kind)> = kinds
+        let me = pascal(name);
+        let bound = ": ::std::marker::Send + ::std::marker::Sync + 'static";
+        let numbered: Vec<(String, &str, bool)> = placed
             .iter()
             .enumerate()
-            .filter(|(_, kind)| kind.opener == side)
+            .map(|(i, (kind, opener))| (format!("C{i}"), kind.as_str(), *opener == side))
             .collect();
-        let running_params: Vec<String> = opened.iter().map(|(i, _)| format!("C{i}")).collect();
-        let bound = ": ::std::marker::Send + ::std::marker::Sync + 'static";
-        let me = pascal(name);
+        let place = |kind: &str| -> &(String, &str, bool) {
+            numbered
+                .iter()
+                .find(|(_, name, _)| *name == kind)
+                .expect("each kind has a place")
+        };
+        // The context types of an include's kinds: of each, or of those this side opens.
+        let within = |include: &Include, opened: bool| -> Vec<String> {
+            let prefix = format!("{}.", include.name);
+            numbered
+                .iter()
+                .filter(|(_, kind, opens)| kind.starts_with(&prefix) && (*opens || !opened))
+                .map(|(param, _, _)| param.clone())
+                .collect()
+        };
+        let inner = |include: &Include| {
+            format!(
+                "{}::{}",
+                include.module,
+                ident(&include.sides[side.index()])
+            )
+        };
+        let params: Vec<String> = numbered.iter().map(|(param, _, _)| param.clone()).collect();
+        let opened: Vec<String> = numbered
+            .iter()
+            .filter(|(_, _, opens)| *opens)
+            .map(|(param, _, _)| param.clone())
+            .collect();
+        let with_session = |params: &[String]| {
+            let mut args = vec!["S".to_owned()];
+            args.extend(params.iter().cloned());
+            args.join(", ")
+        };
+        let bounded = |params: &[String]| -> Vec<String> {
+            params.iter().map(|p| format!("{p}{bound}")).collect()
+        };
+        let session = format!("S: {B}::Session");
+        let running_args = with_session(&opened);
+        let running_impl = {
+            let mut generics = vec![session.clone()];
+            generics.extend(bounded(&opened));
+            generics.join(", ")
+        };
+        let running_generics = {
+            let mut generics = vec![session];
+            generics.extend(opened.iter().map(|p| format!("{p} = ()")));
+            generics.join(", ")
+        };
+
         w!(self, "");
         w!(self, "/// The side `{name}`.");
         w!(self, "pub mod {module} {{");
@@ -1280,150 +1551,118 @@ impl Out {
         w!(self, "");
         w!(
             self,
-            "    /// The side's bindings: a field for each kind of conversation. Each type"
+            "    /// The side's bindings: a field for each kind of conversation, and for each contract"
         );
         w!(
             self,
-            "    /// parameter is the context of one kind, in the contract's order of kinds, by name:"
+            "    /// included. Each type parameter is the context of one kind: this contract's kinds"
         );
-        for (i, kind) in kinds.iter().enumerate() {
-            w!(self, "    /// `C{i}` for `{}`.", kind.name);
+        w!(
+            self,
+            "    /// by name, and then each included contract's, by the name it is included as:"
+        );
+        for (param, kind, _) in &numbered {
+            w!(self, "    /// `{param}` for `{kind}`.");
         }
         w!(self, "    pub struct Bindings<{}> {{", params.join(", "));
-        for (i, kind) in kinds.iter().enumerate() {
+        for kind in kinds {
             w!(self, "        /// `{}`.", kind.name);
             w!(
                 self,
-                "        pub {}: super::{}::{me}<C{i}>,",
+                "        pub {}: super::{}::{me}<{}>,",
                 ident(&kind.name),
-                ident(&kind.name)
+                ident(&kind.name),
+                place(&kind.name).0
+            );
+        }
+        for include in includes {
+            w!(
+                self,
+                "        /// The contract included as `{}`.",
+                include.name
+            );
+            w!(
+                self,
+                "        pub {}: {}::Bindings<{}>,",
+                ident(&include.name),
+                inner(include),
+                within(include, false).join(", ")
             );
         }
         w!(self, "    }}");
         w!(self, "");
-        if running_params.is_empty() {
-            w!(
-                self,
-                "    /// The side's bindings running. The side opens no kind of conversation."
-            );
-        } else {
-            w!(
-                self,
-                "    /// The side's bindings running, with a way to open each kind it opens. Its"
-            );
-            w!(
-                self,
-                "    /// type parameters after the session are the contexts of those kinds, as"
-            );
-            w!(
-                self,
-                "    /// `Bindings` numbers them, each `()` unless given."
-            );
-        }
-        let mut running_generics = vec![format!("S: {B}::Session")];
-        running_generics.extend(running_params.iter().map(|p| format!("{p} = ()")));
         w!(
             self,
-            "    pub struct Running<{}> {{",
-            running_generics.join(", ")
+            "    /// What opens and cancels conversations, for each kind this side opens. Its type"
         );
-        for (i, kind) in &opened {
+        w!(
+            self,
+            "    /// parameters after the session are the contexts of those kinds, as `Bindings`"
+        );
+        w!(self, "    /// numbers them, each `()` unless given.");
+        w!(self, "    pub struct Kinds<{running_generics}> {{");
+        for kind in kinds.iter().filter(|kind| kind.opener == side) {
             let k = ident(&kind.name);
             w!(self, "        /// Opens conversations of `{}`.", kind.name);
             w!(
                 self,
-                "        pub {k}: {T}::Opener<S, super::{k}::{}, super::{k}::Received, C{i}>,",
-                kind.state_type(0)
+                "        pub {k}: {T}::Opener<S, super::{k}::{}, super::{k}::Received, {}>,",
+                kind.state_type(0),
+                place(&kind.name).0
             );
         }
-        w!(
-            self,
-            "        __running: ::std::sync::Arc<{G}::Running<S, {G}::Erased>>,"
-        );
-        w!(self, "    }}");
-        w!(self, "");
-        let all_bounds: Vec<String> = params.iter().map(|p| format!("{p}{bound}")).collect();
-        w!(
-            self,
-            "    impl<{}> Bindings<{}> {{",
-            all_bounds.join(", "),
-            params.join(", ")
-        );
-        w!(
-            self,
-            "        /// Runs the bindings over `side`, a side started with this contract as"
-        );
-        w!(self, "        /// `{name}`.");
-        w!(self, "        ///");
-        w!(self, "        /// # Errors");
-        w!(self, "        ///");
-        w!(
-            self,
-            "        /// Refuses a side that holds another contract, or the other side."
-        );
-        w!(
-            self,
-            "        pub fn run<S: {B}::Session>(self, side: {B}::Contracted<S>) -> ::std::result::Result<Running<{}>, ::std::vec::Vec<{B}::Unbound>> {{",
-            {
-                let mut args = vec!["S".to_owned()];
-                args.extend(running_params.iter().cloned());
-                args.join(", ")
-            }
-        );
-        w!(
-            self,
-            "            let mut bindings = {G}::Bindings::<{G}::Erased>::new(&super::contract(), SIDE);"
-        );
-        for kind in kinds {
+        for include in includes {
             w!(
                 self,
-                "            for op in self.{}.into_ops() {{",
-                ident(&kind.name)
+                "        /// The contract included as `{}`.",
+                include.name
             );
-            w!(self, "                op(&mut bindings);");
-            w!(self, "            }}");
+            w!(
+                self,
+                "        pub {}: {}::Kinds<{}>,",
+                ident(&include.name),
+                inner(include),
+                with_session(&within(include, true))
+            );
         }
+        w!(self, "        __running: {G}::Scoped<S>,");
+        w!(self, "    }}");
+        w!(self, "");
         w!(
             self,
-            "            let running = ::std::sync::Arc::new(bindings.run(side)?);"
+            "    impl<{running_impl}> ::std::clone::Clone for Kinds<{running_args}> {{"
         );
-        w!(self, "            ::std::result::Result::Ok(Running {{");
-        for (_, kind) in &opened {
+        w!(self, "        fn clone(&self) -> Self {{");
+        w!(self, "            Self::__of(self.__running.clone())");
+        w!(self, "        }}");
+        w!(self, "    }}");
+        w!(self, "");
+        w!(self, "    impl<{running_impl}> Kinds<{running_args}> {{");
+        w!(self, "        #[doc(hidden)]");
+        w!(self, "        #[must_use]");
+        w!(
+            self,
+            "        pub fn __of(running: {G}::Scoped<S>) -> Self {{"
+        );
+        w!(self, "            Self {{");
+        for kind in kinds.iter().filter(|kind| kind.opener == side) {
             let k = ident(&kind.name);
             w!(
                 self,
-                "                {k}: {T}::Opener::new(running.clone(), super::{k}::KIND),"
+                "                {k}: {T}::Opener::new(&running, super::{k}::KIND),"
+            );
+        }
+        for include in includes {
+            w!(
+                self,
+                "                {}: {}::Kinds::__of(running.within({:?})),",
+                ident(&include.name),
+                inner(include),
+                include.name
             );
         }
         w!(self, "                __running: running,");
-        w!(self, "            }})");
-        w!(self, "        }}");
-        w!(self, "    }}");
-        w!(self, "");
-        let mut impl_generics = vec![format!("S: {B}::Session")];
-        impl_generics.extend(running_params.iter().map(|p| format!("{p}{bound}")));
-        let mut type_args = vec!["S".to_owned()];
-        type_args.extend(running_params.iter().cloned());
-        w!(
-            self,
-            "    impl<{}> Running<{}> {{",
-            impl_generics.join(", "),
-            type_args.join(", ")
-        );
-        w!(
-            self,
-            "        /// Closes this side: it opens no more conversations, and lets those open end."
-        );
-        w!(self, "        pub fn close(&self) {{");
-        w!(self, "            self.__running.close();");
-        w!(self, "        }}");
-        w!(self, "");
-        w!(
-            self,
-            "        /// Resolves once the session has finished and every entry has been taken."
-        );
-        w!(self, "        pub async fn finished(&self) {{");
-        w!(self, "            self.__running.finished().await;");
+        w!(self, "            }}");
         w!(self, "        }}");
         w!(self, "");
         w!(
@@ -1440,7 +1679,130 @@ impl Out {
         );
         w!(
             self,
-            "            self.__running.cancel(id, reason.as_bytes().to_vec())"
+            "            self.__running.running.cancel(id, reason.as_bytes().to_vec())"
+        );
+        w!(self, "        }}");
+        w!(self, "    }}");
+        w!(self, "");
+        w!(
+            self,
+            "    /// The side's bindings running: its [`Kinds`], and the side itself."
+        );
+        w!(self, "    pub struct Running<{running_generics}> {{");
+        w!(self, "        __kinds: Kinds<{running_args}>,");
+        w!(self, "    }}");
+        w!(self, "");
+        w!(
+            self,
+            "    impl<{running_impl}> ::std::ops::Deref for Running<{running_args}> {{"
+        );
+        w!(self, "        type Target = Kinds<{running_args}>;");
+        w!(self, "        fn deref(&self) -> &Self::Target {{");
+        w!(self, "            &self.__kinds");
+        w!(self, "        }}");
+        w!(self, "    }}");
+        w!(self, "");
+        w!(
+            self,
+            "    impl<{}> Bindings<{}> {{",
+            bounded(&params).join(", "),
+            params.join(", ")
+        );
+        w!(self, "        #[doc(hidden)]");
+        w!(
+            self,
+            "        pub fn __bind(self, bindings: &mut {G}::Bindings<{G}::Erased>) {{"
+        );
+        for kind in kinds {
+            w!(
+                self,
+                "            for op in self.{}.into_ops() {{",
+                ident(&kind.name)
+            );
+            w!(self, "                op(bindings);");
+            w!(self, "            }}");
+        }
+        for include in includes {
+            // Moved out first: before the 2021 edition, a closure takes the whole of `self`.
+            w!(
+                self,
+                "            let part = self.{};",
+                ident(&include.name)
+            );
+            w!(
+                self,
+                "            {G}::bind_within(bindings, {:?}, move |bindings| part.__bind(bindings));",
+                include.name
+            );
+        }
+        w!(self, "        }}");
+        w!(self, "");
+        w!(
+            self,
+            "        /// Runs the bindings over `side`, a side started with this contract as"
+        );
+        w!(self, "        /// `{name}`.");
+        w!(self, "        ///");
+        w!(self, "        /// # Errors");
+        w!(self, "        ///");
+        w!(
+            self,
+            "        /// Refuses a side that holds another contract, or the other side."
+        );
+        w!(
+            self,
+            "        pub fn run<S: {B}::Session>(self, side: {B}::Contracted<S>) -> ::std::result::Result<Running<{running_args}>, ::std::vec::Vec<{B}::Unbound>> {{"
+        );
+        w!(
+            self,
+            "            let mut bindings = {G}::Bindings::<{G}::Erased>::new(&super::contract(), SIDE);"
+        );
+        w!(self, "            self.__bind(&mut bindings);");
+        w!(
+            self,
+            "            let running = ::std::sync::Arc::new(bindings.run(side)?);"
+        );
+        w!(
+            self,
+            "            let scope = ::std::default::Default::default();"
+        );
+        w!(
+            self,
+            "            ::std::result::Result::Ok(Running {{ __kinds: Kinds::__of({G}::Scoped {{ running, scope }}) }})"
+        );
+        w!(self, "        }}");
+        w!(self, "    }}");
+        w!(self, "");
+        w!(self, "    impl<{running_impl}> Running<{running_args}> {{");
+        w!(
+            self,
+            "        /// What opens conversations, apart from the side: for a part of the program that"
+        );
+        w!(self, "        /// is not to close it.");
+        w!(self, "        #[must_use]");
+        w!(
+            self,
+            "        pub fn kinds(&self) -> Kinds<{running_args}> {{"
+        );
+        w!(self, "            self.__kinds.clone()");
+        w!(self, "        }}");
+        w!(self, "");
+        w!(
+            self,
+            "        /// Closes this side: it opens no more conversations, and lets those open end."
+        );
+        w!(self, "        pub fn close(&self) {{");
+        w!(self, "            self.__kinds.__running.running.close();");
+        w!(self, "        }}");
+        w!(self, "");
+        w!(
+            self,
+            "        /// Resolves once the session has finished and every entry has been taken."
+        );
+        w!(self, "        pub async fn finished(&self) {{");
+        w!(
+            self,
+            "            self.__kinds.__running.running.finished().await;"
         );
         w!(self, "        }}");
         w!(self, "");
@@ -1453,9 +1815,141 @@ impl Out {
             self,
             "        pub fn side(&self) -> {B}::SideView<'_, S> {{"
         );
-        w!(self, "            self.__running.side()");
+        w!(self, "            self.__kinds.__running.running.side()");
         w!(self, "        }}");
         w!(self, "    }}");
         w!(self, "}}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PART: &str =
+        "kind see = viewer:See showing\nshowing = shown:Picture(at u64)\nlimit see 1\n";
+
+    fn part() -> Included {
+        bindings(PART, &BTreeMap::new(), &BTreeMap::new())
+            .expect("the part")
+            .1
+    }
+
+    #[test]
+    fn a_contract_reads_back_as_it_was_published() {
+        let part = part();
+        assert_eq!(part.sides, ["shown", "viewer"]);
+        let value = publish(&part);
+        let read = |name: &str| (name == "DEP_PORTAL_REMOTE_REMOTE").then(|| value.clone());
+        assert_eq!(published("::portal_remote::remote", read), Ok(part.clone()));
+        assert_eq!(
+            published("::portal_remote::contracts::remote", read),
+            Ok(part)
+        );
+    }
+
+    #[test]
+    fn what_is_not_published_is_refused_with_what_to_do() {
+        let problem = published("::portal_remote::remote", |_| None).expect_err("none");
+        assert!(problem.contains("links = \"portal_remote\""), "{problem}");
+        assert!(problem.contains("remote.contract"), "{problem}");
+        let problem = published("remote", |_| None).expect_err("no package");
+        assert!(problem.contains("not the path of a module"), "{problem}");
+        for value in [
+            "",
+            "a b",
+            "a b 0",
+            "a b zz",
+            "a b 00",
+            "a b 00 c",
+            "a b \u{e9}\u{e9}",
+        ] {
+            let read = |_: &str| Some(value.to_owned());
+            let problem = published("::portal_remote::remote", read).expect_err(value);
+            assert!(problem.contains("is not a contract"), "{value}: {problem}");
+        }
+    }
+
+    fn including(text: &str) -> Result<String, Vec<String>> {
+        let given = BTreeMap::from([("remote".to_owned(), part())]);
+        let modules = BTreeMap::from([("remote".to_owned(), "::portal_remote::remote".to_owned())]);
+        bindings(text, &given, &modules).map(|(code, _)| code)
+    }
+
+    #[test]
+    fn a_contract_given_and_not_included_is_refused() {
+        let own = "kind a = desk:A b\nb = machine:B\nlimit a 1\n";
+        let problems = including(own).expect_err("not included");
+        assert_eq!(
+            problems,
+            ["`remote` is given a contract, and no line of this one includes it"]
+        );
+        // Nor is one that an included contract includes given here.
+        let modules = |names: &[&str]| -> BTreeMap<String, String> {
+            let module = |name: &&str| ((*name).to_owned(), "::x::y".to_owned());
+            names.iter().map(module).collect()
+        };
+        let given = BTreeMap::from([("inner".to_owned(), part())]);
+        let text = format!("{own}include inner desk viewer\n");
+        let outer = bindings(&text, &given, &modules(&["inner"]))
+            .expect("outer")
+            .1;
+        let given = BTreeMap::from([("p".to_owned(), outer), ("p.inner".to_owned(), part())]);
+        let text = format!("{own}include p desk desk\n");
+        let problems = bindings(&text, &given, &modules(&["p", "p.inner"])).expect_err("dotted");
+        assert_eq!(
+            problems,
+            ["`p.inner` is given a contract, and no line of this one includes it"]
+        );
+        let code = including(&format!("{own}include remote desk viewer\n")).expect("included");
+        assert!(
+            code.contains("pub remote: ::portal_remote::remote::viewer::Bindings<C1>"),
+            "{code}"
+        );
+        assert!(
+            code.contains("pub remote: ::portal_remote::remote::shown::Bindings<C1>"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn contexts_are_in_order_of_a_contracts_own_kinds_and_then_each_includes() {
+        let one = Included {
+            contract: part().contract,
+            sides: ["m", "d"].map(str::to_owned),
+        };
+        let given = |names: &[&str]| -> BTreeMap<String, Included> {
+            names
+                .iter()
+                .map(|name| ((*name).to_owned(), one.clone()))
+                .collect()
+        };
+        let inner = "kind z = d:Z y\ny = m:Y\nlimit z 1\ninclude b d d\n";
+        let inner = notation::compile_including(inner, &given(&["b"])).expect("inner");
+        let mut outer = given(&["a", "c_", "zz"]);
+        let sides = if inner.side("m") == Some(Side::Zero) {
+            ["m", "d"]
+        } else {
+            ["d", "m"]
+        };
+        let contract = inner.into_contract();
+        outer.insert(
+            "c".to_owned(),
+            Included {
+                contract,
+                sides: sides.map(str::to_owned),
+            },
+        );
+        let text = "kind n = d:N o\no = m:O\nlimit n 1\nkind b = d:B q\nq = m:Q\nlimit b 1\n\
+                    include zz d d\ninclude c_ d d\ninclude c d d\ninclude a d d\n";
+        let whole = notation::compile_including(text, &outer).expect("outer");
+        let names: Vec<String> = placed(whole.contract())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            ["b", "n", "a.see", "c.z", "c.b.see", "c_.see", "zz.see"]
+        );
     }
 }

@@ -77,8 +77,11 @@ a value, or one in the frames that carry them.
 
 ## Names
 
-A label and a kind's name are one or more bytes, each an ASCII letter, digit,
-or `_`. Names travel on a conversation's stream
+A label and a kind's name are one or more parts, joined by single dots, each
+one or more bytes, each an ASCII letter, digit, or `_`. The parts before the
+last are the names of the contracts, each included in the one before, that a
+kind or a message came with
+([notation](../docs/notation.md#including-a-contract)). Names travel on a conversation's stream
 ([conversations](conversations.md#frames)), which is why a contract keeps
 them; it has no other names. Kinds and messages are named separately: a
 kind and a message may share a name.

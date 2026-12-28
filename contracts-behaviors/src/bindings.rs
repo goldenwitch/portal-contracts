@@ -192,6 +192,9 @@ pub struct Bindings<C> {
     pub(crate) side: Side,
     pub(crate) kinds: BTreeMap<String, Kind<C>>,
     problems: Vec<Unbound>,
+    /// What qualifies the names of the included contract whose generated bindings are being
+    /// added, `remote.`, or nothing.
+    pub(crate) within: String,
 }
 
 impl<C: Default + Send + Sync + 'static> Bindings<C> {
@@ -207,6 +210,7 @@ impl<C: Default + Send + Sync + 'static> Bindings<C> {
                 .map(|kind| (kind.name().to_owned(), Kind::default()))
                 .collect(),
             problems: Vec::new(),
+            within: String::new(),
         }
     }
 
