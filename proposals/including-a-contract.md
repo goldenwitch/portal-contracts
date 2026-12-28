@@ -1,0 +1,93 @@
+# Proposal: a contract includes another
+
+A library can define conversations of its own, and an application can run them beside its own over one session. The
+library writes a contract and binds it. The application's contract includes it, and the application passes the
+library's bindings along with its own.
+
+## Need
+
+A session has one contract, which the community carries
+([conversations](../spec/conversations.md#sides-and-contracts)), and its bindings cover every kind in it. A library that
+adds conversations to an application, such as Portal Remote for a computer's screen, has to be part of that one
+contract. Without a way to include it, each application copies the library's kinds into its own file and binds them
+by hand.
+
+## In the notation
+
+```text
+include remote viewer=desk shown=machine
+precede remote_input write_image
+```
+
+- `include` names a contract, and says which side of this one each of its sides is. Its kinds and messages become part
+  of this one.
+- A kind or label in both is refused, as is an `include` that maps both sides to one, or whose name is also a kind's. A
+  library starts its names with its own, such as `remote_input` and `RemoteKey`, since it can't know what it will be
+  included beside. Its rules' names are its own, and may repeat this contract's.
+- `precede` is the one declaration this contract makes about included kinds. It can add to the order among them. A cycle
+  is refused, as now.
+- An included contract has no `include` and no `version`. A library that changes what a value means changes the name of
+  its message, so that the change reaches the contract of every application that includes it.
+
+The result is one contract. Its encoding is the one that the same kinds written in a single file would have, so the
+spec, the frames and the checks stay as they are.
+
+## In the build
+
+The library declares `links` in its `Cargo.toml`, and its build script publishes its contract's text as metadata. The
+application depends on the library as on any other crate, and names it in its own build script:
+
+```rust
+contracts_build::Build::new("rescue.contract")
+    .include("remote", "::portal_remote::remote")   // the name, and the Rust path of its generated module
+    .compile()?;
+```
+
+- Cargo runs the application's build script again when the library's contract changes, and refuses two copies of the
+  library.
+- The generated code checks, as it compiles, that the library's module was generated from the contract that was included.
+- `notation::compile` takes the included contracts beside the text, and refuses an `include` it wasn't given.
+
+## In code
+
+An included contract is one field in the bindings of each side, and one in what running them returns:
+
+```rust
+let running = rescue::machine::Bindings {
+    write_image: ..,
+    remote: portal_remote::shown(displays),   // remote::shown::Bindings, made by the library
+}
+.run(side)?;
+
+let viewer = portal_remote::Viewer::new(running.remote.clone());   // on the desk's side
+```
+
+- The library's types are generated once, in the library, and every application that includes it uses those.
+- Leaving the field out doesn't compile, as with a kind.
+- The library binds its kinds without knowing its side's number, which depends on the whole contract. Running the
+  application's bindings gives it.
+- What the library gets back opens and cancels conversations of its own kinds. Closing the side stays with the
+  application, whose session it is.
+- The application's `Bindings` and `Running` take the context types of its own kinds first, as now, and then each
+  include's, in the order of the includes.
+- The library's bindings also run by themselves, over a session whose contract is the library's own.
+
+The library and the application use one version of `contracts-behaviors` and of `contracts-build`, since code generated
+in one crate runs code generated in the other. A mismatch fails the build, and the error says so.
+
+## What the application takes on
+
+- **Room in the session window.** Each kind ranked above another reserves its limit in stream windows
+  ([conversations](../spec/conversations.md#precedence)). The check a side makes as it starts covers the included kinds
+  too, and names the kind left without room.
+- **Changes in the library.** The included contract is part of the application's, so a new version of it gives the
+  application a new contract, and its communities and keys have to be minted again.
+
+## Shown by
+
+- An application and a library, each with its own contract, hold conversations of both over one session in memory and
+  over a real one.
+- The included form and a single file with the same kinds have the same encoding.
+- One library, included by two applications that number its sides differently, runs unchanged in both.
+- Clashing names, and sides mapped to one, are refused, and the error names both contracts.
+- Changing only the library's contract builds the application again, with a new contract.
