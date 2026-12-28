@@ -37,13 +37,14 @@ several of today's names joined by dots. Existing contracts keep their encodings
 
 ## Why it terminates
 
-An include takes a finished contract: its encoding, and its two sides' names. It doesn't take the text the contract was
-written in.
+An include takes a contract, and not the text it was written in. A contract is an [encoding](../spec/encoding.md) that a
+reader accepts, and the library publishes it with its two sides' names.
 
-- **Includes form no cycle.** A contract is finished before another can include it. So every chain of includes goes from
-  a contract to one finished earlier, and ends.
-- **Each include is a finite copy.** It copies a finite list of kinds and messages, and qualifies their names. It
-  evaluates no rule.
+- **There is nothing left to expand.** The encoding holds kinds, messages and what is declared about them, and has no
+  way to write an include. A contract that was built with includes already holds their kinds. So an include leads to no
+  other, and no chain or cycle of them can arise.
+- **Each include is a finite copy.** Reading an encoding ends, since a reader consumes a finite input once and refuses
+  what isn't a contract. Its kinds and messages are then copied with their names qualified. No rule is evaluated.
 - **The rules are as finite as before.** A rule of this contract can't refer to an included rule, so the argument that
   each kind has finitely many states ([`grammar.rs`](../contracts-check/src/notation/grammar.rs)) holds as it stands.
 - **The checks run over the finite result.** `precede` is what joins the two parts, and a cycle in it is refused, as now.
@@ -55,7 +56,7 @@ an application that has one conversation wait for another
 
 ## In the build
 
-The library declares `links` in its `Cargo.toml`, and its build script publishes its finished contract as metadata. The
+The library declares `links` in its `Cargo.toml`, and its build script publishes its contract as metadata. The
 application depends on the library as on any other crate, and names it in its own build script:
 
 ```rust
@@ -67,7 +68,7 @@ contracts_build::Build::new("rescue.contract")
 - Cargo runs the application's build script again when the library's contract changes, and refuses two copies of the
   library.
 - The generated code checks, as it compiles, that the library's module was generated from the contract that was included.
-- `notation::compile` takes the finished contracts beside the text, and refuses an `include` it wasn't given.
+- `notation::compile` takes the included contracts beside the text, and refuses an `include` it wasn't given.
 
 ## In code
 
