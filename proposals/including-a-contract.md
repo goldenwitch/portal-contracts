@@ -15,26 +15,47 @@ by hand.
 ## In the notation
 
 ```text
-include remote viewer=desk shown=machine
-precede remote_input write_image
+include remote desk viewer
+precede remote.input write_image
 ```
 
-- `include` names a contract, and says which side of this one each of its sides is. Its kinds and messages become part
-  of this one.
-- A kind or label in both is refused, as is an `include` that maps both sides to one, or whose name is also a kind's. A
-  library starts its names with its own, such as `remote_input` and `RemoteKey`, since it can't know what it will be
-  included beside. Its rules' names are its own, and may repeat this contract's.
-- `precede` is the one declaration this contract makes about included kinds. It can add to the order among them. A cycle
-  is refused, as now.
-- An included contract has no `include` and no `version`. A library that changes what a value means changes the name of
-  its message, so that the change reaches the contract of every application that includes it.
+- `include` gives the included contract a name here, `remote`, and says which of its sides one of this contract's is:
+  `desk` is its `viewer`. A contract has two sides, so that settles the other.
+- Each kind and label of the included contract becomes part of this one, qualified by the name: `remote.input`,
+  `remote.Key`. A contract's own names have no dot, so an included name can't clash with them.
+- An include's name differs from the other includes' and from this contract's kinds, since each is a field in the
+  bindings.
+- `precede` is the one line that can name an included kind. The included contract's other declarations, its messages and
+  its rules stay as its author wrote them.
+- An included contract can have includes, whose names are qualified again: `remote.clip.copy`. Including one contract
+  under two names gives two separate sets of conversations.
+- A contract with a `version` can't be included, since a contract has room for one version. A library that changes what a
+  value means renames its message, so that the change reaches the contract of every application that includes it.
 
-The result is one contract. Its encoding is the one that the same kinds written in a single file would have, so the
-spec, the frames and the checks stay as they are.
+The result is one contract. The spec changes in one place: a name in the [encoding](../spec/encoding.md#names) may be
+several of today's names joined by dots. Existing contracts keep their encodings.
+
+## Why it terminates
+
+An include takes a finished contract: its encoding, and its two sides' names. It doesn't take the text the contract was
+written in.
+
+- **Includes form no cycle.** A contract is finished before another can include it. So every chain of includes goes from
+  a contract to one finished earlier, and ends.
+- **Each include is a finite copy.** It copies a finite list of kinds and messages, and qualifies their names. It
+  evaluates no rule.
+- **The rules are as finite as before.** A rule of this contract can't refer to an included rule, so the argument that
+  each kind has finitely many states ([`grammar.rs`](../contracts-check/src/notation/grammar.rs)) holds as it stands.
+- **The checks run over the finite result.** `precede` is what joins the two parts, and a cycle in it is refused, as now.
+
+An included kind keeps its machine. Qualifying each label in the same way keeps their order, so the states keep their
+numbers, and an end can still be reached from every state. As between any two kinds, a contract makes no promise about
+an application that has one conversation wait for another
+([*Composition*](contracts.md#composition)).
 
 ## In the build
 
-The library declares `links` in its `Cargo.toml`, and its build script publishes its contract's text as metadata. The
+The library declares `links` in its `Cargo.toml`, and its build script publishes its finished contract as metadata. The
 application depends on the library as on any other crate, and names it in its own build script:
 
 ```rust
@@ -46,7 +67,7 @@ contracts_build::Build::new("rescue.contract")
 - Cargo runs the application's build script again when the library's contract changes, and refuses two copies of the
   library.
 - The generated code checks, as it compiles, that the library's module was generated from the contract that was included.
-- `notation::compile` takes the included contracts beside the text, and refuses an `include` it wasn't given.
+- `notation::compile` takes the finished contracts beside the text, and refuses an `include` it wasn't given.
 
 ## In code
 
@@ -62,10 +83,11 @@ let running = rescue::machine::Bindings {
 let viewer = portal_remote::Viewer::new(running.remote.clone());   // on the desk's side
 ```
 
-- The library's types are generated once, in the library, and every application that includes it uses those.
+- The library's types are generated once, in the library, with its own names. Every application that includes it uses
+  those.
 - Leaving the field out doesn't compile, as with a kind.
-- The library binds its kinds without knowing its side's number, which depends on the whole contract. Running the
-  application's bindings gives it.
+- The library binds its kinds without knowing its side's number or its qualifier, which depend on the whole contract.
+  Running the application's bindings gives it both.
 - What the library gets back opens and cancels conversations of its own kinds. Closing the side stays with the
   application, whose session it is.
 - The application's `Bindings` and `Running` take the context types of its own kinds first, as now, and then each
@@ -80,6 +102,7 @@ in one crate runs code generated in the other. A mismatch fails the build, and t
 - **Room in the session window.** Each kind ranked above another reserves its limit in stream windows
   ([conversations](../spec/conversations.md#precedence)). The check a side makes as it starts covers the included kinds
   too, and names the kind left without room.
+- **Longer names on the wire.** Each message carries its label, so an included one carries its qualifier too.
 - **Changes in the library.** The included contract is part of the application's, so a new version of it gives the
   application a new contract, and its communities and keys have to be minted again.
 
@@ -87,7 +110,8 @@ in one crate runs code generated in the other. A mismatch fails the build, and t
 
 - An application and a library, each with its own contract, hold conversations of both over one session in memory and
   over a real one.
-- The included form and a single file with the same kinds have the same encoding.
+- A contract that uses every label and kind name of the one it includes compiles, and the included kinds have the states
+  and numbers they have alone.
 - One library, included by two applications that number its sides differently, runs unchanged in both.
-- Clashing names, and sides mapped to one, are refused, and the error names both contracts.
+- A contract includes one that has an include of its own.
 - Changing only the library's contract builds the application again, with a new contract.
