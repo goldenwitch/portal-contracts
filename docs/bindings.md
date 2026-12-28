@@ -43,8 +43,8 @@ let running = store::server::Bindings { get: .., put: .., list: .. }.run(side)?;
 
 `run` refuses a side started with another contract, or as the other side.
 
-`Bindings`' type parameters are each kind's context type, in the contract's
-order of kinds, which is by name: `store::server::Bindings<C0, C1, C2>` is
+`Bindings`' type parameters are each kind's context type, in order of the
+kinds' names, and then an [included contract's](#an-included-contract): `store::server::Bindings<C0, C1, C2>` is
 `get`, `list`, `put`. `Running`'s, after the session, are the contexts of
 just the kinds this side opens, in the same order, and each defaults to `()`:
 a side that keeps no context writes `store::client::Running<S>`. The
@@ -207,9 +207,54 @@ match its field, such as a `String` past its `text` size, and others the
 action that stops asking holds its peer to the credit already granted.
 
 `Running` also has `cancel(id, reason)`, where the contract lets this side
-cancel; `close()`, after which it opens no more conversations; `finished()`,
+cancel. These are its `Kinds`, which `kinds()` gives by themselves, to clone
+and hand to a part of the program that is not to close the side. `Running` alone has `close()`, after which it opens no more conversations; `finished()`,
 which resolves once the session has finished and every entry has been taken;
 and `side()`, a read-only view of the side's state.
+
+## An included contract
+
+A library that others include writes its contract and binds it as any
+application does. Its package declares `links` in its `Cargo.toml`, as its
+crate's name in code, and its build then publishes its contracts to the
+packages that depend on it:
+
+```toml
+links = "portal_remote"
+```
+
+The application's build says where the contract it includes as `remote` comes
+from, by the path of the module generated from it. The path's first part names
+the package's crate, and its last the contract:
+
+```rust
+contracts_build::Build::new("rescue.contract")
+    .include("remote", "::portal_remote::remote")
+    .compile()
+```
+
+The included contract is one field of each side's `Bindings`, of the library's
+own type, and one of its `Kinds`:
+
+```rust
+let running = rescue::desk::Bindings {
+    write_image: ..,
+    remote: portal_remote::viewer(..),   // a remote::viewer::Bindings
+}
+.run(side)?;
+let viewer = portal_remote::Viewer::new(running.remote.clone());   // a remote::viewer::Kinds
+```
+
+- The library's code has its own names, and works alone or included, whichever
+  side its contract's sides are numbered. Errors name a kind as the whole
+  contract does, as in `AtLimit("remote.input")`.
+- `Kinds` opens and cancels conversations. Closing the side is the
+  application's, whose session it is.
+- An included kind ranked above others reserves room in the session window as
+  any kind does ([conversations](../spec/conversations.md#precedence)).
+- The included contract is part of the application's. A new version of the
+  library with a changed contract gives the application a new contract too, and
+  its communities have to be minted again.
 
 ## A side's life
 

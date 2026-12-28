@@ -29,11 +29,12 @@ precede remote.input write_image
   its rules stay as its author wrote them.
 - An included contract can have includes, whose names are qualified again: `remote.clip.copy`. Including one contract
   under two names gives two separate sets of conversations.
+- A contract with an include names both its own sides.
 - A contract with a `version` can't be included, since a contract has room for one version. A library that changes what a
   value means renames its message, so that the change reaches the contract of every application that includes it.
 
-The result is one contract. The spec changes in one place: a name in the [encoding](../spec/encoding.md#names) may be
-several of today's names joined by dots. Existing contracts keep their encodings.
+The result is one contract. The spec changes in one place: a name in the [encoding](../spec/encoding.md#names) can be
+several parts joined by single dots. A contract without includes keeps its encoding.
 
 ## Why it terminates
 
@@ -56,19 +57,20 @@ an application that has one conversation wait for another
 
 ## In the build
 
-The library declares `links` in its `Cargo.toml`, and its build script publishes its contract as metadata. The
-application depends on the library as on any other crate, and names it in its own build script:
+The library declares `links` in its `Cargo.toml`, as its crate's name in code, and its build then publishes its contract
+as metadata. The application depends on the library as on any other crate, and its own build says where the contract
+comes from, by the path of the module generated from it:
 
 ```rust
 contracts_build::Build::new("rescue.contract")
-    .include("remote", "::portal_remote::remote")   // the name, and the Rust path of its generated module
+    .include("remote", "::portal_remote::remote")   // the crate that publishes it, and the contract
     .compile()?;
 ```
 
 - Cargo runs the application's build script again when the library's contract changes, and refuses two copies of the
   library.
 - The generated code checks, as it compiles, that the library's module was generated from the contract that was included.
-- `notation::compile` takes the included contracts beside the text, and refuses an `include` it wasn't given.
+- `notation::compile_including` takes the included contracts beside the text, and refuses an `include` it wasn't given.
 
 ## In code
 
@@ -89,14 +91,19 @@ let viewer = portal_remote::Viewer::new(running.remote.clone());   // on the des
 - Leaving the field out doesn't compile, as with a kind.
 - The library binds its kinds without knowing its side's number or its qualifier, which depend on the whole contract.
   Running the application's bindings gives it both.
-- What the library gets back opens and cancels conversations of its own kinds. Closing the side stays with the
-  application, whose session it is.
+- What the library gets back is its `Kinds`, a type of its own, which opens and cancels conversations. Closing the side
+  is left to `Running`, which the application keeps.
 - The application's `Bindings` and `Running` take the context types of its own kinds first, as now, and then each
-  include's, in the order of the includes.
+  include's, in order of the includes' names.
+- One library can be in several of an application's contracts, with either side: a program between two others can be the
+  viewer over one session and be viewed over the other.
 - The library's bindings also run by themselves, over a session whose contract is the library's own.
 
-The library and the application use one version of `contracts-behaviors` and of `contracts-build`, since code generated
-in one crate runs code generated in the other. A mismatch fails the build, and the error says so.
+The generated code of both crates uses `contracts-behaviors`, so both depend on it from one source, as Cargo then builds
+it once.
+
+Code generated from a contract has its own names in it. The runner qualifies them as they pass from it, and takes the
+qualifier off as they pass back, so the engine, the frames and the Portal adapter see one contract like any other.
 
 ## What the application takes on
 

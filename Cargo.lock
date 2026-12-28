@@ -289,8 +289,32 @@ name = "contracts-portal"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "contracts-behaviors",
+ "contracts-screen-tests",
+ "contracts-typed-tests",
  "portal",
  "portal-dropspot",
+ "tokio",
+]
+
+[[package]]
+name = "contracts-recorder-tests"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
+ "contracts-screen-tests",
+ "tokio",
+]
+
+[[package]]
+name = "contracts-screen-tests"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
  "tokio",
 ]
 
@@ -301,6 +325,8 @@ dependencies = [
  "contracts-behaviors",
  "contracts-build",
  "contracts-portal",
+ "contracts-recorder-tests",
+ "contracts-screen-tests",
  "tokio",
 ]
 

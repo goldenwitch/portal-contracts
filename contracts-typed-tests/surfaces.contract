@@ -1,0 +1,8 @@
+# The other contract of the application `rescue.contract` is of: its desk passes on what it sees,
+# so the desk is the viewer there and the shown side here.
+
+kind ask = surface:Asked asking
+asking = desk:Told
+limit ask 1
+
+include remote desk shown

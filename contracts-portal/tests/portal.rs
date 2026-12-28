@@ -366,3 +366,46 @@ async fn a_side_needs_the_contract_its_community_carries() {
         refused.map(|_| ())
     );
 }
+
+/// *A contract includes another*: a library's bindings and an application's run over one real
+/// session, whose community carries the application's contract.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_included_library_runs_beside_an_application_over_portals() {
+    use contracts_screen_tests::{Viewer, shown, viewer};
+    use contracts_typed_tests::rescue::{self, Press, Pressed, input};
+
+    let (seen, _news) = tokio::sync::mpsc::unbounded_channel();
+    let (manifest, _dropspots) = deploy_with(&rescue::contract());
+    let (one, other) = portals(&manifest);
+    let (desk, machine) = tokio::join!(
+        Contracted::start(one, rescue::desk::SIDE),
+        Contracted::start(other, rescue::machine::SIDE)
+    );
+    let desk = rescue::desk::Bindings {
+        input: input::Desk::<()>::new(),
+        remote: viewer(&seen),
+    }
+    .run(desk.expect("the desk's side"))
+    .expect("the desk's bindings");
+    let _machine = rescue::machine::Bindings {
+        input: input::Machine::new(input::MachineSources {
+            context: |_| (),
+            pressing: |_, press: Press| {
+                let at = press.line.len() as u64;
+                contracts_behaviors::typed::stock::once(async move { Pressed { at }.into() })
+            },
+        }),
+        remote: shown(&seen),
+    }
+    .run(machine.expect("the machine's side"))
+    .expect("the machine's bindings");
+
+    let line = "ls -l".to_owned();
+    let mut typed = desk.input.open_awaited(Press { line }, ()).expect("opened");
+    let viewer = Viewer::new(desk.remote.clone());
+    let (seen, pressed, answered) = tokio::join!(viewer.see(40), viewer.press(3), typed.next());
+    assert_eq!(seen.expect("opened").0, (0..40).collect::<Vec<u64>>());
+    assert_eq!(pressed, Ok(()));
+    let answer = input::Received::Pressed(Pressed { at: 5 });
+    assert_eq!(answered, contracts_behaviors::typed::Next::Received(answer));
+}

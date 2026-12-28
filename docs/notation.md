@@ -35,7 +35,8 @@ limit run_command 8
 - Names are letters, digits, and `_`. A label begins with a capital letter
   (`Put`); a rule, a kind, a side, and a field begin with a lower-case one
   (`storing`, `put`, `server`, `key`).
-- `kind`, `end`, `pace`, `cancel`, `limit`, and `precede` are reserved.
+- `kind`, `end`, `pace`, `cancel`, `limit`, `precede`, and `include` are
+  reserved.
 
 A contract has two sides, named by the messages they send (`desk` and
 `rescue` above). A side that only cancels, and sends nothing, is named in its
@@ -121,6 +122,31 @@ Four kinds of line declare more about a kind:
   for conversations of `kind` while it writes those of `below`, so a large
   `below` does not hold a small `kind` back. Precedence has no cycles.
 
+## Including a contract
+
+A contract can include one that a library defines, whose kinds then run beside
+its own over one session:
+
+```text
+include remote desk viewer
+precede remote.input write_image
+```
+
+- `include name side theirs` gives the included contract a name here, and says
+  which of its sides one of this contract's is. That settles the other. A
+  contract with an include names both its own sides.
+- Each of its kinds and labels is part of this contract, qualified by the name:
+  `remote.input`, `remote.Key`. So it can have names of this contract's.
+- `precede` can name an included kind, and no other line or rule can.
+- An include's name is not that of a kind or of another include, since each is
+  a field of the bindings.
+- A contract with a `version` is not included: a contract has room for one. A
+  library that changes what a value means renames its message.
+
+What is included is a [contract](../spec/encoding.md), and not its text, so it
+can have been built with includes of its own: `tools.screen.input`. Where it
+comes from is the build's to say ([bindings](bindings.md#an-included-contract)).
+
 ## Names in code
 
 `contracts-build` turns names into Rust:
@@ -132,9 +158,11 @@ Four kinds of line declare more about a kind:
 | a state, `storing` | an enum of its messages, `store::put::Storing`, and a field of the sources struct, `storing` |
 | a side, `server` | a module of its bindings, `store::server`; a struct per kind, `store::put::Server`; and its sources, `store::put::ServerSources` |
 | a field, `key` | a struct field, `key` |
+| an include, `remote` | a field of a side's `Bindings` and `Kinds`, `remote` |
 
-A side's `Bindings` and `Running` take each kind's context type, in order of
-the kinds' names.
+A side's `Bindings` and `Running` take each kind's context type: the
+contract's own kinds in order of name, and then each included contract's, in
+order of the includes' names.
 
 Names do not cross the wire: the contract numbers its sides and states, and
 two sides that name them differently still hold one contract. A name that

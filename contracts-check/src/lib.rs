@@ -421,7 +421,7 @@ pub enum Problem {
     },
     /// A move names a message the description does not have.
     UndefinedMessage(String),
-    /// A name is not one or more ASCII letters, digits, or `_`.
+    /// A name is not one or more ASCII letters, digits, or `_`, or such names joined by dots.
     BadName(String),
     /// Two kinds have this name.
     DuplicateKind(String),
@@ -524,6 +524,24 @@ pub enum Problem {
     },
     /// These kinds take precedence over one another in a cycle.
     PrecedenceCycle(Vec<String>),
+    /// Two includes have this name, or an include and a kind of conversation.
+    IncludeName(String),
+    /// An `include` names a contract that was not given.
+    NotGiven(String),
+    /// The contract included under this name has a version, for which a contract that includes
+    /// it has no room.
+    IncludedVersion(String),
+    /// An `include` names a side the included contract does not have.
+    IncludedSide {
+        /// The include's name.
+        include: String,
+        /// The side it names.
+        side: String,
+        /// The sides the included contract has.
+        sides: [String; 2],
+    },
+    /// A contract that includes another names this side of its own, and not the other.
+    OneSide(String),
 }
 
 impl fmt::Display for Error {
@@ -570,7 +588,8 @@ impl fmt::Display for Problem {
             Self::UndefinedMessage(label) => write!(f, "no message is labelled `{label}`"),
             Self::BadName(name) => write!(
                 f,
-                "`{name}` is not a name: a name is one or more ASCII letters, digits, or `_`"
+                "`{name}` is not a name: a name is one or more ASCII letters, digits, or `_`, or such \
+                 names joined by dots"
             ),
             Self::DuplicateKind(name) => write!(f, "two kinds are named `{name}`"),
             Self::NotRegular { rule, through } => write!(
@@ -653,13 +672,40 @@ impl fmt::Display for Problem {
                 "{} take precedence over one another in a cycle",
                 kinds.join(", ")
             ),
+            Self::IncludeName(name) => write!(
+                f,
+                "`include` names `{name}`, which another include or a kind of conversation is named"
+            ),
+            Self::NotGiven(name) => write!(f, "no contract was given to include as `{name}`"),
+            Self::IncludedVersion(name) => write!(
+                f,
+                "the contract included as `{name}` has a version, and a contract has room for its \
+                 own alone"
+            ),
+            Self::IncludedSide {
+                include,
+                side,
+                sides: [zero, one],
+            } => write!(
+                f,
+                "the contract included as `{include}` has the sides `{zero}` and `{one}`, and not \
+                 `{side}`"
+            ),
+            Self::OneSide(side) => write!(
+                f,
+                "the contract names one side, `{side}`, so an included contract's other side has no \
+                 name here"
+            ),
         }
     }
 }
 
-/// Whether a name is one or more ASCII letters, digits, or `_`.
+/// Whether a name is one or more ASCII letters, digits, or `_`, or such names joined by dots, as
+/// an include joins its name to those it qualifies.
 pub(crate) fn is_name(name: &[u8]) -> bool {
-    !name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    name.split(|b| *b == b'.').all(|part| {
+        !part.is_empty() && part.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
 }
 
 /// Whether `version` is a version as SemVer 2.0.0 writes one: `MAJOR.MINOR.PATCH`, then

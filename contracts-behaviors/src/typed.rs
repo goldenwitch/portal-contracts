@@ -238,14 +238,15 @@ pub enum Next<R> {
 #[must_use = "an awaited conversation's entries go to no behavior"]
 pub struct Awaited<R> {
     inner: crate::Awaiting,
+    scope: generated::Scope,
     received: PhantomData<fn() -> R>,
 }
 
 impl<R: Typed> Awaited<R> {
-    #[doc(hidden)]
-    pub fn new(inner: crate::Awaiting) -> Self {
+    fn new(inner: crate::Awaiting, scope: generated::Scope) -> Self {
         Self {
             inner,
+            scope,
             received: PhantomData,
         }
     }
@@ -259,10 +260,7 @@ impl<R: Typed> Awaited<R> {
     /// The next message of the peer's, or the conversation's end.
     pub async fn next(&mut self) -> Next<R> {
         match self.inner.next().await {
-            crate::Taken::Received(message) => Next::Received(
-                R::from_message(&message)
-                    .expect("the runtime checks each message against the kind"),
-            ),
+            crate::Taken::Received(message) => Next::Received(self.scope.read(message)),
             crate::Taken::End(end) => Next::End(end.into()),
         }
     }
@@ -271,9 +269,19 @@ impl<R: Typed> Awaited<R> {
 /// Opens conversations of a kind, typed: `F` is the messages that open one, `R` the messages
 /// the peer sends in it, and `C` its context.
 pub struct Opener<S: contracts_portal::Session, F, R, C> {
-    running: Arc<crate::Running<S, generated::Erased>>,
-    kind: &'static str,
+    running: generated::Scoped<S>,
+    kind: Arc<str>,
     types: PhantomData<fn(F, C) -> R>,
+}
+
+impl<S: contracts_portal::Session, F, R, C> Clone for Opener<S, F, R, C> {
+    fn clone(&self) -> Self {
+        Self {
+            running: self.running.clone(),
+            kind: self.kind.clone(),
+            types: PhantomData,
+        }
+    }
 }
 
 impl<S, F, R, C> Opener<S, F, R, C>
@@ -285,12 +293,17 @@ where
 {
     #[doc(hidden)]
     #[must_use]
-    pub fn new(running: Arc<crate::Running<S, generated::Erased>>, kind: &'static str) -> Self {
+    pub fn new(running: &generated::Scoped<S>, kind: &str) -> Self {
         Self {
-            running,
-            kind,
+            kind: running.scope.name(kind).into(),
+            running: running.clone(),
             types: PhantomData,
         }
+    }
+
+    /// The message that opens a conversation, as the contract names it.
+    fn first(&self, first: impl Into<F>) -> Message {
+        self.running.scope.write(first.into())
     }
 
     /// Opens a conversation with its first message, and `context`, which each of its bindings
@@ -301,9 +314,9 @@ where
     ///
     /// As the Portal adapter's `open`.
     pub fn open(&self, first: impl Into<F>, context: C) -> Result<ConversationId, Refusal> {
-        self.running.open(
-            self.kind,
-            first.into().into_message(),
+        self.running.running.open(
+            &self.kind,
+            self.first(first),
             generated::Erased::new(context),
         )
     }
@@ -320,9 +333,10 @@ where
         context: C,
     ) -> Result<ConversationId, Refusal> {
         self.running
+            .running
             .open_when_room(
-                self.kind,
-                first.into().into_message(),
+                &self.kind,
+                self.first(first),
                 generated::Erased::new(context),
             )
             .await
@@ -336,12 +350,13 @@ where
     /// As the Portal adapter's `open`.
     pub fn open_awaited(&self, first: impl Into<F>, context: C) -> Result<Awaited<R>, Refusal> {
         self.running
+            .running
             .open_awaited(
-                self.kind,
-                first.into().into_message(),
+                &self.kind,
+                self.first(first),
                 generated::Erased::new(context),
             )
-            .map(Awaited::new)
+            .map(|inner| Awaited::new(inner, self.running.scope.clone()))
     }
 
     /// As [`Opener::open_awaited`], waiting while the kind is at its limit.
@@ -355,13 +370,14 @@ where
         context: C,
     ) -> Result<Awaited<R>, Refusal> {
         self.running
+            .running
             .open_awaited_when_room(
-                self.kind,
-                first.into().into_message(),
+                &self.kind,
+                self.first(first),
                 generated::Erased::new(context),
             )
             .await
-            .map(Awaited::new)
+            .map(|inner| Awaited::new(inner, self.running.scope.clone()))
     }
 }
 
@@ -474,13 +490,124 @@ pub mod generated {
         }
     }
 
+    /// Where a contract's names are in the contract running: as they are, or qualified by the
+    /// name of each include that leads to it. Code generated from a contract knows its own
+    /// names, and not what includes it, so names are qualified as they pass from it to the
+    /// runner, and unqualified as they pass back.
+    #[derive(Clone, Debug, Default)]
+    pub struct Scope(Arc<str>);
+
+    impl Scope {
+        fn of<C>(bindings: &Bindings<C>) -> Self {
+            Self(bindings.within.as_str().into())
+        }
+
+        /// The scope of what is included here as `name`.
+        #[must_use]
+        pub fn within(&self, name: &str) -> Self {
+            Self(format!("{}{name}.", self.0).into())
+        }
+
+        pub(super) fn name(&self, name: &str) -> String {
+            format!("{}{name}", self.0)
+        }
+
+        /// A message of the contract's, as the runner carries it.
+        pub(super) fn write<M: Typed>(&self, message: M) -> Message {
+            let mut message = message.into_message();
+            message.label.insert_str(0, &self.0);
+            message
+        }
+
+        /// As [`Scope::read`], from a message the runner keeps.
+        fn read_from<M: Typed>(&self, message: &Message) -> M {
+            if self.0.is_empty() {
+                M::from_message(message).expect("the runtime checks each message against the kind")
+            } else {
+                self.read(message.clone())
+            }
+        }
+
+        /// Reads a message the runtime has checked against its kind.
+        pub(super) fn read<M: Typed>(&self, mut message: Message) -> M {
+            message.label.drain(..self.0.len());
+            M::from_message(&message).expect("the runtime checks each message against the kind")
+        }
+    }
+
+    /// The bindings running, and where in their contract's names a part of it is.
+    pub struct Scoped<S: Session> {
+        pub running: Arc<Running<S, Erased>>,
+        pub scope: Scope,
+    }
+
+    impl<S: Session> Clone for Scoped<S> {
+        fn clone(&self) -> Self {
+            Self {
+                running: self.running.clone(),
+                scope: self.scope.clone(),
+            }
+        }
+    }
+
+    impl<S: Session> Scoped<S> {
+        /// The part of it that is included as `name`.
+        #[must_use]
+        pub fn within(&self, name: &str) -> Self {
+            Self {
+                running: self.running.clone(),
+                scope: self.scope.within(name),
+            }
+        }
+    }
+
+    /// Adds the bindings of a contract included as `name`, which `add` adds as if alone.
+    pub fn bind_within(
+        bindings: &mut Bindings<Erased>,
+        name: &str,
+        add: impl FnOnce(&mut Bindings<Erased>),
+    ) {
+        let outer = bindings.within.len();
+        bindings.within.push_str(name);
+        bindings.within.push('.');
+        add(bindings);
+        bindings.within.truncate(outer);
+    }
+
+    /// Whether two encodings are one contract's.
+    #[must_use]
+    pub const fn same(one: &[u8], other: &[u8]) -> bool {
+        if one.len() != other.len() {
+            return false;
+        }
+        let mut at = 0;
+        while at < one.len() {
+            if one[at] != other[at] {
+                return false;
+            }
+            at += 1;
+        }
+        true
+    }
+
+    /// Takes each conversation of the kind in order.
+    pub fn bind_in_order(bindings: &mut Bindings<Erased>, kind: &str) {
+        let kind = Scope::of(bindings).name(kind);
+        bindings.in_order(&kind);
+    }
+
     /// A typed source as an untyped one.
-    pub struct Untyped<M, S>(pub S, pub std::marker::PhantomData<fn() -> M>);
+    pub struct Untyped<M, S> {
+        source: S,
+        scope: Scope,
+        message: std::marker::PhantomData<fn() -> M>,
+    }
 
     impl<M: Typed, S: Source<M>> crate::Source for Untyped<M, S> {
         fn next(&mut self, _state: usize) -> Answer<'_> {
-            let answer = self.0.next();
-            Box::pin(async move { answer.await.map(Typed::into_message) })
+            let answer = self.source.next();
+            let scope = self.scope.clone();
+            Box::pin(async move { answer.await.map(|message| scope.write(message)) })
         }
     }
 
@@ -491,11 +618,6 @@ pub mod generated {
         fn next(&mut self, _state: usize) -> Answer<'_> {
             Box::pin(async { Err(Failed::new("the conversation's context could not be made")) })
         }
-    }
-
-    /// Reads a message the runtime has checked against its kind.
-    pub fn read_message<M: Typed>(message: &Message) -> M {
-        M::from_message(message).expect("the runtime checks each message against the kind")
     }
 
     /// A field's value, from a message the runtime has checked against its fields.
@@ -509,8 +631,9 @@ pub mod generated {
         O: Typed,
         X: super::Derive<O>,
     {
-        bindings.context(kind, move |opening| {
-            Erased::new(context(&read_message::<O>(opening)))
+        let scope = Scope::of(bindings);
+        bindings.context(&scope.name(kind), move |opening| {
+            Erased::new(context(&scope.read_from::<O>(opening)))
         });
     }
 
@@ -527,15 +650,17 @@ pub mod generated {
         M: Typed,
         P: super::MakeSource<C, L, M>,
     {
+        let scope = Scope::of(bindings);
         bindings.source(
-            kind,
+            &scope.name(kind),
             &[state],
             move |context: Arc<Erased>, led: Message| -> Box<dyn crate::Source> {
                 match context.get::<C>() {
-                    Some(context) => Box::new(Untyped(
-                        make(context, read_message::<L>(&led)),
-                        std::marker::PhantomData,
-                    )),
+                    Some(context) => Box::new(Untyped {
+                        source: make(context, scope.read::<L>(led)),
+                        scope: scope.clone(),
+                        message: std::marker::PhantomData,
+                    }),
                     None => Box::new(Ending),
                 }
             },
@@ -555,10 +680,12 @@ pub mod generated {
         F: Fn(Arc<C>, M) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
+        let scope = Scope::of(bindings);
+        let (kind, label) = (scope.name(kind), scope.name(label));
         let behavior = move |context: Arc<Erased>, message: Message| {
             let run = context
                 .get::<C>()
-                .map(|context| behavior(context, read_message::<M>(&message)));
+                .map(|context| behavior(context, scope.read::<M>(message)));
             async move {
                 if let Some(run) = run {
                     run.await;
@@ -566,9 +693,9 @@ pub mod generated {
             }
         };
         if returns_credit {
-            bindings.on_returning_credit(kind, label, behavior);
+            bindings.on_returning_credit(&kind, &label, behavior);
         } else {
-            bindings.on(kind, label, behavior);
+            bindings.on(&kind, &label, behavior);
         }
     }
 
@@ -585,13 +712,15 @@ pub mod generated {
         F: Fn(Arc<C>, Vec<M>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
+        let scope = Scope::of(bindings);
         bindings.window(
-            kind,
-            label,
+            &scope.name(kind),
+            &scope.name(label),
             window,
             move |context: Arc<Erased>, entries: Vec<Message>| {
                 let run = context.get::<C>().map(|context| {
-                    behavior(context, entries.iter().map(read_message::<M>).collect())
+                    let entries = entries.into_iter().map(|entry| scope.read::<M>(entry));
+                    behavior(context, entries.collect())
                 });
                 async move {
                     if let Some(run) = run {
@@ -609,7 +738,8 @@ pub mod generated {
         F: Fn(Arc<C>, super::End) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        bindings.on_end(kind, move |context: Arc<Erased>, end: crate::End| {
+        let kind = Scope::of(bindings).name(kind);
+        bindings.on_end(&kind, move |context: Arc<Erased>, end: crate::End| {
             let run = context
                 .get::<C>()
                 .map(|context| behavior(context, end.into()));
@@ -628,7 +758,8 @@ pub mod generated {
         F: Fn(Arc<C>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        bindings.on_settled(kind, move |context: Arc<Erased>| {
+        let kind = Scope::of(bindings).name(kind);
+        bindings.on_settled(&kind, move |context: Arc<Erased>| {
             let run = context.get::<C>().map(&behavior);
             async move {
                 if let Some(run) = run {

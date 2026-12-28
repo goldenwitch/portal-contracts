@@ -16,5 +16,8 @@ portal = { git = "https://github.com/goldenwitch/portal", branch = "main" }
 tokio = { version = "1", features = ["sync", "rt", "io-util", "macros"] }
 
 [dev-dependencies]
+contracts-behaviors = { path = "../contracts-behaviors" }
+contracts-screen-tests = { path = "../contracts-typed-tests/screen" }
+contracts-typed-tests = { path = "../contracts-typed-tests" }
 tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "io-util", "macros", "time", "test-util"] }
 portal-dropspot = { git = "https://github.com/goldenwitch/portal", branch = "main" }
