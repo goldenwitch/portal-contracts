@@ -225,7 +225,8 @@ links = "portal_remote"
 
 The application's build says where the contract it includes as `remote` comes
 from, by the path of the module generated from it. The path's first part names
-the package's crate, and its last the contract:
+the package's crate, under its own name and not one that the application's
+`Cargo.toml` gives it, and its last the contract:
 
 ```rust
 contracts_build::Build::new("rescue.contract")

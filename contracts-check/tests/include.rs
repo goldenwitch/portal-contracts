@@ -148,6 +148,15 @@ fn precedence_joins_the_two_and_keeps_the_included_order() {
         .precedes()
         .collect();
     assert_eq!(below, ["remote.see", "see"]);
+    // The order the included contract has can be given again here, and once.
+    let again = format!("{APP}precede remote.input remote.see\n");
+    let same = compile_including(&again, &remote()).expect("again");
+    assert_eq!(same.contract(), whole.contract());
+    let twice = format!("{again}precede remote.input remote.see\n");
+    assert!(matches!(
+        &problems(&twice, &remote())[..],
+        [Problem::DuplicateDeclaration { .. }]
+    ));
     let cycle = format!("{APP}precede see remote.input\n");
     assert_eq!(
         problems(&cycle, &remote()),

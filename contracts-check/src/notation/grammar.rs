@@ -240,6 +240,8 @@ pub(crate) fn judge(
                 "cancel" => kind.cancel.push((side, d.number)),
                 "pace" => kind.pace.push((side, d.number)),
                 "limit" => kind.limit = Some(d.number),
+                // An included kind can have the order already, from its own contract.
+                _ if kind.precede.contains(&side) => {}
                 _ => kind.precede.push(side),
             }
         }

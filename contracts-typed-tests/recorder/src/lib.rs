@@ -3,10 +3,10 @@
 
 contracts_behaviors::include_contract!(recorder);
 
-use contracts_behaviors::typed::{Next, stock};
+use contracts_behaviors::typed::{stock, Next};
 use contracts_behaviors::{Refusal, Session};
-use contracts_screen_tests::{Seen, Viewer, shown, viewer};
-use recorder::{Still, Tile, picture};
+use contracts_screen_tests::{shown, viewer, Seen, Viewer};
+use recorder::{picture, Still, Tile};
 
 /// The teller's side, which answers a note with its length.
 pub fn teller(seen: &Seen) -> recorder::teller::Bindings<(), u64, (), u64> {
@@ -53,7 +53,7 @@ impl<S: Session> Recorder<S> {
         };
         match self.kinds.picture.open_awaited(note, ())?.next().await {
             Next::Received(picture::Received::Still(still)) => Ok(still.at),
-            Next::End(end) => panic!("{end}"),
+            Next::End(end) => panic!("{}", end),
         }
     }
 }

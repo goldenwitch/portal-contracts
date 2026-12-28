@@ -4,6 +4,6 @@ fn main() {
         .include("screen", "::contracts_screen_tests::screen")
         .compile()
     {
-        panic!("{error}");
+        panic!("{}", error);
     }
 }

@@ -191,7 +191,7 @@ fn published(module: &str, read: impl Fn(&str) -> Option<String>) -> Result<Incl
     let value = read(&variable).ok_or_else(|| {
         format!(
             "no contract is published for `{module}`: `{package}` has to be a dependency of this \
-             package, with `links = \"{package}\"` in its Cargo.toml and a build that generates \
+             package, under its own name, with `links = \"{package}\"` in its Cargo.toml and a build that generates \
              bindings from `{contract}.contract`"
         )
     })?;
@@ -315,11 +315,12 @@ fn bindings(
     for (name, module) in modules {
         check_ident(name, &mut problems);
         let prefix = format!("{name}.");
-        if !contract
+        // A dotted name is one that an included contract includes, whose own build gives it.
+        let included = contract
             .kinds()
             .iter()
-            .any(|k| k.name().starts_with(&prefix))
-        {
+            .any(|k| k.name().starts_with(&prefix));
+        if name.contains('.') || !included {
             problems.push(format!(
                 "`{name}` is given a contract, and no line of this one includes it"
             ));
@@ -1722,11 +1723,16 @@ impl Out {
             w!(self, "            }}");
         }
         for include in includes {
+            // Moved out first: before the 2021 edition, a closure takes the whole of `self`.
             w!(
                 self,
-                "            {G}::bind_within(bindings, {:?}, |bindings| self.{}.__bind(bindings));",
-                include.name,
+                "            let part = self.{};",
                 ident(&include.name)
+            );
+            w!(
+                self,
+                "            {G}::bind_within(bindings, {:?}, move |bindings| part.__bind(bindings));",
+                include.name
             );
         }
         w!(self, "        }}");
@@ -1877,6 +1883,23 @@ mod tests {
         assert_eq!(
             problems,
             ["`remote` is given a contract, and no line of this one includes it"]
+        );
+        // Nor is one that an included contract includes given here.
+        let modules = |names: &[&str]| -> BTreeMap<String, String> {
+            let module = |name: &&str| ((*name).to_owned(), "::x::y".to_owned());
+            names.iter().map(module).collect()
+        };
+        let given = BTreeMap::from([("inner".to_owned(), part())]);
+        let text = format!("{own}include inner desk viewer\n");
+        let outer = bindings(&text, &given, &modules(&["inner"]))
+            .expect("outer")
+            .1;
+        let given = BTreeMap::from([("p".to_owned(), outer), ("p.inner".to_owned(), part())]);
+        let text = format!("{own}include p desk desk\n");
+        let problems = bindings(&text, &given, &modules(&["p", "p.inner"])).expect_err("dotted");
+        assert_eq!(
+            problems,
+            ["`p.inner` is given a contract, and no line of this one includes it"]
         );
         let code = including(&format!("{own}include remote desk viewer\n")).expect("included");
         assert!(
