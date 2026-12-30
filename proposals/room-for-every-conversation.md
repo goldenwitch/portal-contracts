@@ -15,8 +15,7 @@ side's application not yet read. When long transfers have filled it, nothing els
   MiB none is. In Portal's default window, neither of the two that the quick
   start had is.
 - **The kind above can still be stopped.** A side opens its streams in order. When precedence holds back the opening of a
-  kind below, every opening after it waits too, and that can be the kind above
-  ([test](https://github.com/goldenwitch/portal-contracts/blob/13b532f/contracts/tests/held_opening.rs)).
+  kind below, every opening after it waits too, and that can be the kind above.
 - **It keeps 1 MiB free for a message of 24 bytes.** Each conversation above counts as a whole stream's window. Rescue's
   contract needs 23 MiB of window for that. What those conversations can really send would need 4.
 - **It counts late.** Portal publishes how much is unacknowledged a little after the adapter has written it, so the kinds
@@ -122,9 +121,9 @@ choice if a computer can't hold 64 MiB.
 Two sides run over real portals, on a simulated network. The desk sends 16 copies, draws a picture of 320 KiB again and
 again, and now and then sends `stop`, or opens a `look` and then sends `stop`. The table has the milliseconds to
 `stop`'s answer: the median, what 95% were within, and the longest, of up to 400 in ten runs. "Never" is over 10
-seconds. `stop` ranks above `copy` and `look` in `precede` today. The
-[prototype](https://github.com/goldenwitch/portal-contracts/tree/13b532f/prototypes/window) says how it was run and has
-every result.
+seconds. `stop` ranks above `copy` and `look` in `precede` today. [The
+measurements](https://github.com/goldenwitch/portal/issues/44#issuecomment-8232922043) have every result, how they were
+taken, and their source.
 
 | `send_window` | | 20 Mbit/s, copies read | 20 Mbit/s, copies not read, `look` first | 2% lost, copies read | 2% lost, copies not read, `look` first |
 | --- | --- | --- | --- | --- | --- |
