@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Weekly, against Portal's current main: the library follows Portal's main branch, and only
+  # an application pins a commit, in its lockfile, so a change in Portal that breaks this
+  # library shows here before an application's next update meets it.
+  schedule:
+    - cron: "17 6 * * 1"
 
 # The jobs only read the repository.
 permissions:
@@ -39,6 +44,11 @@ jobs:
       # Every source file carries the SPDX identifier of the repository's license.
       - name: License identifiers
         run: ci/spdx.sh
+
+      # On the weekly run, each dependency that follows a branch moves to its head.
+      - name: Follow dependencies' main
+        if: github.event_name == 'schedule'
+        run: cargo update -p portal -p portal-dropspot
 
       - name: Format
         run: cargo fmt --all -- --check

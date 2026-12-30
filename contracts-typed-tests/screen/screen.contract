@@ -1,0 +1,20 @@
+# A viewer sees a computer's displays, and presses its keys. `Dimmed` puts `shown` at side 0.
+
+kind picture = viewer:See(display u64) showing
+showing = shown:Tile(at u64, data bytes 64) showing / shown:Still
+limit picture 2
+pace picture shown 2
+cancel picture viewer 32
+
+# Each press is answered, and a key that was pressed is released.
+kind input = viewer:Press(code u64) pressing
+pressing = shown:Pressed holding / shown:Refused(reason text 32)
+holding = viewer:Release
+limit input 2
+
+# What the shown side says by itself, to a behavior or a window.
+kind light = shown:Dimmed(to u64) dimming
+dimming = shown:Dimmed(to u64) dimming / shown:Dark
+limit light 1
+
+precede input picture

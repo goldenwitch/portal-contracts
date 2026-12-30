@@ -1,0 +1,9 @@
+# Another application, which numbers its sides the other way round, and includes a library whose
+# contract includes another's.
+
+kind clean = desk:Aired wiping
+wiping = panel:Wiped
+limit clean 1
+
+include tools desk keeper
+precede tools.screen.input clean

@@ -40,6 +40,9 @@ limit feed 2
 cancel feed feeder 16
 ";
 
+/// How many are sent for one to meet the race, which one in some hundreds does.
+const NOTES: u32 = 10_000;
+
 fn compile(text: &str) -> Compiled {
     notation::compile(text).expect("contract")
 }
@@ -67,10 +70,10 @@ where
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let a = Contracted::start(a, contract.clone(), asker_side, &settings)
+    let a = Contracted::start_with(a, contract.clone(), asker_side, &settings)
         .await
         .expect("asker");
-    let b = Contracted::start(b, contract, feeder_side, &settings)
+    let b = Contracted::start_with(b, contract, feeder_side, &settings)
         .await
         .expect("feeder");
     (
@@ -239,7 +242,7 @@ async fn bindings_missing_a_source_are_refused_naming_the_state() {
         compiled.side("feeder").expect("feeder"),
     );
     let (_, b) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         b,
         compiled.contract().clone(),
         compiled.side("feeder").expect("feeder"),
@@ -259,7 +262,7 @@ async fn bindings_missing_a_source_are_refused_naming_the_state() {
         Bindings::<()>::new(compiled.contract(), compiled.side("asker").expect("asker"));
     asker.on("feed", "Start", |_, _| async {});
     let (a, _) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         a,
         compiled.contract().clone(),
         compiled.side("asker").expect("asker"),
@@ -602,6 +605,42 @@ limit feed 1
     }
 }
 
+/// A source that never answers, so its conversation stays open.
+struct Silent;
+
+impl Source for Silent {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_room_in_a_full_kind_lets_the_clock_move() {
+    const ONE_AT_A_TIME: &str = "\
+kind feed = asker:Start(count bytes 1) items
+items = feeder:Item(x bytes 4) items / feeder:Done
+limit feed 1
+";
+    let (asker, _feeder, _) = run(
+        ONE_AT_A_TIME,
+        |_: &mut Bindings<()>, _| {},
+        |bindings: &mut Bindings<()>, compiled| {
+            let items = compiled.state("feed", "items").expect("items");
+            bindings.source("feed", &[items], |_, _| Silent);
+        },
+    )
+    .await;
+    asker.open("feed", start(1), ()).expect("the first opens");
+    // The kind stays full: the wait sleeps until something changes, rather than wake itself
+    // on its own refused tries, so the paused clock reaches the timeout.
+    let waited = timeout(
+        Duration::from_secs(60),
+        asker.open_when_room("feed", start(1), ()),
+    )
+    .await;
+    assert!(waited.is_err(), "no room while the first is open");
+}
+
 #[tokio::test(start_paused = true)]
 async fn in_a_kind_taken_in_order_a_source_waits_for_the_behaviors_before_it() {
     let asked = Arc::new(AtomicUsize::new(0));
@@ -629,12 +668,27 @@ async fn in_a_kind_taken_in_order_a_source_waits_for_the_behaviors_before_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn bindings_for_another_contract_are_refused() {
+    // A side of a version of the feed in which the feeder cancels, and bindings generated from
+    // the one in which the asker does: the same kinds and states, but another contract.
+    let running = compile(FEED_FEEDER_CANCELS);
+    let generated = compile(FEED);
+    let asker = running.side("asker").expect("asker");
+    let (a, _) = pair();
+    let side = Contracted::start_with(a, running.contract().clone(), asker, &Settings::default())
+        .await
+        .expect("asker");
+    let bindings = Bindings::<()>::new(generated.contract(), asker);
+    assert_eq!(bindings.run(side).err(), Some(vec![Unbound::OtherContract]));
+}
+
+#[tokio::test(start_paused = true)]
 async fn bindings_for_another_side_are_refused() {
     let compiled = compile(FEED);
     let asker = compiled.side("asker").expect("asker");
     let feeder = compiled.side("feeder").expect("feeder");
     let (a, _) = pair();
-    let side = Contracted::start(a, compiled.contract().clone(), asker, &Settings::default())
+    let side = Contracted::start_with(a, compiled.contract().clone(), asker, &Settings::default())
         .await
         .expect("asker");
     let mut bindings = Bindings::<()>::new(compiled.contract(), feeder);
@@ -856,6 +910,32 @@ async fn an_awaited_conversation_is_in_order_on_several_threads() {
     }
 }
 
+/// A conversation of one message is over as soon as it arrives, and its stream can be done while
+/// another thread is taking that message, its last entry: its behavior has it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_ends_its_conversation_is_not_lost_on_several_threads() {
+    let (told, mut heard) = mpsc::unbounded_channel();
+    let hears = move |bindings: &mut Bindings<()>, _: &Compiled| {
+        bindings.on("note", "Note", move |_, message| {
+            let _ = told.send(message.values[0].clone());
+            async {}
+        });
+    };
+    let text = "\
+kind note = asker:Note(number bytes 4)
+kind reply = feeder:Reply
+limit note 1
+limit reply 1
+";
+    let (asker, _feeder, _) = run(text, |_: &mut Bindings<()>, _| {}, hears).await;
+    for number in 0..NOTES {
+        let note = Message::new("Note", vec![number.to_be_bytes().to_vec()]);
+        asker.open_when_room("note", note, ()).await.expect("open");
+        let came = timeout(Duration::from_secs(10), heard.recv()).await;
+        assert_eq!(came.expect("heard"), Some(number.to_be_bytes().to_vec()));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_awaited_conversation_returns_credit_where_the_kinds_behaviors_would() {
     // The asker returns `Item`'s credit when its behavior finishes, so the kind's credit is the
@@ -916,10 +996,10 @@ limit push 1
     let side = compiled.side("asker").expect("asker");
     let (a, b) = pair();
     let settings = Settings::default();
-    let a = Contracted::start(a, contract.clone(), side, &settings)
+    let a = Contracted::start_with(a, contract.clone(), side, &settings)
         .await
         .expect("asker");
-    let b = Contracted::start(b, contract.clone(), side.other(), &settings)
+    let b = Contracted::start_with(b, contract.clone(), side.other(), &settings)
         .await
         .expect("the other side");
     let mut bindings = Bindings::<()>::new(&contract, side);
@@ -1309,7 +1389,7 @@ async fn a_window_that_would_never_run_is_refused() {
         |_, _| async {},
     );
     let (a, _b) = pair();
-    let side = Contracted::start(
+    let side = Contracted::start_with(
         a,
         compiled.contract().clone(),
         compiled.side("asker").expect("asker"),

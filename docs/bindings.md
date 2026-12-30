@@ -10,9 +10,8 @@ Everything here runs on a Tokio runtime. The names used below come from:
 
 ```rust
 use contracts_behaviors::typed::{End, Given, Next, Source, stock};
-use contracts_behaviors::{Selection, Trigger, Unbound, Window};
+use contracts_behaviors::{Contracted, Refusal, Selection, Session, Trigger, Unbound, Window};
 use contracts_behaviors::testing::{idle, lose, sides_as, within}; // the `testing` feature
-use contracts_portal::{Contracted, Session};
 ```
 
 ## The pieces
@@ -44,12 +43,13 @@ let running = store::server::Bindings { get: .., put: .., list: .. }.run(side)?;
 
 `run` refuses a side started with another contract, or as the other side.
 
-`Bindings`' type parameters are each kind's context type, in the contract's
-order of kinds, which is by name: `store::server::Bindings<C0, C1, C2>` is
+`Bindings`' type parameters are each kind's context type, in order of the
+kinds' names, and then an [included contract's](#an-included-contract): `store::server::Bindings<C0, C1, C2>` is
 `get`, `list`, `put`. `Running`'s, after the session, are the contexts of
-just the kinds this side opens, in the same order. The generated docs list
-which is which. Adding a kind renumbers them, so a type alias for your side's
-`Running` keeps the change in one place.
+just the kinds this side opens, in the same order, and each defaults to `()`:
+a side that keeps no context writes `store::client::Running<S>`. The
+generated docs list which is which. Adding a kind renumbers them, so a type
+alias for your side's `Running` keeps the change in one place.
 
 Each kind's field is made by a constructor on the side's struct for the kind,
 `store::get::Server` or `store::get::Client`, and its form depends on what the
@@ -112,7 +112,7 @@ impl Source<feed::Items> for Counting {
 }
 ```
 
-A source that cannot answer returns `Err(contracts_behaviors::Failed { reason })`:
+A source that cannot answer returns `Err(contracts_behaviors::Failed::new(reason))`:
 the conversation is cancelled with that reason, where this side may cancel it.
 This is also how the side that takes a conversation cancels it: behaviors and
 sources do not see a conversation's id, and a source decides what this side
@@ -181,9 +181,11 @@ combinations are written out:
 
 ```rust
 let batches = Window { selection: Selection::All, trigger: Trigger::Entries(100) };
-``` Each message is taken as it arrives, so the peer is not held back by
-those a window passes over, and once the conversation ends, what a window
-holds goes to one more run.
+```
+
+Each message is taken as it arrives, so the peer is not held back by those a
+window passes over, and once the conversation ends, what a window holds goes to
+one more run.
 
 ## Opening conversations
 
@@ -198,16 +200,62 @@ holds goes to one more run.
   it. Dropping it leaves the rest of the conversation to the runner.
 
 `first` is any of the kind's opening messages, such as `Get { key }`. Opening
-is refused with a `Refusal`: `AtLimit` where the kind is at its limit (which
+is refused with a `contracts_behaviors::Refusal`: `AtLimit` where the kind is at its limit (which
 `open_when_room` waits out), `OpeningDoesNotMatch` where a value does not
 match its field, such as a `String` past its `text` size, and others the
 `Refusal` docs list. Taking an awaited message returns its credit, so an
 action that stops asking holds its peer to the credit already granted.
 
 `Running` also has `cancel(id, reason)`, where the contract lets this side
-cancel; `close()`, after which it opens no more conversations; `finished()`,
+cancel. These are its `Kinds`, which `kinds()` gives by themselves, to clone
+and hand to a part of the program that is not to close the side. `Running` alone has `close()`, after which it opens no more conversations; `finished()`,
 which resolves once the session has finished and every entry has been taken;
 and `side()`, a read-only view of the side's state.
+
+## An included contract
+
+A library that others include writes its contract and binds it as any
+application does. Its package declares `links` in its `Cargo.toml`, as its
+crate's name in code, and its build then publishes its contracts to the
+packages that depend on it:
+
+```toml
+links = "portal_remote"
+```
+
+The application's build says where the contract it includes as `remote` comes
+from, by the path of the module generated from it. The path's first part names
+the package's crate, under its own name and not one that the application's
+`Cargo.toml` gives it, and its last the contract:
+
+```rust
+contracts_build::Build::new("rescue.contract")
+    .include("remote", "::portal_remote::remote")
+    .compile()
+```
+
+The included contract is one field of each side's `Bindings`, of the library's
+own type, and one of its `Kinds`:
+
+```rust
+let running = rescue::desk::Bindings {
+    write_image: ..,
+    remote: portal_remote::viewer(..),   // a remote::viewer::Bindings
+}
+.run(side)?;
+let viewer = portal_remote::Viewer::new(running.remote.clone());   // a remote::viewer::Kinds
+```
+
+- The library's code has its own names, and works alone or included, whichever
+  side its contract's sides are numbered. Errors name a kind as the whole
+  contract does, as in `AtLimit("remote.input")`.
+- `Kinds` opens and cancels conversations. Closing the side is the
+  application's, whose session it is.
+- An included kind ranked above others reserves room in the session window as
+  any kind does ([conversations](../spec/conversations.md#precedence)).
+- The included contract is part of the application's. A new version of the
+  library with a changed contract gives the application a new contract too, and
+  its communities have to be minted again.
 
 ## A side's life
 

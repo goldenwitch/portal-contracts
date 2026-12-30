@@ -33,7 +33,9 @@ Words with a meaning of their own, and the BCP 14 key words, are in the
   contracts, and the check against it
   ([*Ceilings*](../proposals/contracts.md#ceilings),
   [*Fit*](../proposals/contracts.md#fit)). The notation for a ceiling is not
-  yet designed.
+  yet designed. For now the community carries the contract itself
+  ([conversations](conversations.md#sides-and-contracts)), and no group
+  carries one for a ceiling to bound.
 - **The behavior layer**: behaviors, sources, and windows
   ([behaviors](../proposals/behaviors.md)).
 - **The correctness arguments** that
