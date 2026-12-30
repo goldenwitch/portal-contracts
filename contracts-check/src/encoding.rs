@@ -101,7 +101,6 @@ struct RawKind {
     cancel: [Option<u32>; 2],
     pace: [Option<u32>; 2],
     limit: u32,
-    below: Vec<usize>,
 }
 
 /// Reads a contract from its encoding.
@@ -140,7 +139,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         });
     }
 
-    let k = r.count(20)?;
+    let k = r.count(16)?;
     let mut raw = Vec::with_capacity(k);
     for _ in 0..k {
         let name = r.name()?;
@@ -157,18 +156,12 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         let cancel = [r.opt()?, r.opt()?];
         let pace = [r.opt()?, r.opt()?];
         let limit = r.u32()?;
-        let b = r.count(4)?;
-        let mut below = Vec::with_capacity(b);
-        for _ in 0..b {
-            below.push(r.index(k)?);
-        }
         raw.push(RawKind {
             name,
             states,
             cancel,
             pace,
             limit,
-            below,
         });
     }
     let version = if r.at == bytes.len() {
@@ -204,7 +197,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         return refuse("kinds are not in strictly ascending order of name");
     }
     let mut kinds = Vec::with_capacity(k);
-    for (index, kind) in raw.iter().enumerate() {
+    for kind in &raw {
         let mut states = Vec::with_capacity(kind.states.len());
         for moves in &kind.states {
             if moves.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
@@ -269,12 +262,6 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
         if kind.limit == 0 {
             return refuse("a limit is 0");
         }
-        if kind.below.windows(2).any(|pair| pair[0] >= pair[1]) {
-            return refuse("a kind's `below` is not in strictly ascending order");
-        }
-        if kind.below.contains(&index) {
-            return refuse("a kind is below itself");
-        }
         kinds.push(Machine {
             name: kind.name.clone(),
             states,
@@ -282,27 +269,11 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
             cancelling: kind.cancel,
             pacing: kind.pace,
             limit: kind.limit,
-            below: kind.below.iter().map(|&b| raw[b].name.clone()).collect(),
         });
     }
     if used.contains(&false) {
         return refuse("a message is the message of no move");
     }
-    let edges: Vec<Vec<usize>> = raw.iter().map(|kind| kind.below.clone()).collect();
-    for (a, below) in edges.iter().enumerate() {
-        if graph::reaches(&edges, a, a) {
-            return refuse("kinds take precedence over one another in a cycle");
-        }
-        for &b in below {
-            if below
-                .iter()
-                .any(|&c| c != b && graph::reaches(&edges, c, b))
-            {
-                return refuse("precedence is not its transitive reduction");
-            }
-        }
-    }
-
     Ok(Contract {
         messages,
         kinds,
@@ -352,12 +323,6 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine], version: Option<&st
             .position(|m| m.label == label)
             .expect("a known message")
     };
-    let kind_index = |name: &str| {
-        kinds
-            .iter()
-            .position(|k| k.name == name)
-            .expect("a known kind")
-    };
     out.extend_from_slice(&u32_of(kinds.len()));
     for kind in kinds {
         text(&mut out, &kind.name);
@@ -378,10 +343,6 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine], version: Option<&st
             opt(&mut out, value);
         }
         out.extend_from_slice(&kind.limit.to_be_bytes());
-        out.extend_from_slice(&u32_of(kind.below.len()));
-        for below in &kind.below {
-            out.extend_from_slice(&u32_of(kind_index(below)));
-        }
     }
     if let Some(version) = version {
         text(&mut out, version);

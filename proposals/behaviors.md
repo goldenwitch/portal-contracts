@@ -12,7 +12,7 @@ behavior layer's v1.
 The behavior layer is where developers connect their application to the
 conversations a protocol defines. It sits on the protocol layer, which [its
 own proposal](contracts.md) describes: the protocol layer carries each
-conversation, its framing, pacing, cancellation, and precedence, and holds
+conversation, its framing, pacing, and cancellation, and holds
 both sides to the protocol, and the behavior layer connects what the protocol
 does to what the application does.
 
@@ -405,7 +405,7 @@ Java, OCaml, Go, and Rust from a protocol, and Hu and Yoshida's endpoint APIs
 (FASE 2016, §3) and STScript (CC 2021) generate callbacks for a protocol's
 states, as behaviors and sources are. The tools are not reused: Scribble and
 νScr describe multiparty global types without pacing, cancellation, limits,
-precedence, or sizes; νScr says it "is not ready for production", and
+or sizes; νScr says it "is not ready for production", and
 Rumpsteak that it is not for "production applications"
 ([survey notes](../research/notes/multiparty-session-types-survey-2/implementations.md)).
 

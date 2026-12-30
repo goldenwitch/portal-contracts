@@ -817,7 +817,7 @@ dependencies = [
 [[package]]
 name = "portal"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
+source = "git+https://github.com/goldenwitch/portal?branch=main#24442d0a4789a214ecefeb6d5e3e8cd01cd9a4f1"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -835,7 +835,7 @@ dependencies = [
 [[package]]
 name = "portal-core"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
+source = "git+https://github.com/goldenwitch/portal?branch=main#24442d0a4789a214ecefeb6d5e3e8cd01cd9a4f1"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -849,7 +849,7 @@ dependencies = [
 [[package]]
 name = "portal-dropspot"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
+source = "git+https://github.com/goldenwitch/portal?branch=main#24442d0a4789a214ecefeb6d5e3e8cd01cd9a4f1"
 dependencies = [
  "bytes",
  "clap",

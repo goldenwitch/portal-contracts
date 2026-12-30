@@ -50,9 +50,6 @@ listing = server:Key(key text 256) listing / server:Listed
 limit list 2
 pace list server 16
 cancel list client 64
-
-precede get put
-precede list put
 ```
 
 - `get` is a request and an answer: the client sends `Get`, and the server
@@ -61,8 +58,6 @@ precede list put
   `pace list server 16` lets the server run at most 16 keys ahead of what the
   client has taken, and `cancel list client 64` lets the client stop a list,
   with a reason of at most 64 bytes.
-- `precede get put` keeps room in the session for gets while a large put is
-  being written.
 
 [Writing contracts](notation.md) covers the notation in full.
 
@@ -224,6 +219,7 @@ community, then a group in it:
 ```rust
 let settings = ManifestSettings {
     extensions: contracts_portal::extensions(&store::contract()),
+    session: contracts_portal::session(&store::contract(), settings.session),
     ..settings // the community's name, Dropspots, and settings
 };
 let manifest = Manifest::new(settings)?;
@@ -231,9 +227,13 @@ let key = PortalKey::from_secret(manifest, "store".to_owned(), &mut secret)?;
 std::fs::write("portal.key", &*key.to_file())?;
 ```
 
-Or with Portal's CLI, `portal-cli mint`, from a community source whose
+`session` gives the community the streams and the room in its window that the
+contract needs. A side doesn't start in a community that gives it less.
+
+Portal's CLI mints one too. `portal-cli mint` takes a community source, whose
 `[extensions]` table holds the contract's encoding, `store::contract().bytes()`,
-in lowercase hexadecimal, then `portal-cli mint-key` for the group:
+in lowercase hexadecimal, and whose `[session]` table has the settings. Then
+`portal-cli mint-key` is for the group:
 
 ```toml
 [extensions]
@@ -250,7 +250,7 @@ let running = serve(side, values)?;
 ```
 
 `Contracted::start` reads the contract and the session settings from the
-community's manifest, and refuses a community that carries no contract, a contract whose precedence or limits do
+community's manifest, and refuses a community that carries no contract, a contract that does
 not fit the community, or whose bound on what a side holds does not fit. It returns once the session has
 started: once a link with the peer carries it, so what the side sends reaches
 the peer. A portal looks for its first peer until it is closed; to wait less,

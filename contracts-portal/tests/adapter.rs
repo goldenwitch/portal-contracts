@@ -193,29 +193,20 @@ async fn losing_the_session_ends_open_conversations_as_lost() {
 }
 
 #[tokio::test]
-async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
+async fn a_contract_that_needs_more_room_than_the_window_is_not_run() {
     let contract = contracts::check::notation::compile(
-        "kind ping = a:Ping\nkind bulk = a:Blob(b bytes 65536)\nlimit ping 20\nlimit bulk 1\nprecede ping bulk\n",
+        "kind bulk = a:Start sending\nsending = a:Blob(b bytes 65536) sending / a:Done\nlimit bulk 17\n",
     )
     .expect("contract")
     .into_contract();
     let (a, _b) = pair();
-    // Twenty pings' room is more than the whole window: bulk could never write.
-    let settings = Settings {
-        stream_window_bytes: 1 << 20,
-        session_window_bytes: 16 << 20,
-        ..Settings::default()
-    };
+    // Each of seventeen can fill its stream's window, and the session's holds sixteen of those.
+    let settings = Settings::default();
     match Contracted::start_with(a, contract, contracts::Side::Zero, &settings).await {
-        Err(contracts_portal::StartError::Unfit(unfit)) => {
-            assert_eq!(
-                unfit,
-                [contracts::check::Unfit::Precedence {
-                    kind: "bulk".into(),
-                    reserve: 20 << 20
-                }]
-            );
-        }
+        Err(contracts_portal::StartError::Unfit(unfit)) => assert!(
+            matches!(unfit[..], [contracts::check::Unfit::Room { room, .. }] if room > 17 << 20),
+            "{unfit:?}"
+        ),
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("started"),
     }

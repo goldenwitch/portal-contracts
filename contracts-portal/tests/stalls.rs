@@ -65,33 +65,6 @@ async fn open(side: &Contracted<Memory>, kind: &str, label: &str, value: &[u8]) 
     }
 }
 
-/// `ack` names side `b`, which sends nothing else.
-const PRECEDENCE: &str = "\
-kind ping = a:Ping
-kind bulk = a:Blob(b bytes 65536)
-kind ack = b:Ack
-limit ping 1
-limit bulk 1
-limit ack 1
-precede ping bulk
-";
-
-#[tokio::test(start_paused = true)]
-async fn a_part_held_back_for_room_is_written_once_room_returns() {
-    // A stream's window of 64 KiB and the session's of 128 KiB: of a 64 KiB message, the last
-    // part is held for the room `ping` keeps, until what was handed to Portal is written.
-    let settings = Settings {
-        stream_window_bytes: 1 << 16,
-        session_window_bytes: 1 << 17,
-        ..Settings::default()
-    };
-    let (a, b) = start(PRECEDENCE, "a", "b", settings).await;
-    let id = a
-        .open("bulk", "Blob", vec![vec![7u8; 65536]])
-        .expect("open");
-    within(b.until(|engine| engine.journaled().contains(&peer(id)))).await;
-}
-
 const ONE_RUN: &str = "\
 kind run = desk:Run(argv bytes 4096) running
 running = rescue:Done
@@ -199,4 +172,71 @@ async fn a_peer_stream_that_ends_part_way_through_its_first_frame_is_a_violation
     stream.shutdown().await.expect("ended");
     within(rescue.until(contracts::Engine::is_finished)).await;
     assert_eq!(rescue.violations().len(), 1, "{:?}", rescue.violations());
+}
+
+/// The sender may go on as long as it likes.
+const FLOOD: &str = "\
+kind flood = sender:Item(x bytes 16384) sending
+sending = sender:Item(x bytes 16384) sending / sender:Last
+limit flood 1
+cancel flood sender 16
+cancel flood taker 16
+";
+
+/// The conversation `FLOOD`'s sender opens, whose stream's window is full of what the taker has
+/// not read, with a message that waits for room.
+async fn full(sender: &Contracted<Memory>) -> ConversationId {
+    let item = || vec![vec![7; 16384]];
+    let id = sender.open("flood", "Item", item()).expect("open");
+    for _ in 0..100 {
+        idle().await;
+        if sender.has_unwritten(id) {
+            return id;
+        }
+        sender.send(id, "Item", item()).expect("Item");
+    }
+    panic!("the window holds 64 of them");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_that_waits_for_its_streams_window_is_unwritten_until_it_has_room() {
+    let (sender, taker) = start(FLOOD, "sender", "taker", Settings::default()).await;
+    let id = full(&sender).await;
+    while taker.journal(peer(id)).is_some() {
+        idle().await;
+    }
+    assert!(!sender.has_unwritten(id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_conversation_is_reset_though_a_write_waits() {
+    let (sender, taker) = start(FLOOD, "sender", "taker", Settings::default()).await;
+    let id = full(&sender).await;
+    sender.abandon(id).expect("abandon");
+    // The taker, which reads nothing more, is told all the same.
+    within(taker.until(|engine| !engine.is_open(peer(id)))).await;
+    while sender.journal(id).is_some() {}
+    within(sender.until(|engine| engine.kind_of(id).is_none())).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_waits_only_for_the_frame_being_written() {
+    let (sender, taker) = start(FLOOD, "sender", "taker", Settings::default()).await;
+    let id = full(&sender).await;
+    // Much more is waiting than the stream's window holds.
+    for _ in 0..500 {
+        sender.send(id, "Item", vec![vec![7; 16384]]).expect("Item");
+    }
+    sender.cancel(id, b"enough".to_vec()).expect("cancel");
+    let mut taken = 0;
+    within(async {
+        while taker.is_open(peer(id)) {
+            while taker.journal(peer(id)).is_some() {
+                taken += 1;
+            }
+            idle().await;
+        }
+    })
+    .await;
+    assert!(taken < 70, "{taken} messages came before the cancel");
 }

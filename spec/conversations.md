@@ -363,35 +363,55 @@ limits fit never waits for Portal to open a stream. Where they do not fit, an
 opening could wait for a stream, and the openings after it would wait behind
 it ([*Streams*](#streams)).
 
-## Precedence
+## Room
 
-Precedence keeps room in the session window, `session_window_bytes`,
-for the kinds that take precedence
-([*Precedence*](../proposals/contracts.md#precedence)). With the community's
-`stream_window_bytes` and `session_window_bytes`:
+A side can get only so far in a conversation before it needs something of its
+peer: a message, or credit. The most bytes it can then hold unacknowledged,
+across the conversations it counts, is its *room*
+([*Room for every conversation*](../proposals/contracts.md#room-for-every-conversation)).
+For side $`s`$ and kind $`k`$:
+
+- A *turn* of $`s`$ is a sequence of messages that $`s`$ can send, from any state
+  of $`k`$, up to a state whose sender is the peer, or the end. A message *comes
+  back* where, before that, $`s`$ can return to the state it was sent in.
+- $`\mathrm{once}(k, s)`$ is the most bytes of a turn in the messages that do not
+  come back, and $`\mathrm{again}(k, s)`$ the bytes of the largest that does, or 0.
+- $`\mathrm{largest}(k, s)`$ is the bytes of the largest message of $`s`$ in $`k`$, and
+  $`w`$ its credit window there, infinite where $`k`$ does not pace $`s`$. Here
+  $`\infty \cdot 0 = 0`$.
+- $`\mathrm{extra}(k, s)`$ is the bytes of the longest `Cancel` the contract lets
+  $`s`$ send, or 0, and 12 for each message in the peer's credit window, which
+  is as many `Credit` frames as can be on their way.
 
 ```math
-\mathrm{reserve}(k) = \sum_{a \text{ above } k} \mathrm{limit}(a) \cdot
-  \mathtt{stream\_window\_bytes}
+\begin{aligned}
+\mathrm{ahead}(k, s) &= \min\big(w \cdot \mathrm{largest}(k, s),\
+  \mathrm{once}(k, s) + w \cdot \mathrm{again}(k, s)\big) + \mathrm{extra}(k, s) \\
+\mathrm{room}(s) &= 14 + \textstyle\sum_k \mathrm{limit}(k) \cdot
+  \min(\mathrm{ahead}(k, s),\ \mathtt{stream\_window\_bytes})
+\end{aligned}
 ```
 
-where `a` ranges over the kinds that take precedence over `k`, directly or
-through a chain. A kind with nothing above it has a reserve of 0.
+The bytes of a message are those of its [frames](#frames), lengths included, with
+each value as long as its field allows, and as an `Opening` where its state is
+state 0. The 14 bytes are the control stream's `Close` and `Fatal`.
 
-- The precedence of a contract *fits* a community when, for each kind `k`,
-  $`\mathrm{reserve}(k) + \mathtt{stream\_window\_bytes} \le \mathtt{session\_window\_bytes}`$. A side MUST NOT run a contract whose
-  precedence does not fit its community, and MUST report each kind that does
-  not fit, with its reserve.
-- A side MUST NOT write a frame of a message, an `Opening`, a `Message`, or
-  a `Part`, of a conversation of kind `k` with a reserve above 0 unless the
-  bytes it holds unacknowledged across the session's streams, with the
-  frame, and $\mathrm{reserve}(k)$ together are at most
-  `session_window_bytes`. The bytes it holds count every frame Portal holds
-  unacknowledged and every frame the side has handed Portal and Portal has
-  not yet written. Kinds with a reserve of 0 are not held by precedence, and
-  neither are `Credit` and `Cancel` frames: each is small, and a conversation
-  needs it to go on or to end. A side whose `Opening` is held opens no stream
-  after it until it is written ([*Streams*](#streams)).
+- A contract's room *fits* a community when
+  $`\mathrm{room}(s) \le \mathtt{session\_window\_bytes}`$ for each side. A side
+  MUST NOT run a contract whose room does not fit its community, and MUST report
+  each side whose room does not fit, with its room and `session_window_bytes`.
+- A side MUST NOT hold a frame back for room in the session window.
+
+So a side whose peer keeps to the contract never waits for room in the session
+window. A message or a `Credit` of the peer's shows that the peer has read what
+this side sent before what it answers. Portal's implementation acknowledges what
+was read before it sends what was written on that stream after, so those bytes are
+no longer held. Over a Portal that did not, a side could wait for an
+acknowledgement on its way, and not for the peer's application. A conversation is counted until its last byte is acknowledged
+([*Limits*](#limits)). A peer that grants credit for messages it has not read can
+bring a side past $`\mathrm{ahead}`$, and hold back the side's other
+conversations with it, as it can by not answering them. What the side holds is
+then still at most the session window.
 
 ## Closing
 

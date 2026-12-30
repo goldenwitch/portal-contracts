@@ -15,8 +15,7 @@ use crate::{
 };
 
 /// Machines as their producer describes them: states in its order and with its names, sides by
-/// name, messages in its order and including ones no state uses, and precedence that need not be
-/// reduced.
+/// name, and messages in its order and including ones no state uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     /// The messages, by label.
@@ -64,8 +63,6 @@ pub struct DraftKind {
     pub pace: Vec<(String, u32)>,
     /// The most conversations of it open at once. A contract needs one.
     pub limit: Option<u32>,
-    /// The kinds it takes precedence over, by name.
-    pub precede: Vec<String>,
 }
 
 /// A state of a [`DraftKind`].
@@ -250,7 +247,6 @@ impl Draft {
                 cancelling: [None; 2],
                 pacing: [None; 2],
                 limit: kind.limit.unwrap_or_default(),
-                below: Vec::new(),
             };
             for (word, list) in [("cancel", &kind.cancel), ("pace", &kind.pace)] {
                 for (name, number) in list {
@@ -313,7 +309,6 @@ impl Draft {
             kinds.push(machine);
         }
         kinds.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
-        precedence(self, &mut kinds, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -448,67 +443,6 @@ fn machine(
         .map(|old| reached[old].map(|_| number[class[place[old]]].expect("reached")))
         .collect();
     Ok((numbered, numbers))
-}
-
-/// Checks the draft's precedence and puts its transitive reduction on the machines, which are
-/// in order of name.
-fn precedence(draft: &Draft, kinds: &mut [Machine], errors: &mut Vec<Error>) {
-    let index = |name: &str| kinds.iter().position(|k| k.name == name);
-    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); kinds.len()];
-    for kind in &draft.kinds {
-        let from = index(&kind.name).expect("a known kind");
-        for below in &kind.precede {
-            let Some(to) = index(below) else {
-                errors.push(Error::anywhere(Problem::UnknownKind {
-                    declaration: "precede".into(),
-                    kind: below.clone(),
-                }));
-                continue;
-            };
-            if edges[from].contains(&to) {
-                errors.push(Error::anywhere(Problem::DuplicateDeclaration {
-                    declaration: "precede".into(),
-                    kind: kind.name.clone(),
-                    side: Some(below.clone()),
-                }));
-                continue;
-            }
-            edges[from].push(to);
-        }
-    }
-    if !errors.is_empty() {
-        return;
-    }
-    let mut cycles: BTreeSet<Vec<String>> = BTreeSet::new();
-    for a in 0..kinds.len() {
-        if graph::reaches(&edges, a, a) {
-            let members: Vec<String> = (0..kinds.len())
-                .filter(|&b| graph::reaches(&edges, a, b) && graph::reaches(&edges, b, a))
-                .map(|b| kinds[b].name.clone())
-                .collect();
-            cycles.insert(members);
-        }
-    }
-    for cycle in cycles {
-        errors.push(Error::anywhere(Problem::PrecedenceCycle(cycle)));
-    }
-    if !errors.is_empty() {
-        return;
-    }
-    let names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
-    for (a, below) in edges.iter().enumerate() {
-        let mut kept: Vec<usize> = below
-            .iter()
-            .copied()
-            .filter(|&b| {
-                !below
-                    .iter()
-                    .any(|&c| c != b && graph::reaches(&edges, c, b))
-            })
-            .collect();
-        kept.sort_unstable();
-        kinds[a].below = kept.iter().map(|&b| names[b].clone()).collect();
-    }
 }
 
 /// What a field is: its name, type, and size.

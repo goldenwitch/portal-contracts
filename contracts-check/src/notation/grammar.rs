@@ -192,27 +192,13 @@ pub(crate) fn judge(
     };
 
     // Declarations name a kind of conversation, and are made once for each kind, or each side
-    // of it. Whether pacing has a side to pace, and whether precedence holds, the draft checks.
+    // of it. Whether pacing has a side to pace, the draft checks.
     let mut declared: BTreeSet<(&str, &str, Option<&str>)> = BTreeSet::new();
     for (word, list) in [
         ("cancel", &grammar.cancels),
         ("limit", &grammar.limits),
         ("pace", &grammar.paces),
-        ("precede", &grammar.precedes),
     ] {
-        // `precede` can name an included kind, and the other declarations name this contract's.
-        if word == "precede" {
-            match include::join(&draft, &grammar.includes, given) {
-                Ok(joined) => {
-                    draft.messages.extend(joined.messages);
-                    draft.kinds.extend(joined.kinds);
-                }
-                Err(found) => {
-                    errors.extend(found);
-                    return Err(errors);
-                }
-            }
-        }
         for d in list {
             let Some(kind) = draft.kinds.iter_mut().find(|m| m.name == d.kind) else {
                 errors.push(Error::at(
@@ -239,11 +225,19 @@ pub(crate) fn judge(
             match word {
                 "cancel" => kind.cancel.push((side, d.number)),
                 "pace" => kind.pace.push((side, d.number)),
-                "limit" => kind.limit = Some(d.number),
-                // An included kind can have the order already, from its own contract.
-                _ if kind.precede.contains(&side) => {}
-                _ => kind.precede.push(side),
+                _ => kind.limit = Some(d.number),
             }
+        }
+    }
+    // Joined once the declarations are made, since they are of this contract's kinds alone.
+    match include::join(&draft, &grammar.includes, given) {
+        Ok(joined) => {
+            draft.messages.extend(joined.messages);
+            draft.kinds.extend(joined.kinds);
+        }
+        Err(found) => {
+            errors.extend(found);
+            return Err(errors);
         }
     }
     // The contract's version is given at most once, and is a version as SemVer writes one.
@@ -574,7 +568,6 @@ impl<'g> Rules<'g> {
                 cancel: Vec::new(),
                 pace: Vec::new(),
                 limit: None,
-                precede: Vec::new(),
             })
         } else {
             Err(errors)

@@ -251,8 +251,8 @@ let viewer = portal_remote::Viewer::new(running.remote.clone());   // a remote::
   contract does, as in `AtLimit("remote.input")`.
 - `Kinds` opens and cancels conversations. Closing the side is the
   application's, whose session it is.
-- An included kind ranked above others reserves room in the session window as
-  any kind does ([conversations](../spec/conversations.md#precedence)).
+- An included kind needs room in the session window, and streams, as any kind
+  does ([conversations](../spec/conversations.md#room)).
 - The included contract is part of the application's. A new version of the
   library with a changed contract gives the application a new contract too, and
   its communities have to be minted again.

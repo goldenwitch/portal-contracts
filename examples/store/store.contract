@@ -16,8 +16,3 @@ listing = server:Key(key text 256) listing / server:Listed
 limit list 2
 pace list server 16
 cancel list client 64
-
-# While a put is being written, each side keeps room in the session for gets and lists, so a
-# large value does not hold them back.
-precede get put
-precede list put

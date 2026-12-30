@@ -23,11 +23,6 @@ impl Session for Portal {
         Portal::close(self);
     }
 
-    fn unacked(&self) -> u64 {
-        let progress = self.state().now().progress;
-        progress.written.saturating_sub(progress.acked)
-    }
-
     fn started(&self) -> impl Future<Output = Result<(), NotStarted>> + Send + 'static {
         let state = self.state();
         async move { state.started().await }

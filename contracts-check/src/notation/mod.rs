@@ -17,8 +17,7 @@
 //! the rule above it. `kind` marks a rule as a kind of conversation. A message is a side, a
 //! colon, a label, and optionally its fields in parentheses. Sequence is juxtaposition,
 //! alternatives are separated by `/`, `*`, `+` and `?` repeat or make optional what they follow,
-//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, `precede`, and `include` are
-//! reserved.
+//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, and `include` are reserved.
 //!
 //! A state that a rule begins is named by the rule; the state a conversation finishes in is
 //! `end`; any other state is named by what remains of the conversation from it. These names
@@ -31,16 +30,12 @@
 //! is 8 bytes and a `bool` 1, so their size can be left out; a size written for them must be
 //! that one. Each other type needs a size of at least 1.
 //!
-//! Four kinds of line declare more about a kind of conversation:
+//! Three kinds of line declare more about a kind of conversation:
 //!
 //! - `cancel kind side reason`: `side` may cancel conversations of `kind`, with a reason of at
 //!   most `reason` bytes of text. A side without one may not; a side that only cancels is a side
 //!   of the contract too.
 //! - `limit kind most`: at most `most` conversations of `kind` are open at once.
-//! - `precede kind below`: `kind` takes precedence over `below`, and so over each kind `below`
-//!   takes precedence over. A side keeps room in the session window for each conversation of
-//!   the kinds above a kind when it writes that kind's messages ([`Contract::reserve`]). No kind
-//!   takes precedence over itself, directly or through a chain of these lines.
 //! - `pace kind side credit`, below.
 //!
 //! A line `version 1.2.0` gives the contract its version, as SemVer 2.0.0 writes one, at most
@@ -56,17 +51,15 @@
 //! cancel run_command desk 64
 //! limit run_command 8
 //! pace run_command rescue 16
-//! precede run_command upload
 //! ```
 //!
 //! A line `include name side theirs` makes the kinds and messages of another contract part of this
 //! one, with names qualified by `name`: `side`, of this contract's, is `theirs`, of the other's.
-//! The contract is given beside the writing, to [`compile_including`]. `precede` can name an
-//! included kind, and no other line or rule can.
+//! The contract is given beside the writing, to [`compile_including`]. No other line or
+//! rule names an included kind.
 //!
 //! ```text
 //! include remote desk viewer
-//! precede remote.input upload
 //! ```
 
 mod grammar;

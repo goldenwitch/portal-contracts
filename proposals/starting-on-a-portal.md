@@ -91,8 +91,8 @@ let side = Contracted::start_with(one, store::contract(), store::client::SIDE, &
 ## What does not change
 
 - The encoding, the frames, and every rule of the conversations.
-- What `start` checks: the contract's precedence fits the community, and its
-  bound fits in 64 bits.
+- What `start` checks: the contract's streams and its room fit the community, and
+  its bound fits in 64 bits.
 
 ## Implementation outline
 

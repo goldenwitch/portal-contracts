@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! A session in memory, with the rules of Portal's that the adapter relies on: a side's
 //! streams are numbered from 1 in the order it opens them; a stream is done once each side has
-//! let its half go, or once it is reset, which the peer answers at once; closing the session
+//! let its half go, or once it is reset, which the peer answers at once; a write waits while its
+//! stream holds [`STREAM_WINDOW`] bytes that the peer has not read; closing the session
 //! lets the peer take no more streams once those it opened are taken; and losing it makes
 //! reads and writes fail. For tests of the adapter, and of what is built on it.
 
@@ -16,6 +17,10 @@ use crate::{Ended, Session, Stream};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 
+/// The most bytes a side writes on a stream ahead of what the peer has read: Portal's default
+/// `stream_window_bytes`.
+pub const STREAM_WINDOW: usize = 1 << 20;
+
 #[derive(Default)]
 struct Half {
     bytes: VecDeque<u8>,
@@ -23,6 +28,19 @@ struct Half {
     /// The reader let the stream go.
     gone: bool,
     reader: Option<Waker>,
+    writer: Option<Waker>,
+}
+
+impl Half {
+    /// Wakes whoever reads or writes it, since what they wait for can have changed.
+    fn wake(&mut self) {
+        for waker in [self.reader.take(), self.writer.take()]
+            .into_iter()
+            .flatten()
+        {
+            waker.wake();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -103,9 +121,7 @@ pub fn lose(side: &Memory) {
     book.lost = true;
     for pipe in book.pipes.values_mut() {
         for half in &mut pipe.halves {
-            if let Some(waker) = half.reader.take() {
-                waker.wake();
-            }
+            half.wake();
         }
     }
     drop(book);
@@ -176,10 +192,6 @@ impl Session for Memory {
         self.shared.bump();
     }
 
-    fn unacked(&self) -> u64 {
-        0
-    }
-
     /// A session in memory has started when it is made: its peer is the other of the pair.
     fn started(&self) -> impl Future<Output = Result<(), portal::NotStarted>> + Send + 'static {
         std::future::ready(Ok(()))
@@ -238,6 +250,7 @@ impl AsyncRead for MemoryStream {
             let n = buf.remaining().min(half.bytes.len());
             let bytes: Vec<u8> = half.bytes.drain(..n).collect();
             buf.put_slice(&bytes);
+            half.wake();
             return Poll::Ready(Ok(()));
         }
         if half.ended {
@@ -251,23 +264,28 @@ impl AsyncRead for MemoryStream {
 impl AsyncWrite for MemoryStream {
     fn poll_write(
         self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let side = self.side;
-        Poll::Ready(self.with(|pipe, lost| {
+        self.with(|pipe, lost| {
             if lost || pipe.reset.is_some() {
-                return Err(io::ErrorKind::BrokenPipe.into());
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
             }
             let half = &mut pipe.halves[side];
-            if !half.gone {
-                half.bytes.extend(buf);
+            if half.gone {
+                return Poll::Ready(Ok(buf.len()));
             }
-            if let Some(waker) = half.reader.take() {
-                waker.wake();
+            let room = STREAM_WINDOW - half.bytes.len();
+            if room == 0 && !buf.is_empty() {
+                half.writer = Some(cx.waker().clone());
+                return Poll::Pending;
             }
-            Ok(buf.len())
-        }))
+            let written = room.min(buf.len());
+            half.bytes.extend(&buf[..written]);
+            half.wake();
+            Poll::Ready(Ok(written))
+        })
     }
 
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -278,9 +296,7 @@ impl AsyncWrite for MemoryStream {
         let side = self.side;
         self.with(|pipe, _| {
             pipe.halves[side].ended = true;
-            if let Some(waker) = pipe.halves[side].reader.take() {
-                waker.wake();
-            }
+            pipe.halves[side].wake();
         });
         Poll::Ready(Ok(()))
     }
@@ -298,9 +314,7 @@ impl Stream for MemoryStream {
                 pipe.reset = Some((code, side));
                 for half in &mut pipe.halves {
                     half.bytes.clear();
-                    if let Some(waker) = half.reader.take() {
-                        waker.wake();
-                    }
+                    half.wake();
                 }
             }
         });
@@ -329,12 +343,11 @@ impl Stream for MemoryStream {
         self.with(|pipe, _| {
             pipe.let_go[side] = true;
             pipe.halves[side].ended = true;
-            if let Some(waker) = pipe.halves[side].reader.take() {
-                waker.wake();
-            }
+            pipe.halves[side].wake();
             let theirs = &mut pipe.halves[1 - side];
             theirs.gone = true;
             theirs.bytes.clear();
+            theirs.wake();
         });
         let (shared, key) = (self.shared.clone(), self.key);
         async move {

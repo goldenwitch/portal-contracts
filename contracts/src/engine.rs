@@ -413,12 +413,6 @@ pub struct Engine {
     /// The conversation whose frame was written last, so that the next write goes to the one
     /// after it.
     cursor: Option<ConversationId>,
-    /// The session window, and the room each kind keeps free in it for the kinds above it.
-    window: u64,
-    reserves: Vec<u64>,
-    /// The bytes this side holds unacknowledged across the session's streams, as last reported,
-    /// with the parts written since.
-    unacked: u64,
     closed: bool,
     /// How many conversations the peer opened, once its close said.
     peer_closed: Option<u64>,
@@ -451,9 +445,6 @@ impl Engine {
             credit_due: BTreeSet::new(),
             granted_by_application: BTreeSet::new(),
             cursor: None,
-            window: u64::MAX,
-            reserves: Vec::new(),
-            unacked: 0,
             closed: false,
             peer_closed: None,
             session_closed: false,
@@ -503,27 +494,11 @@ impl Engine {
         Some(id)
     }
 
-    /// Gives the engine its community's `[session]` settings, so that it keeps the room the
-    /// contract's precedence asks for: it holds back a part of a message of a kind below others
-    /// until what this side holds unacknowledged, with the part, leaves that room in the
-    /// session window. Until it is given them, it keeps no room. It also refuses to open a
-    /// conversation once this side has opened `stream_total` streams, its control stream
-    /// among them; until it is given them, it sets no such number.
+    /// Gives the engine its community's `[session]` settings, so that it refuses to open a
+    /// conversation once this side has opened `stream_total` streams, its control stream among
+    /// them. Until it is given them, it sets no such number.
     pub fn set_session(&mut self, session: &Session) {
-        self.window = session.session_window_bytes;
         self.conversation_streams = session.stream_total.saturating_sub(1);
-        self.reserves = self
-            .contract
-            .kinds()
-            .iter()
-            .map(|kind| self.contract.reserve(kind.name(), session))
-            .collect();
-    }
-
-    /// Says how many bytes this side holds unacknowledged across the session's streams, as
-    /// Portal counts them. The engine adds the parts it writes until it is told again.
-    pub fn set_unacked(&mut self, bytes: u64) {
-        self.unacked = bytes;
     }
 
     /// The contract this engine holds the session to.
@@ -1483,6 +1458,14 @@ impl Engine {
     /// each in turn, then the close of the session once both sides have closed and the engine
     /// holds no conversation.
     pub fn transmit(&mut self) -> Option<Out> {
+        self.transmit_to(|_| true)
+    }
+
+    /// As [`Engine::transmit`], and holding the frames of each conversation whose stream is not
+    /// `free` to take one, so that what has not been written stays here: [`Engine::has_unwritten`]
+    /// tells of it, and a cancellation or a violation drops it. A stream that does not exist yet
+    /// is free.
+    pub fn transmit_to(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
         if let Some(out) = self.last.pop_front() {
             return Some(out);
         }
@@ -1506,7 +1489,8 @@ impl Engine {
         if let Some(out) = self.first_of_next_stream() {
             return Some(out);
         }
-        while let Some(id) = self.credit_due.pop_first() {
+        while let Some(id) = self.credit_due.iter().copied().find(|id| free(*id)) {
+            self.credit_due.remove(&id);
             let Some(pacing) = self
                 .conversations
                 .get_mut(&id)
@@ -1517,8 +1501,6 @@ impl Engine {
             };
             if pacing.granted > pacing.announced {
                 pacing.announced = pacing.granted;
-                let total = pacing.granted;
-                self.unacked = self.unacked.saturating_add(cost(&Frame::Credit { total }));
                 return Some(Out::Frame(
                     Stream::Conversation(id),
                     Frame::Credit {
@@ -1530,7 +1512,7 @@ impl Engine {
         if let Some(out) = self.release() {
             return Some(out);
         }
-        if let Some(out) = self.next_frame() {
+        if let Some(out) = self.next_frame(free) {
             return Some(out);
         }
         if !self.session_closed && self.quiet() {
@@ -1575,27 +1557,6 @@ impl Engine {
         }
     }
 
-    /// Whether a conversation's next frame may be written now: it is not a part, or what this
-    /// side holds unacknowledged, with the part, leaves the room its kind keeps.
-    fn may_write(&self, conversation: &Conversation) -> bool {
-        match conversation.outgoing.front() {
-            // Every frame of a message is held, so that no frame of a kind below fills the room
-            // kept for the kinds above. A credit or a cancel is not: each is small, and a
-            // conversation needs it to go on or to end.
-            Some(frame @ (Frame::Message { .. } | Frame::Part(_))) => {
-                let reserve = self.reserves.get(conversation.kind).copied().unwrap_or(0);
-                reserve == 0
-                    || self
-                        .unacked
-                        .saturating_add(cost(frame))
-                        .saturating_add(reserve)
-                        <= self.window
-            }
-            Some(_) => true,
-            None => false,
-        }
-    }
-
     /// The first output of the lowest-numbered of this side's conversations whose stream does
     /// not exist yet: its opening, or, if this side found it in violation first, its reset. A
     /// conversation's number is its stream's, so its stream is opened before those of the
@@ -1606,10 +1567,6 @@ impl Engine {
             .iter()
             .find(|(id, c)| id.opener == Who::Me && !c.written)
             .map(|(id, _)| *id)?;
-        if !self.conversations[&id].reset_due && !self.may_write(&self.conversations[&id]) {
-            // Its opening is held for room; the streams after it wait, to keep their order.
-            return None;
-        }
         let conversation = self.conversations.get_mut(&id).expect("found");
         conversation.written = true;
         if conversation.reset_due {
@@ -1618,25 +1575,26 @@ impl Engine {
         }
         let frame = conversation.outgoing.pop_front()?;
         self.cursor = Some(id);
-        self.unacked = self.unacked.saturating_add(cost(&frame));
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
-    /// The next frame of a conversation's, from the conversation after the one written last.
-    fn next_frame(&mut self) -> Option<Out> {
+    /// The next frame of a conversation's whose stream is `free`, from the conversation after the
+    /// one written last.
+    fn next_frame(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
         let after = self.cursor;
         let id = self
             .conversations
             .iter()
             .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
             .chain(self.conversations.iter())
-            .find(|(id, c)| (c.written || id.opener == Who::Peer) && self.may_write(c))
+            .find(|(id, c)| {
+                (c.written || id.opener == Who::Peer) && !c.outgoing.is_empty() && free(**id)
+            })
             .map(|(id, _)| *id)?;
         self.cursor = Some(id);
         let conversation = self.conversations.get_mut(&id).expect("found");
         let frame = conversation.outgoing.pop_front().expect("not empty");
         conversation.written = true;
-        self.unacked = self.unacked.saturating_add(cost(&frame));
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1759,14 +1717,6 @@ impl Engine {
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
         self.conversations.get(&id).map(|c| self.machine(c).name())
     }
-}
-
-/// The bytes a frame takes on its stream, its length included: what writing it adds to what
-/// this side holds unacknowledged.
-fn cost(frame: &Frame) -> u64 {
-    let mut bytes = Vec::new();
-    crate::wire::encode(frame, &mut bytes);
-    bytes.len() as u64
 }
 
 /// Whether a reason is one a side may give where the contract allows `most` bytes: text, as a
