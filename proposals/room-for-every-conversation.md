@@ -74,7 +74,7 @@ The author paces the kind, lowers its limit, or raises the window.
 
 **An included library** needs no line from the application. Its kinds add to the sum, and leave it when they go. A
 library that paces its long kinds takes less: pacing two kinds in Rescue's libraries, by 8 messages each, would bring
-what Rescue needs from 62 MiB to 38.
+what Rescue needs from 60 MiB to 36.
 
 ### Lines that do nothing
 
@@ -83,6 +83,8 @@ say that a `limit` is too high, since only the application knows how many conver
 what each costs.
 
 ## What was compared
+
+Rescue's contract is here as it was when these were compared.
 
 | | The author writes | For an included library | Window for Rescue | A short message can wait for ever for room |
 | --- | --- | --- | --- | --- |
@@ -159,9 +161,8 @@ effect.
 
 ## What it costs
 
-- **A larger window.** Rescue's goes from 32 MiB to 64. Portal allocates none of it ahead, but each computer has to be able
-  to hold it, for as long as an application doesn't read. Of what Rescue can send, the desk may have to hold 62 MiB, and
-  the machine 42.
+- **A larger window.** Rescue's goes from 32 MiB to 60. Portal allocates none of it ahead, but each computer has to be able
+  to hold it, for as long as an application doesn't read: up to 60 MiB on the desk, and 39 on the machine.
 - **Fewer contracts fit the default window.** Portal Remote's is one that no longer does.
 - **A new encoding.** A kind no longer lists the kinds below it, so each community is minted again.
 

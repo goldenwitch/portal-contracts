@@ -37,7 +37,7 @@ pub async fn idle() {
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
-/// Both sides of `contract` over one session in memory, with default session settings: side
+/// Both sides of `contract` over one session in memory, with the least session settings it fits: side
 /// zero, side one, and a handle on the session that [`lose`] ends. A contract numbers its sides,
 /// side zero sending the message whose label comes first; [`sides_as`] takes the side wanted
 /// first by its number instead.
@@ -50,7 +50,7 @@ pub async fn sides(
 ) -> Result<(Contracted<Memory>, Contracted<Memory>, Memory), StartError> {
     let (zero, one) = memory::pair();
     let handle = zero.handle();
-    let settings = Settings::default();
+    let settings = contract.session(&Settings::default());
     let zero = Contracted::start_with(zero, contract.clone(), Side::Zero, &settings).await?;
     let one = Contracted::start_with(one, contract.clone(), Side::One, &settings).await?;
     Ok((zero, one, handle))
