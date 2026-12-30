@@ -1,0 +1,24 @@
+[package]
+name = "window"
+version = "0.0.0"
+edition = "2024"
+license = "BUSL-1.1"
+publish = false
+
+# Its own workspace: it measures over a copy of Portal that run.sh patches.
+[workspace]
+exclude = ["deps"]
+
+[dependencies]
+contracts = { path = "../../contracts" }
+contracts-portal = { path = "../../contracts-portal" }
+portal = { git = "https://github.com/goldenwitch/portal", branch = "main", features = ["testing"] }
+portal-dropspot = { git = "https://github.com/goldenwitch/portal", branch = "main", features = ["testing"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[patch."https://github.com/goldenwitch/portal"]
+portal = { path = "deps/portal/portal" }
+portal-dropspot = { path = "deps/portal/portal-dropspot" }
+
+[patch.crates-io]
+h3-quinn = { path = "deps/h3-quinn" }

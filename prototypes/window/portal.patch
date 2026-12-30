@@ -1,0 +1,239 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2efc98d..943ebfb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -31,3 +31,6 @@ unsafe_code = "forbid"
+ 
+ [workspace.lints.clippy]
+ all = "warn"
++
++[patch.crates-io]
++h3-quinn = { path = "../h3-quinn" }
+diff --git a/portal/src/pipe.rs b/portal/src/pipe.rs
+index 4a2219e..e7cfe67 100644
+--- a/portal/src/pipe.rs
++++ b/portal/src/pipe.rs
+@@ -103,12 +103,15 @@ enum Frame {
+     Finish { heard: bool, opened: u64 },
+     /// The sender ended the stream, with its application's code.
+     Reset(u64),
++    /// Not sent: the priority of what follows on this body.
++    Priority(i32),
+ }
+ 
+ impl Frame {
+     fn encode(&self) -> Bytes {
+         let mut body = BytesMut::new();
+         match self {
++            Self::Priority(_) => unreachable!("not sent"),
+             Self::Hello(hello) => {
+                 body.put_u8(HELLO);
+                 body.put_slice(hello);
+@@ -1385,11 +1388,20 @@ fn copy(mut chunk: impl Buf) -> Bytes {
+ /// Writes the pipe's frames to one body until the pipe drops its sender, then ends the body.
+ /// Returns whether the body ended.
+ async fn write_frames(mut sending: Sending, mut outgoing: mpsc::UnboundedReceiver<Frame>) -> bool {
++    let mut priority = 0;
+     while let Some(frame) = outgoing.recv().await {
+-        let sent = match &mut sending {
+-            Sending::Caught(stream) => stream.send_data(frame.encode()).await,
+-            Sending::Pitched(stream) => stream.send_data(frame.encode()).await,
+-        };
++        if let Frame::Priority(p) = frame {
++            priority = p;
++            continue;
++        }
++        let sent = h3_quinn::PRIORITY
++            .scope(priority, async {
++                match &mut sending {
++                    Sending::Caught(stream) => stream.send_data(frame.encode()).await,
++                    Sending::Pitched(stream) => stream.send_data(frame.encode()).await,
++                }
++            })
++            .await;
+         if sent.is_err() {
+             return false;
+         }
+@@ -1421,6 +1433,7 @@ struct Request {
+     reset_sent: bool,
+     /// The last `Ack` sent on it.
+     said: Option<(u64, bool)>,
++    priority: i32,
+ }
+ 
+ impl Request {
+@@ -1431,6 +1444,7 @@ impl Request {
+             end_sent: false,
+             reset_sent: false,
+             said: None,
++            priority: 0,
+         }
+     }
+ 
+@@ -1925,6 +1939,7 @@ impl Pipe {
+             return Ok(());
+         };
+         match frame {
++            Frame::Priority(_) => Err(BROKEN),
+             Frame::Hello(hello) => {
+                 if link.state != Carriage::Ready {
+                     return Err(BROKEN);
+@@ -2115,7 +2130,7 @@ impl Pipe {
+                 }
+                 Ok(())
+             }
+-            Frame::Hello(_) | Frame::Ready | Frame::Open(_) | Frame::Finish { .. } => Err(BROKEN),
++            Frame::Hello(_) | Frame::Ready | Frame::Open(_) | Frame::Finish { .. } | Frame::Priority(_) => Err(BROKEN),
+         }
+     }
+ 
+@@ -2262,6 +2277,10 @@ impl Pipe {
+                         }
+                         continue;
+                     }
++                    if request.priority != buffer.priority {
++                        request.send(Frame::Priority(buffer.priority));
++                        request.priority = buffer.priority;
++                    }
+                     // Every request says each change, so a peer that sends on another tunnel
+                     // hears it too.
+                     let saying = (buffer.read, buffer.read_all());
+diff --git a/portal/src/stream.rs b/portal/src/stream.rs
+index 28e969d..c0ebb2e 100644
+--- a/portal/src/stream.rs
++++ b/portal/src/stream.rs
+@@ -91,6 +91,7 @@ pub(crate) struct Buffer {
+     pub reset_by_peer: bool,
+     /// The application let the stream go: whatever of the peer's half arrives counts as read.
+     pub discard: bool,
++    pub priority: i32,
+     reader: Option<Waker>,
+     writer: Option<Waker>,
+ }
+@@ -520,6 +521,13 @@ impl PortalStream {
+         self.streams.notify.notify_one();
+     }
+ 
++    /// Sends this side's half ahead of streams of lower priority: 0 unless set.
++    pub fn set_priority(&self, priority: i32) {
++        if let Some(buffer) = self.streams.lock().streams.get_mut(&self.id) {
++            buffer.priority = priority;
++        }
++    }
++
+     /// The code the peer reset the stream with, if it did.
+     pub fn reset_by_peer(&self) -> Option<u64> {
+         let book = self.streams.lock();
+diff --git a/portal/src/testing.rs b/portal/src/testing.rs
+index 916a1bb..f25e016 100644
+--- a/portal/src/testing.rs
++++ b/portal/src/testing.rs
+@@ -83,9 +83,30 @@ pub struct Network(Arc<Fabric>);
+ 
+ struct Fabric {
+     latency: Duration,
++    shape: Mutex<Option<Shape>>,
++    links: Mutex<HashMap<SocketAddr, Link>>,
+     bound: Mutex<Bound>,
+ }
+ 
++/// Quinn's `send_window`, where a measurement sets one.
++pub static SEND_WINDOW: Mutex<Option<u64>> = Mutex::new(None);
++
++/// A slow link, each way: its rate, what its queue holds, how long a datagram then takes, and
++/// how many in a thousand are lost.
++#[derive(Clone, Copy, Debug)]
++pub struct Shape {
++    pub bytes_per_second: u64,
++    pub queue_bytes: u64,
++    pub latency: Duration,
++    pub lost_per_mille: u64,
++    pub seed: u64,
++}
++
++struct Link {
++    free: Instant,
++    random: u64,
++}
++
+ /// The sockets bound on a network, by address; an unspecified address holds its port on every
+ /// address of its family.
+ struct Bound {
+@@ -105,6 +126,8 @@ impl Network {
+     pub fn with_latency(latency: Duration) -> Self {
+         Self(Arc::new(Fabric {
+             latency,
++            shape: Mutex::new(None),
++            links: Mutex::new(HashMap::new()),
+             bound: Mutex::new(Bound {
+                 sockets: HashMap::new(),
+                 next_port: EPHEMERAL,
+@@ -145,6 +168,39 @@ impl Network {
+         })
+     }
+ 
++    /// Shapes what the network carries from now.
++    pub fn shape(&self, shape: Shape) {
++        *self.0.shape.lock().expect("lock") = Some(shape);
++    }
++
++    /// When a datagram sent now arrives, or none if the link drops it.
++    fn arrival(&self, destination: SocketAddr, bytes: usize) -> Option<Instant> {
++        let now = Instant::now();
++        let Some(shape) = *self.0.shape.lock().expect("lock") else {
++            return Some(now + self.0.latency);
++        };
++        let mut links = self.0.links.lock().expect("lock");
++        let link = links.entry(destination).or_insert(Link {
++            free: now,
++            random: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(shape.seed) ^ u64::from(destination.port()),
++        });
++        link.random ^= link.random << 13;
++        link.random ^= link.random >> 7;
++        link.random ^= link.random << 17;
++        if link.random % 1000 < shape.lost_per_mille {
++            return None;
++        }
++        let time = |bytes: u64| {
++            Duration::from_nanos(bytes.saturating_mul(1_000_000_000) / shape.bytes_per_second)
++        };
++        let start = link.free.max(now);
++        if start - now > time(shape.queue_bytes) {
++            return None;
++        }
++        link.free = start + time(bytes as u64 + 28);
++        Some(link.free + shape.latency)
++    }
++
+     /// Carries `contents` from `source` to the socket bound at `destination`, if one is.
+     fn carry(&self, source: SocketAddr, destination: SocketAddr, contents: &[u8]) {
+         let inbox = {
+@@ -154,9 +210,11 @@ impl Network {
+                 .iter()
+                 .find_map(|address| bound.sockets.get(address).and_then(Weak::upgrade))
+         };
+-        if let Some(inbox) = inbox {
++        if let Some(inbox) = inbox
++            && let Some(at) = self.arrival(destination, contents.len())
++        {
+             inbox.deliver(Datagram {
+-                at: Instant::now() + self.0.latency,
++                at,
+                 bytes: contents.to_vec(),
+                 source,
+                 destination: destination.ip(),
+diff --git a/portal/src/transport.rs b/portal/src/transport.rs
+index 523550e..f273c07 100644
+--- a/portal/src/transport.rs
++++ b/portal/src/transport.rs
+@@ -65,6 +65,10 @@ fn transport(idle_timeout: Duration, keep_alive: bool) -> Arc<TransportConfig> {
+ 
+ fn transport_config(idle_timeout: Duration, keep_alive: bool) -> TransportConfig {
+     let mut transport = TransportConfig::default();
++    #[cfg(feature = "testing")]
++    if let Some(window) = *crate::testing::SEND_WINDOW.lock().expect("lock") {
++        transport.send_window(window);
++    }
+     transport.max_idle_timeout(Some(
+         IdleTimeout::try_from(idle_timeout).unwrap_or(IdleTimeout::from(VarInt::MAX)),
+     ));

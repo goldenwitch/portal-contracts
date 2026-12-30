@@ -1,0 +1,34 @@
+--- x/Cargo.toml	2006-07-24 01:21:28.000000000 +0000
++++ x/Cargo.toml	2026-12-30 17:38:55.917853723 +0000
+@@ -64,7 +64,7 @@
+ 
+ [dependencies.tokio]
+ version = "1"
+-features = ["io-util"]
++features = ["io-util", "rt"]
+ default-features = false
+ 
+ [dependencies.tokio-util]
+--- x/src/lib.rs	2006-07-24 01:21:28.000000000 +0000
++++ x/src/lib.rs	2026-12-30 17:38:55.917751893 +0000
+@@ -456,12 +456,20 @@
+     }
+ }
+ 
++tokio::task_local! {
++    /// The priority of what the running task sends.
++    pub static PRIORITY: i32;
++}
++
+ impl<B> quic::SendStream<B> for SendStream<B>
+ where
+     B: Buf,
+ {
+     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
+     fn poll_ready(&mut self, cx: &mut task::Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
++        if let Ok(priority) = PRIORITY.try_with(|p| *p) {
++            let _ = self.stream.set_priority(priority);
++        }
+         if let Some(ref mut data) = self.writing {
+             while data.has_remaining() {
+                 let stream = Pin::new(&mut self.stream);

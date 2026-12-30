@@ -1,0 +1,20 @@
+# An application of the shape that the measurements are about: conversations of a few bytes, a
+# picture that is drawn again and again, and long transfers. The desk sends all that is long.
+
+kind stop = desk:Stop(number u64) stopping
+stopping = machine:Stopped
+limit stop 22
+
+kind look = desk:Look(name text 64) looking
+looking = machine:Seen
+limit look 16
+
+kind view = machine:Show drawing
+drawing = desk:Tile(data bytes 32768) drawing / desk:Drawn viewing
+viewing = machine:Next drawing / machine:Leave
+limit view 1
+
+kind copy = machine:Copy(name text 64) copying
+copying = desk:Data(data bytes 8192) copying / desk:Copied
+limit copy 16
+pace copy desk 256

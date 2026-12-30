@@ -10,6 +10,7 @@ members = [
     "examples/store",
     "contracts-portal",
 ]
+exclude = ["prototypes"]
 resolver = "2"
 
 [workspace.package]

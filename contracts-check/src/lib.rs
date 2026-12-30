@@ -20,6 +20,7 @@ mod canonical;
 mod encoding;
 mod graph;
 pub mod notation;
+mod room;
 mod session;
 
 use alloc::{string::String, vec::Vec};
