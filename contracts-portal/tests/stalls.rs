@@ -240,3 +240,78 @@ async fn a_cancel_waits_only_for_the_frame_being_written() {
     .await;
     assert!(taken < 70, "{taken} messages came before the cancel");
 }
+
+const ASKS: &str = "\
+kind ask = asker:Ask answering
+answering = answerer:Answer
+limit ask 40
+kind news = asker:Start telling
+telling = answerer:Item(x bytes 1000) telling / answerer:Last
+limit news 1
+";
+
+/// So what each task does for a change follows from the change, and not from what is open.
+#[tokio::test(start_paused = true)]
+async fn a_change_in_one_conversation_tells_of_no_other() {
+    let (asker, answerer) = start(ASKS, "asker", "answerer", Settings::default()).await;
+    asker.follow();
+    for _ in 0..20 {
+        asker.open("ask", "Ask", vec![]).expect("open");
+    }
+    let news = asker.open("news", "Start", vec![]).expect("open");
+    idle().await;
+    assert_eq!(asker.take_changed().len(), 21);
+
+    answerer
+        .send(peer(news), "Item", vec![vec![0; 1000]])
+        .expect("send");
+    idle().await;
+    assert_eq!(asker.take_changed().into_iter().collect::<Vec<_>>(), [news]);
+    idle().await;
+    assert!(asker.take_changed().is_empty());
+}
+
+/// Each conversation that stops counting lets one in, and closing lets the rest know.
+#[tokio::test(start_paused = true)]
+async fn openings_that_wait_for_room_each_get_it_in_turn() {
+    let text = "kind ask = asker:Ask answering\nanswering = answerer:Answer\nlimit ask 2\n";
+    let (asker, answerer) = start(text, "asker", "answerer", Settings::default()).await;
+    let (asker, opened) = (std::sync::Arc::new(asker), tokio::sync::mpsc::channel(100));
+    let (told, mut opened) = opened;
+    for _ in 0..12 {
+        let (asker, told) = (asker.clone(), told.clone());
+        tokio::spawn(async move {
+            let open = || match asker.open("ask", "Ask", vec![]) {
+                Err(Refusal::AtLimit(_)) => None,
+                opened => Some(opened),
+            };
+            let _ = told.send(asker.when_room("ask", open).await).await;
+        });
+    }
+    for _ in 0..10 {
+        let id = within(opened.recv()).await.expect("told").expect("opened");
+        idle().await;
+        while answerer.journal(peer(id)).is_some() {}
+        answerer.send(peer(id), "Answer", vec![]).expect("answer");
+        while answerer.journal(peer(id)).is_some() {}
+        idle().await;
+        while asker.journal(id).is_some() {}
+        idle().await;
+    }
+    // Two are open now, and none waits.
+    for _ in 0..2 {
+        within(opened.recv()).await.expect("told").expect("opened");
+    }
+    let waits = asker.when_room("ask", || match asker.open("ask", "Ask", vec![]) {
+        Err(Refusal::AtLimit(_)) => None,
+        opened => Some(opened),
+    });
+    let (refused, ()) = within(async {
+        tokio::join!(waits, async {
+            idle().await;
+            asker.close();
+        })
+    })
+    .await;
+    assert_eq!(refused, Err(Refusal::Closed));
+}

@@ -15,7 +15,7 @@
 pub mod memory;
 mod portal_session;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -25,13 +25,13 @@ use std::task::{Context, Poll};
 use contracts::check::{self, Session as Settings, Unbounded, Unfit};
 use contracts::wire::{Decoder, encode, longest_frame};
 use contracts::{
-    Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
-    Stream as Named, Who,
+    Contract, ConversationId, Engine, Entry, FRAGMENT, Granting, Out, Refusal, SessionViolation,
+    Side, Stream as Named, Who,
 };
 use portal::manifest::{self, Manifest};
 use portal::{Extension, Extensions, NotStarted, Portal};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 /// The code a stream is reset with when its conversation ends as a violation, as the
 /// specification gives it (`spec/conversations.md`).
@@ -200,9 +200,11 @@ struct State {
     decoders: HashMap<Named, Decoder>,
     /// The writer of each conversation's stream.
     writers: HashMap<ConversationId, mpsc::UnboundedSender<Command>>,
-    /// The conversations whose writer has a frame that it has not finished writing. Each takes one
-    /// at a time, so what waits for a stream's window waits in the engine.
-    writing: HashSet<ConversationId>,
+    /// What each conversation's reader waits on: told when something happened to its conversation.
+    readers: HashMap<ConversationId, Arc<Notify>>,
+    /// The conversations that something happened to since [`Contracted::take_changed`] was last
+    /// called, once [`Contracted::follow`] was.
+    followed: Option<BTreeSet<ConversationId>>,
     /// The violations of the session this side found.
     violations: Vec<SessionViolation>,
     longest: u64,
@@ -218,13 +220,14 @@ impl State {
             self.violations.push(problem);
         }
         self.writers.remove(&id);
-        self.writing.remove(&id);
     }
 }
 
 struct Shared {
     state: Mutex<State>,
     changed: watch::Sender<u64>,
+    /// For each kind, what an opening that waits for room in it waits on.
+    rooms: HashMap<String, Notify>,
 }
 
 impl Shared {
@@ -232,7 +235,29 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Tells each task what concerns it of what changed: the reader of each conversation that
+    /// something happened to, one opening for each conversation that stopped counting, and those
+    /// that watch the side as a whole.
     fn bump(&self) {
+        let (freed, over) = {
+            let mut state = self.lock();
+            let changed = state.engine.take_changed();
+            for reader in changed.iter().filter_map(|id| state.readers.get(id)) {
+                reader.notify_one();
+            }
+            if let Some(followed) = &mut state.followed {
+                followed.extend(changed);
+            }
+            (state.engine.take_freed(), !state.engine.takes_openings())
+        };
+        for kind in freed {
+            self.rooms[&kind].notify_one();
+        }
+        if over {
+            for room in self.rooms.values() {
+                room.notify_waiters();
+            }
+        }
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
@@ -385,6 +410,11 @@ impl<S: Session> Contracted<S> {
             .map_err(StartError::Unbounded)?;
         session.started().await.map_err(StartError::NotStarted)?;
         let longest = longest_frame(&contract);
+        let rooms = contract
+            .kinds()
+            .iter()
+            .map(|kind| (kind.name().to_owned(), Notify::new()))
+            .collect();
         let mut engine = Engine::new(contract, side);
         engine.set_session(settings);
         let session = Arc::new(session);
@@ -395,12 +425,14 @@ impl<S: Session> Contracted<S> {
                 engine,
                 decoders: HashMap::new(),
                 writers: HashMap::new(),
-                writing: HashSet::new(),
+                readers: HashMap::new(),
+                followed: None,
                 violations: Vec::new(),
                 longest,
                 let_go_peer_control: None,
             }),
             changed,
+            rooms,
         });
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         tokio::spawn(write(
@@ -529,8 +561,7 @@ impl<S: Session> Contracted<S> {
     /// [`Engine::has_unwritten`] says.
     #[must_use]
     pub fn has_unwritten(&self, id: ConversationId) -> bool {
-        let state = self.shared.lock();
-        state.writing.contains(&id) || state.engine.has_unwritten(id)
+        self.shared.lock().engine.has_unwritten(id)
     }
 
     /// The side of the contract this side holds.
@@ -597,6 +628,13 @@ impl<S: Session> Contracted<S> {
         self.shared.lock().engine.awaiting_me()
     }
 
+    /// The state a conversation is in, where it is this side's move and the peer's credit allows a
+    /// message, as [`Engine::awaits_me`] says.
+    #[must_use]
+    pub fn awaits_me(&self, id: ConversationId) -> Option<usize> {
+        self.shared.lock().engine.awaits_me(id)
+    }
+
     /// Whether a conversation is open.
     #[must_use]
     pub fn is_open(&self, id: ConversationId) -> bool {
@@ -620,6 +658,46 @@ impl<S: Session> Contracted<S> {
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.shared.changed.subscribe()
+    }
+
+    /// Keeps, from now, which conversations something happens to, for
+    /// [`Contracted::take_changed`]: at first every one there is.
+    pub fn follow(&self) {
+        let mut state = self.shared.lock();
+        let held = state.engine.held_ids();
+        state.followed.get_or_insert_default().extend(held);
+    }
+
+    /// The conversations that something happened to since the last call, once
+    /// [`Contracted::follow`] was called. One that does its work for only these does no more the
+    /// more conversations are open. A change is there before [`Contracted::subscribe`] tells of
+    /// it.
+    #[must_use]
+    pub fn take_changed(&self) -> BTreeSet<ConversationId> {
+        let mut state = self.shared.lock();
+        state
+            .followed
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Does `open` until it gives something, trying again as conversations of `kind` stop
+    /// counting against its limit, or this side takes no more openings.
+    pub async fn when_room<T>(&self, kind: &str, mut open: impl FnMut() -> Option<T>) -> T {
+        // The contract has no such kind: nothing makes room in it.
+        let none = Notify::new();
+        let room = self.shared.rooms.get(kind).unwrap_or(&none);
+        loop {
+            // It waits from before it tries, so that room made meanwhile is not missed.
+            let freed = room.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            if let Some(opened) = open() {
+                return opened;
+            }
+            freed.await;
+        }
     }
 
     /// Waits until `reached` holds of the engine, checking it after each change.
@@ -656,19 +734,32 @@ async fn drive<S: Session>(
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let (outs, news): (Vec<Out>, bool) = {
+        let (outs, news): (Vec<Todo>, bool) = {
             let mut state = shared.lock();
-            let State {
-                engine, writing, ..
-            } = &mut *state;
+            // Each conversation's writer takes a little at a time, so what waits for a stream's
+            // window waits in the engine. Small frames go together, up to about the size of a
+            // large one.
             let mut outs = Vec::new();
-            while let Some(out) = engine.transmit_to(|id| !writing.contains(&id)) {
-                if let Out::Frame(Named::Conversation(id), _) = out {
-                    writing.insert(id);
-                }
-                outs.push(out);
+            while let Some(out) = state.engine.transmit_in_turn() {
+                outs.push(match out {
+                    Out::Frame(stream, frame) => {
+                        let mut bytes = Vec::new();
+                        encode(&frame, &mut bytes);
+                        while let Named::Conversation(id) = stream
+                            && bytes.len() < FRAGMENT
+                            && let Some(frame) = state.engine.transmit_with_it(id)
+                        {
+                            encode(&frame, &mut bytes);
+                        }
+                        Todo::Write(stream, bytes)
+                    }
+                    Out::Finish(id) => Todo::Let(id, Command::Finish),
+                    Out::Reset(id) => Todo::Let(id, Command::Reset),
+                    Out::CloseSession => Todo::CloseSession,
+                });
             }
-            (outs, state.engine.take_news())
+            let news = state.engine.take_news() || state.engine.has_changed();
+            (outs, news)
         };
         // Taking the output can change more than the output: a conversation let go, even one
         // with nothing to write, can admit an opening that waited, or settle. The other tasks are
@@ -695,7 +786,6 @@ async fn drive<S: Session>(
     }
     state.engine.lose();
     state.writers.clear();
-    state.writing.clear();
     drop(state);
     shared.bump();
 }
@@ -722,46 +812,47 @@ fn writer_of(
     Some(tx)
 }
 
+/// What is to be done on the session's streams.
+enum Todo {
+    Write(Named, Vec<u8>),
+    /// Finish or reset a conversation's stream.
+    Let(ConversationId, Command),
+    CloseSession,
+}
+
 fn dispatch<S: Session>(
     shared: &Arc<Shared>,
     session: &Arc<S>,
     control: &mpsc::UnboundedSender<Command>,
     open: &Opener,
-    out: Out,
+    todo: Todo,
 ) {
-    match out {
-        Out::Frame(stream, frame) => {
-            let mut bytes = Vec::new();
-            encode(&frame, &mut bytes);
+    match todo {
+        Todo::Write(stream, bytes) => {
             let mut state = shared.lock();
             let writer = match stream {
                 Named::Control => control.clone(),
                 Named::Conversation(id) => match writer_of(&mut state, open, id) {
                     Some(writer) => writer,
                     None => {
-                        state.writing.remove(&id);
+                        state.engine.written(id);
                         return;
                     }
                 },
             };
             let _ = writer.send(Command::Write(bytes));
         }
-        Out::Finish(id) | Out::Reset(id) => {
-            let command = if matches!(out, Out::Finish(_)) {
-                Command::Finish
-            } else {
-                Command::Reset
-            };
+        Todo::Let(id, command) => {
             let mut state = shared.lock();
             // A reset can be the first thing on a stream of this side's: it is opened, then reset.
-            if matches!(out, Out::Reset(_)) {
+            if matches!(command, Command::Reset) {
                 let _ = writer_of(&mut state, open, id);
             }
             if let Some(writer) = state.writers.remove(&id) {
                 let _ = writer.send(command);
             }
         }
-        Out::CloseSession => {
+        Todo::CloseSession => {
             // Each side's control stream is done once both let it go, which the session needs
             // before it can end with every stream done.
             let _ = control.send(Command::Finish);
@@ -856,7 +947,7 @@ async fn write<T: Stream>(
                 match write_or_reset(&mut stream, &bytes, &mut commands, &mut waiting).await {
                     Written::All => {
                         if let Some(id) = id {
-                            shared.lock().writing.remove(&id);
+                            shared.lock().engine.written(id);
                             shared.bump();
                         }
                         continue;
@@ -889,7 +980,7 @@ async fn write<T: Stream>(
             Ended::Reset => state.peer_reset(id),
             Ended::Unfinished => {}
         }
-        state.writing.remove(&id);
+        state.engine.written(id);
         drop(state);
         shared.bump();
         return;
@@ -939,7 +1030,7 @@ async fn read<T: Stream>(
     mut stream: Shareable<T>,
     mut first: bool,
 ) {
-    let mut changes = shared.changed.subscribe();
+    let changed = Arc::new(Notify::new());
     let mut buffer = vec![0u8; READ];
     // A peer's reset ends the conversation at once, so it is watched for while the stream is not
     // being read, too.
@@ -951,11 +1042,12 @@ async fn read<T: Stream>(
         let mut state = shared.lock();
         let longest = state.longest;
         state.decoders.insert(named, Decoder::new(longest));
+        if let Named::Conversation(id) = named {
+            state.readers.insert(id, changed.clone());
+        }
     }
+    let _reader = Reader(&shared, named);
     loop {
-        // Changes from here on are seen by the wait below, so none made after the engine is
-        // looked at is missed.
-        changes.borrow_and_update();
         let (fed, want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);
@@ -1007,7 +1099,9 @@ async fn read<T: Stream>(
                 }
             };
             tokio::select! {
-                changed = changes.changed() => if changed.is_err() { return },
+                // One change is kept for the next wait, so none made after the engine is looked at is
+                // missed.
+                () = changed.notified() => {}
                 () = ended => {
                     ending = None;
                     let reset = stream.lock().as_ref().and_then(Stream::reset_by_peer);
@@ -1070,7 +1164,18 @@ async fn read<T: Stream>(
                     return;
                 }
             },
-            changed = changes.changed() => if changed.is_err() { return },
+            () = changed.notified() => {}
+        }
+    }
+}
+
+/// A reader's place among those told of changes, for as long as it reads.
+struct Reader<'a>(&'a Shared, Named);
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Named::Conversation(id) = self.1 {
+            self.0.lock().readers.remove(&id);
         }
     }
 }

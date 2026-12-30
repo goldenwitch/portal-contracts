@@ -262,6 +262,12 @@ impl World {
                 let _ = self.engines[s].cancel(id, reason);
             }
         }
+        for engine in &mut self.engines {
+            assert!(engine.is_filed(), "{engine:?}");
+            // What the adapter takes after each change.
+            engine.take_changed();
+            engine.take_freed();
+        }
     }
 }
 

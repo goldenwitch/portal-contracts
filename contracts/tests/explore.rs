@@ -613,7 +613,14 @@ impl Explorer {
         for event in events {
             let mut next = world.clone();
             trace.push(format!("{event:?}"));
-            match next.apply(&event) {
+            let applied = next.apply(&event);
+            for engine in &mut next.engines {
+                assert!(engine.is_filed(), "{engine:?}");
+                // What the adapter takes after each change.
+                engine.take_changed();
+                engine.take_freed();
+            }
+            match applied {
                 Ok(()) => self.walk(&next, trace),
                 Err(problem) => self.record(problem, trace),
             }

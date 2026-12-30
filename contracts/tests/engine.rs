@@ -1049,3 +1049,43 @@ fn a_conversation_ended_here_reads_on_to_discard_what_still_arrives() {
         "an ended conversation reads on, to discard"
     );
 }
+
+#[test]
+fn what_is_given_in_turn_waits_until_the_last_was_written() {
+    let mut link = link();
+    let id = link
+        .a
+        .open("run_command", "Run", vec![b"ls".to_vec()])
+        .expect("open");
+    link.run();
+    let id = peer(id);
+    for line in [b"1", b"2", b"3"] {
+        link.b
+            .send(id, "Stdout", vec![line.to_vec()])
+            .expect("Stdout");
+    }
+    let first = message(None, "Stdout", &[b"1"]);
+    let given = link.b.transmit_in_turn();
+    assert_eq!(
+        given,
+        Some(Out::Frame(Stream::Conversation(id), first[0].clone()))
+    );
+    assert_eq!(
+        link.b.transmit_in_turn(),
+        None,
+        "the first is being written"
+    );
+    // Another can be written with it, and what is left can still be dropped.
+    assert_eq!(link.b.transmit_with_it(id), Some(first[1].clone()));
+    assert!(link.b.has_unwritten(id));
+    link.b.written(id);
+    assert_eq!(
+        link.b.transmit_with_it(id),
+        None,
+        "nothing is being written"
+    );
+    link.b.abandon(id).expect("abandon");
+    assert_eq!(link.b.transmit_in_turn(), Some(Out::Reset(id)));
+    assert_eq!(link.b.transmit_in_turn(), None);
+    assert!(!link.b.has_unwritten(id));
+}

@@ -3,7 +3,7 @@
 //! behaviors bound to what it records, and asks each source for a message when its conversation
 //! is in its states and its pacing allows one.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -70,6 +70,10 @@ struct Conversation<C> {
     ending: Option<JoinHandle<()>>,
     /// Its context could not be made, so it starts no behavior.
     failed: bool,
+    /// Where each window is given its entries, by its label and its place among those bound to
+    /// the label. Dropping it, as the conversation ends, gives what the window holds to one more
+    /// run.
+    windows: HashMap<(String, usize), mpsc::UnboundedSender<Message>>,
 }
 
 impl<C> Conversation<C> {
@@ -84,20 +88,17 @@ impl<C> Conversation<C> {
             ended: false,
             ending: None,
             failed: false,
+            windows: HashMap::new(),
         }
     }
 }
 
-/// A window of a conversation: the conversation, the label, and the window's place among those
-/// bound to the label.
-type WindowKey = (ConversationId, String, usize);
-
 struct Driver<C> {
     bindings: Bindings<C>,
     conversations: HashMap<ConversationId, Conversation<C>>,
-    /// Where each window of an open conversation is given its entries. Dropping it, as the
-    /// conversation ends, gives what the window holds to one more run.
-    windows: HashMap<WindowKey, mpsc::UnboundedSender<Message>>,
+    /// The conversations that a source, a behavior or an action has done something for since the
+    /// last step, which goes through these and those that changed.
+    due: BTreeSet<ConversationId>,
     /// Told of each behavior of a conversation taken in order that finishes.
     finished: mpsc::UnboundedSender<ConversationId>,
 }
@@ -115,7 +116,13 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         side: &Arc<Contracted<S>>,
         answers: &mpsc::UnboundedSender<Returned>,
     ) {
-        for id in side.journaled() {
+        let mut due = std::mem::take(&mut self.due);
+        due.extend(side.take_changed());
+        let over = side.is_finished();
+        if over {
+            due.extend(self.conversations.keys());
+        }
+        for &id in &due {
             // Its kind is read before its entries are taken: once its last is, the engine lets it
             // go as soon as its stream is done, which another thread can see to at any moment.
             let Some(kind) = side.kind_of(id) else {
@@ -144,11 +151,14 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         // One that ended and waits to settle, but that the engine has let go without settling
         // (its stream reset after its end), or whose session is over, will not settle.
-        let over = side.is_finished();
-        self.conversations
-            .retain(|id, c| !c.ended || (!over && side.kind_of(*id).is_some()));
-        for (id, state) in side.awaiting_me() {
-            self.ask(side, answers, id, state);
+        for id in due {
+            let ended = self.conversations.get(&id).is_some_and(|c| c.ended);
+            if ended && (over || side.kind_of(id).is_none()) {
+                self.conversations.remove(&id);
+            }
+            if let Some(state) = side.awaits_me(id) {
+                self.ask(side, answers, id, state);
+            }
         }
     }
 
@@ -191,6 +201,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         {
             awaiter.wanted = true;
         }
+        self.due.insert(id);
     }
 
     /// Gives an entry to the action awaiting its conversation, if it still awaits.
@@ -210,6 +221,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.running = conversation.running.saturating_sub(1);
         }
+        self.due.insert(id);
     }
 
     fn entry<S: Session>(
@@ -312,7 +324,6 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             Position::Lost => End::Lost,
         };
         let settles = matches!(end, End::Finished(_) | End::Cancelled { .. });
-        self.windows.retain(|key, _| key.0 != id);
         if awaited {
             self.give(id, Taken::End(end.clone()));
         }
@@ -343,6 +354,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         let conversation = self.conversations.get_mut(&id).expect("held");
         conversation.slot = None;
+        conversation.windows.clear();
         conversation.ended = true;
         conversation.ending = ending;
         if !wait {
@@ -358,10 +370,10 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             .get(&message.label)
             .cloned()
             .unwrap_or_default();
+        let windows = &mut self.conversations.get_mut(&id).expect("held").windows;
         for (index, (window, behavior)) in bound.into_iter().enumerate() {
-            let to = self
-                .windows
-                .entry((id, message.label.clone(), index))
+            let to = windows
+                .entry((message.label.clone(), index))
                 .or_insert_with(|| {
                     let (to, entries) = mpsc::unbounded_channel();
                     tokio::spawn(run_window(window, behavior, context.clone(), entries));
@@ -519,6 +531,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             slot.asking = None;
             slot.source = Some(Made::Ready(returned.source));
         }
+        self.due.insert(returned.id);
     }
 }
 
@@ -738,12 +751,13 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
                 side.learn_settled(name).expect("a kind");
             }
         }
+        side.follow();
         let side = Arc::new(side);
         let (behavior_finished, behaviors_finished) = mpsc::unbounded_channel();
         let driver = Arc::new(Mutex::new(Driver {
             bindings,
             conversations: HashMap::new(),
-            windows: HashMap::new(),
+            due: BTreeSet::new(),
             finished: behavior_finished,
         }));
         let (done, finished) = watch::channel(false);
@@ -801,18 +815,15 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
         context: C,
         awaited: bool,
     ) -> Result<(ConversationId, Option<Awaiting>), Refusal> {
-        let mut changes = self.side.subscribe();
         let mut context = Some(context);
-        loop {
-            changes.borrow_and_update();
-            match self.try_open(kind, &message, &mut context, awaited) {
-                Err(Refusal::AtLimit(_)) => {}
-                opened => return opened,
-            }
-            if changes.changed().await.is_err() {
-                return Err(Refusal::SessionOver);
-            }
-        }
+        self.side
+            .when_room(kind, || {
+                match self.try_open(kind, &message, &mut context, awaited) {
+                    Err(Refusal::AtLimit(_)) => None,
+                    opened => Some(opened),
+                }
+            })
+            .await
     }
 
     /// Opens a conversation of `kind` with its first message, and `context`, which each of its
