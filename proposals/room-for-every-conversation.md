@@ -12,7 +12,8 @@ side's application not yet read. When long transfers have filled it, nothing els
 
 - **The lines go stale, and the build can't tell.** A line is needed only if the window can fill, which depends on the
   community. Portal Rescue's contract has 57 lines, and any of them can be needed in a window of 32 MiB. In one of 64
-  MiB none is. In Portal's default window, neither line in the [quick start](../docs/quick-start.md) is.
+  MiB none is. In Portal's default window, neither of the two that the quick
+  start had is.
 - **The kind above can still be stopped.** A side opens its streams in order. When precedence holds back the opening of a
   kind below, every opening after it waits too, and that can be the kind above
   ([test](https://github.com/goldenwitch/portal-contracts/blob/13b532f/contracts/tests/held_opening.rs)).
@@ -161,9 +162,11 @@ effect.
 
 ## What it costs
 
-- **A larger window.** Rescue's goes from 32 MiB to 60. Portal allocates none of it ahead, but each computer has to be able
-  to hold it, for as long as an application doesn't read: up to 60 MiB on the desk, and 39 on the machine.
-- **Fewer contracts fit the default window.** Portal Remote's is one that no longer does.
+- **More memory at the most.** Rescue's window goes from 32 MiB to 60. While neither application reads, its desk holds up
+  to 60 MiB of what the machine sent, and keeps 39 of its own until the machine has read them. The machine holds the same
+  the other way round, so each can hold 99 MiB, besides what QUIC and the library hold. None of it is allocated ahead.
+- **Some contracts don't fit Portal's default window.** It is short by 1.1 MiB for Portal Remote's. An application gives
+  its community the settings its whole contract needs.
 - **A new encoding.** A kind no longer lists the kinds below it, so each community is minted again.
 
 ## What changes

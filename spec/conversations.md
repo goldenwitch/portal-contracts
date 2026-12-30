@@ -400,9 +400,10 @@ state 0. The 14 bytes are the control stream's `Close` and `Fatal`.
 
 So a side whose peer keeps to the contract never waits for room in the session
 window. A message or a `Credit` of the peer's shows that the peer has read what
-this side sent before what it answers. Portal acknowledges what was read before
-it sends what was written on that stream after, so those bytes are no longer
-held. A conversation is counted until its last byte is acknowledged
+this side sent before what it answers. Portal's implementation acknowledges what
+was read before it sends what was written on that stream after, so those bytes are
+no longer held. Over a Portal that did not, a side could wait for an
+acknowledgement on its way, and not for the peer's application. A conversation is counted until its last byte is acknowledged
 ([*Limits*](#limits)). A peer that grants credit for messages it has not read can
 bring a side past $`\mathrm{ahead}`$, and hold back the side's other
 conversations with it, as it can by not answering them. What the side holds is

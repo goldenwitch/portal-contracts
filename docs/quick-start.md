@@ -228,9 +228,12 @@ std::fs::write("portal.key", &*key.to_file())?;
 ```
 
 `session` gives the community the streams and the room in its window that the
-contract needs. Or with Portal's CLI, `portal-cli mint`, from a community source whose
+contract needs. A side doesn't start in a community that gives it less.
+
+Portal's CLI mints one too. `portal-cli mint` takes a community source, whose
 `[extensions]` table holds the contract's encoding, `store::contract().bytes()`,
-in lowercase hexadecimal, then `portal-cli mint-key` for the group:
+in lowercase hexadecimal, and whose `[session]` table has the settings. Then
+`portal-cli mint-key` is for the group:
 
 ```toml
 [extensions]

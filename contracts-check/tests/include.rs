@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use contracts_check::notation::{Included, compile, compile_including};
-use contracts_check::{Contract, Problem, Session, Side, read};
+use contracts_check::{Contract, Problem, Side, read};
 
 /// A viewer sees a screen, and types into it. Its labels put `shown` at side 0.
 const REMOTE: &str = "\
@@ -137,29 +137,22 @@ fn either_side_settles_both() {
 }
 
 #[test]
-fn an_included_kind_needs_the_room_it_needs_alone_and_its_longer_names() {
-    let session = Session::default();
+fn an_included_kind_holds_what_it_holds_alone_and_its_longer_names() {
     let given = remote();
     let alone = &given["remote"].contract;
-    let whole = compile_including(
-        "include remote desk viewer\nkind z = machine:Z\nlimit z 1\n",
-        &given,
-    )
-    .expect("the whole");
-    let whole = whole.contract();
-    for kind in alone.kinds() {
-        let inner = whole
-            .kind(&format!("remote.{}", kind.name()))
-            .expect("the kind");
-        for side in Side::BOTH {
-            let (within, by_itself) = (
-                whole.holds(inner, side, &session),
-                alone.holds(kind, side, &session),
-            );
-            assert!(within >= by_itself, "{}", kind.name());
-        }
+    let whole = compile_including(APP, &given).expect("the whole");
+    let ahead = |contract: &Contract, kind: &str, side| {
+        let kind = contract.kind(kind).expect("the kind");
+        contract.ahead(kind, side).expect("a number")
+    };
+    // `shown` is side 0 of each. An opening names the kind and the message, and an answer the
+    // message, each with `remote.` before it.
+    for (side, longer) in [(Side::Zero, 7), (Side::One, 14)] {
+        assert_eq!(
+            ahead(whole.contract(), "remote.input", side),
+            ahead(alone, "input", side) + longer
+        );
     }
-    assert!(whole.room(Side::Zero, &session) > alone.room(Side::Zero, &session));
 }
 
 #[test]

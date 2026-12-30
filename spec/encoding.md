@@ -30,7 +30,6 @@ kind     = Text(name) U32(n) state{n}
            Opt(U32(reason)) Opt(U32(reason))   ; side 0 and side 1 may cancel
            Opt(U32(credit)) Opt(U32(credit))   ; side 0 and side 1 are paced
            U32(most)                           ; the kind's limit
-           U32(b) U32(below){b}                ; kinds directly below this one
 
 state      = U32(c) transition{c}
 transition = U32(message) U32(to)
@@ -40,9 +39,8 @@ Opt(x)   = U8(0) / U8(1) x
 
 `x{n}` is `n` encodings of `x`, one after another, and `[x]` is `x` or no
 bytes at all. A `message` in a
-`transition` is an index into the contract's messages, `to` is an index into
-its kind's states, and `below` is an index into the contract's kinds, each
-counted from 0.
+`transition` is an index into the contract's messages, and `to` is an index into
+its kind's states, each counted from 0.
 
 - A reader MUST consume the whole input, and MUST refuse an input that ends
   early, has bytes after the contract, or has an index out of range, a `U8`
