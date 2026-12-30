@@ -289,8 +289,32 @@ name = "contracts-portal"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "contracts-behaviors",
+ "contracts-screen-tests",
+ "contracts-typed-tests",
  "portal",
  "portal-dropspot",
+ "tokio",
+]
+
+[[package]]
+name = "contracts-recorder-tests"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
+ "contracts-screen-tests",
+ "tokio",
+]
+
+[[package]]
+name = "contracts-screen-tests"
+version = "0.1.0"
+dependencies = [
+ "contracts-behaviors",
+ "contracts-build",
+ "contracts-portal",
  "tokio",
 ]
 
@@ -301,6 +325,8 @@ dependencies = [
  "contracts-behaviors",
  "contracts-build",
  "contracts-portal",
+ "contracts-recorder-tests",
+ "contracts-screen-tests",
  "tokio",
 ]
 
@@ -791,7 +817,7 @@ dependencies = [
 [[package]]
 name = "portal"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?rev=505f3ea39a5559ef6d4e6fbdc3f6129588af7962#505f3ea39a5559ef6d4e6fbdc3f6129588af7962"
+source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -809,7 +835,7 @@ dependencies = [
 [[package]]
 name = "portal-core"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?rev=505f3ea39a5559ef6d4e6fbdc3f6129588af7962#505f3ea39a5559ef6d4e6fbdc3f6129588af7962"
+source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -823,7 +849,7 @@ dependencies = [
 [[package]]
 name = "portal-dropspot"
 version = "0.1.0"
-source = "git+https://github.com/goldenwitch/portal?rev=505f3ea39a5559ef6d4e6fbdc3f6129588af7962#505f3ea39a5559ef6d4e6fbdc3f6129588af7962"
+source = "git+https://github.com/goldenwitch/portal?branch=main#1606ba74aae04d9d71e1ad4c619ef566f45333a7"
 dependencies = [
  "bytes",
  "clap",

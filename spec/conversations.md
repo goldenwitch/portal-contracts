@@ -11,10 +11,13 @@ conversation's journal records.
 
 ## Sides and contracts
 
-- The contract a member runs is the one its group's
+- The contract a member runs is the one its community's
   [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md)
-  carry, in its [encoding](encoding.md). `group_key` covers them, so both
-  members of a session hold the same contract, and no frame carries it.
+  carry, in its [encoding](encoding.md), as the value of the extension named
+  `contracts`, which is not secret. The community hash covers them, so both
+  members of a session hold the same contract, and no frame carries it. A
+  member MUST NOT run a side of a contract other than the one its community
+  carries.
 - A contract has two sides, 0 and 1. Each member holds one, as its
   application chooses, and the two members MUST hold different sides. Two
   members that hold the same side are found out when one of them opens a
@@ -342,6 +345,23 @@ A kind `k` has a limit `n`: at most `n` conversations of `k` are open at once
 Portal answers a reset on its own, so a stream can be done for its opener
 while the other side still counts the conversation. The wait keeps the other
 side within the limit then too.
+
+The limits of a contract *fit* a community when the streams of its own that each
+side may hold open under them, one for each conversation it opens and its
+control stream, are at most the community's `stream_limit`:
+
+```math
+\textstyle\sum_{k \text{ that } s \text{ opens}} \mathrm{limit}(k) + 1 \le \mathtt{stream\_limit}
+\quad \text{for each side } s
+```
+
+A side MUST NOT run a contract whose limits do not fit its community, and MUST
+report the streams the limits need and the `stream_limit`. Portal counts a
+stream against its opener's `stream_limit` until the stream is done for the
+opener, and a side counts a conversation at least that long, so a side whose
+limits fit never waits for Portal to open a stream. Where they do not fit, an
+opening could wait for a stream, and the openings after it would wait behind
+it ([*Streams*](#streams)).
 
 ## Precedence
 

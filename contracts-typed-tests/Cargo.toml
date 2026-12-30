@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 contracts-behaviors = { path = "../contracts-behaviors" }
 contracts-portal = { path = "../contracts-portal" }
+contracts-recorder-tests = { path = "recorder" }
+contracts-screen-tests = { path = "screen" }
 
 [build-dependencies]
 contracts-build = { path = "../contracts-build" }

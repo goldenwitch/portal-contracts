@@ -38,7 +38,11 @@ use std::pin::Pin;
 pub use bindings::{Bindings, Selection, Trigger, Unbound, Window};
 pub use running::{Awaiting, Running, SideView, Taken};
 
-pub use contracts::Who;
+// The types of the protocol layer and the Portal adapter that this crate's API, and the code
+// generated from a contract, take or return, so that an application can name them without
+// depending on those crates.
+pub use contracts::{Contract, ConversationId, Refusal, SessionViolation, Side, Who};
+pub use contracts_portal::{Contracted, Session};
 
 /// Includes the bindings `contracts-build` generated from the contract file `<name>.<ext>`, as
 /// the module `name`.
@@ -102,6 +106,16 @@ pub enum End {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Failed {
     pub reason: Vec<u8>,
+}
+
+impl Failed {
+    /// A failure with this reason, such as `Failed::new("the disk is gone")`. A reason is text
+    /// on the wire: bytes that are not UTF-8 are read as it reads them.
+    pub fn new(reason: impl Into<Vec<u8>>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for Failed {

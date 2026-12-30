@@ -42,10 +42,10 @@ async fn start(
     );
     let contract = compiled.into_contract();
     let (a, b) = pair();
-    let p = Contracted::start(a, contract.clone(), x, &settings)
+    let p = Contracted::start_with(a, contract.clone(), x, &settings)
         .await
         .expect("start");
-    let q = Contracted::start(b, contract, y, &settings)
+    let q = Contracted::start_with(b, contract, y, &settings)
         .await
         .expect("start");
     (p, q)
@@ -146,7 +146,7 @@ async fn a_peer_stream_ended_before_its_first_frame_does_not_keep_the_session_op
     let contract = compiled.into_contract();
     let (a, raw) = pair();
     let observer = raw.handle();
-    let rescue = Contracted::start(a, contract, rescue_side, &Settings::default())
+    let rescue = Contracted::start_with(a, contract, rescue_side, &Settings::default())
         .await
         .expect("rescue");
     // A peer written by hand: it closes, saying it opened one conversation, and ends that
@@ -176,7 +176,7 @@ async fn a_peer_stream_that_ends_part_way_through_its_first_frame_is_a_violation
     let rescue_side = compiled.side("rescue").expect("rescue");
     let contract = compiled.into_contract();
     let (a, raw) = pair();
-    let rescue = Contracted::start(a, contract, rescue_side, &Settings::default())
+    let rescue = Contracted::start_with(a, contract, rescue_side, &Settings::default())
         .await
         .expect("rescue");
     // A peer written by hand: its control stream, then a stream that carries three bytes of an

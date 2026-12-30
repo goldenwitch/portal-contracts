@@ -72,10 +72,9 @@ match answers.next().await {
   until the peer answers, cancels, or the session ends, and what to do about a
   slow peer is the application's.
 - It does not reconcile two contracts. Both members of a group hold the same
-  one, which the group's key covers; a member that holds another is found out
-  only when its peer sends what its contract does not allow, which ends that
-  conversation, or the session where the frame is not one any conversation
-  could take.
+  one, which their community's manifest carries and its community hash covers.
+  A program built from another contract than its community carries is refused
+  before it runs a side: its bindings report `OtherContract`.
 
 ## Documentation
 

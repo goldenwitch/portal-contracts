@@ -5,6 +5,8 @@ members = [
     "contracts-behaviors",
     "contracts-build",
     "contracts-typed-tests",
+    "contracts-typed-tests/recorder",
+    "contracts-typed-tests/screen",
     "examples/store",
     "contracts-portal",
 ]

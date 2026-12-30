@@ -1,0 +1,8 @@
+# Notes what a screen shows: it includes the screen's contract, and has names of the same.
+
+kind picture = keeper:Tile(note text 32) kept
+kept = teller:Still(at u64)
+limit picture 1
+
+include screen keeper viewer
+precede screen.input picture

@@ -17,7 +17,8 @@
 //! the rule above it. `kind` marks a rule as a kind of conversation. A message is a side, a
 //! colon, a label, and optionally its fields in parentheses. Sequence is juxtaposition,
 //! alternatives are separated by `/`, `*`, `+` and `?` repeat or make optional what they follow,
-//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, and `precede` are reserved.
+//! and parentheses group. `kind`, `end`, `pace`, `cancel`, `limit`, `precede`, and `include` are
+//! reserved.
 //!
 //! A state that a rule begins is named by the rule; the state a conversation finishes in is
 //! `end`; any other state is named by what remains of the conversation from it. These names
@@ -42,6 +43,10 @@
 //!   takes precedence over itself, directly or through a chain of these lines.
 //! - `pace kind side credit`, below.
 //!
+//! A line `version 1.2.0` gives the contract its version, as SemVer 2.0.0 writes one, at most
+//! once and anywhere among the lines ([`Contract::version`]). A rule may still be named
+//! `version`: its line has `=` after the name.
+//!
 //! A line `pace kind side credit` paces `side`'s messages in conversations of `kind` with credit:
 //! `side` sends within the credit its peer grants, which counts messages and rises with each grant.
 //! The peer may grant at most `credit` messages beyond those it has consumed, its credit window,
@@ -53,13 +58,26 @@
 //! pace run_command rescue 16
 //! precede run_command upload
 //! ```
+//!
+//! A line `include name side theirs` makes the kinds and messages of another contract part of this
+//! one, with names qualified by `name`: `side`, of this contract's, is `theirs`, of the other's.
+//! The contract is given beside the writing, to [`compile_including`]. `precede` can name an
+//! included kind, and no other line or rule can.
+//!
+//! ```text
+//! include remote desk viewer
+//! precede remote.input upload
+//! ```
 
 mod grammar;
+mod include;
 mod syntax;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 use crate::{Canonical, Contract, Draft, Error, Side};
+
+pub use include::Included;
 
 /// A contract written in the notation, with where the writing's names went.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +121,20 @@ impl Compiled {
 /// Returns each problem found, with the line it was found on where it has one. A writing with a
 /// problem in its notation is not judged further.
 pub fn compile(text: &str) -> Result<Compiled, Vec<Error>> {
-    let draft = grammar::judge(&syntax::parse(text)?)?;
+    compile_including(text, &BTreeMap::new())
+}
+
+/// As [`compile`], for a writing that includes contracts: each it includes is in `given`, by the
+/// name it includes it as.
+///
+/// # Errors
+///
+/// As [`compile`].
+pub fn compile_including(
+    text: &str,
+    given: &BTreeMap<String, Included>,
+) -> Result<Compiled, Vec<Error>> {
+    let draft = draft_including(text, given)?;
     let canonical = draft.canonical()?;
     let mut states = BTreeMap::new();
     for kind in &draft.kinds {
@@ -123,5 +154,17 @@ pub fn compile(text: &str) -> Result<Compiled, Vec<Error>> {
 ///
 /// As [`compile`], for the problems the notation finds.
 pub fn draft(text: &str) -> Result<Draft, Vec<Error>> {
-    grammar::judge(&syntax::parse(text)?)
+    draft_including(text, &BTreeMap::new())
+}
+
+/// As [`draft`], for a writing that includes contracts, as [`compile_including`] takes them.
+///
+/// # Errors
+///
+/// As [`draft`].
+pub fn draft_including(
+    text: &str,
+    given: &BTreeMap<String, Included>,
+) -> Result<Draft, Vec<Error>> {
+    grammar::judge(&syntax::parse(text)?, given)
 }

@@ -116,10 +116,15 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         answers: &mpsc::UnboundedSender<Returned>,
     ) {
         for id in side.journaled() {
+            // Its kind is read before its entries are taken: once its last is, the engine lets it
+            // go as soon as its stream is done, which another thread can see to at any moment.
+            let Some(kind) = side.kind_of(id) else {
+                continue;
+            };
             while !self.holds_back(side, id)
                 && let Some(entry) = side.journal(id)
             {
-                self.entry(side, id, entry);
+                self.entry(side, id, &kind, entry);
             }
         }
         while let Some(id) = side.settled() {
@@ -207,15 +212,20 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
     }
 
-    fn entry<S: Session>(&mut self, side: &Arc<Contracted<S>>, id: ConversationId, entry: Entry) {
+    fn entry<S: Session>(
+        &mut self,
+        side: &Arc<Contracted<S>>,
+        id: ConversationId,
+        kind: &str,
+        entry: Entry,
+    ) {
         let message = entry
             .message
             .map(|sent| (sent.by, Message::new(&sent.label, sent.values)));
         if !self.conversations.contains_key(&id) {
             // A conversation the peer opened, seen for the first time.
-            let Some(kind) = side.kind_of(id) else { return };
             let mut failed = false;
-            let context = match (&self.kind(&kind).context, &message) {
+            let context = match (&self.kind(kind).context, &message) {
                 (Some(derive), Some((_, opening))) => {
                     // A derivation that panics ends its own conversation, and no other.
                     match std::panic::catch_unwind(AssertUnwindSafe(|| derive(opening))) {
@@ -224,7 +234,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                             let cancel = self
                                 .bindings
                                 .contract
-                                .kind(&kind)
+                                .kind(kind)
                                 .and_then(|machine| machine.cancel(self.bindings.side));
                             fail(side, id, cancel, Failed::default());
                             failed = true;
@@ -234,7 +244,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                 }
                 _ => C::default(),
             };
-            let mut conversation = Conversation::new(kind, context);
+            let mut conversation = Conversation::new(kind.to_owned(), context);
             conversation.failed = failed;
             self.conversations.insert(id, conversation);
         }
