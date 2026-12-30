@@ -209,7 +209,7 @@ async fn a_peer_stream_whose_first_frame_is_longer_than_any_frame_may_be_is_a_vi
     let contract = compiled.into_contract();
     let longest = contracts::wire::longest_frame(&contract);
     let (a, raw) = pair();
-    let rescue = Contracted::start(a, contract, rescue_side, &Settings::default())
+    let rescue = Contracted::start_with(a, contract, rescue_side, &Settings::default())
         .await
         .expect("rescue");
     // A peer written by hand: its control stream, then a stream whose first frame is an
