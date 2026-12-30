@@ -6,4 +6,3 @@ wiping = panel:Wiped
 limit clean 1
 
 include tools desk keeper
-precede tools.screen.input clean

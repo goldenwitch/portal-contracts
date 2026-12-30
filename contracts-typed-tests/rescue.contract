@@ -5,4 +5,3 @@ pressing = machine:Pressed(at u64)
 limit input 1
 
 include remote desk viewer
-precede remote.input input

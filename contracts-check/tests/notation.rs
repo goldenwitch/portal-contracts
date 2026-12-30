@@ -138,10 +138,6 @@ fn what_no_contract_may_be_is_refused() {
         one("kind mixed = a:Say(t bytes 1) b:Ok a:Say(t bytes 2)\nlimit mixed 1\n"),
         Problem::InconsistentMessage(_)
     ));
-    assert!(matches!(
-        one("kind a = x:A\nkind b = x:B\nlimit a 1\nlimit b 1\nprecede a b\nprecede b a\n"),
-        Problem::PrecedenceCycle(_)
-    ));
 }
 
 #[test]

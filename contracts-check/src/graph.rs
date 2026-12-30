@@ -86,19 +86,3 @@ pub(crate) fn walk(states: &[Moves], start: usize) -> Vec<Option<usize>> {
     }
     number
 }
-
-/// Whether `from` reaches `to` through one or more edges.
-pub(crate) fn reaches(edges: &[Vec<usize>], from: usize, to: usize) -> bool {
-    let mut seen = vec![false; edges.len()];
-    let mut todo: Vec<usize> = edges[from].clone();
-    while let Some(at) = todo.pop() {
-        if at == to {
-            return true;
-        }
-        if !seen[at] {
-            seen[at] = true;
-            todo.extend(edges[at].iter().copied());
-        }
-    }
-    false
-}

@@ -27,7 +27,6 @@ cancel run_command desk 64
 limit run_command 2
 limit note 4
 pace run_command rescue 4
-precede note run_command
 ";
 
 const DROPSPOTS: usize = 2;
@@ -36,7 +35,16 @@ fn dropspot_ip(index: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 0, 2 + index as u8)
 }
 
-fn settings(port: u16, extensions: Extensions) -> ManifestSettings {
+fn session() -> Session {
+    Session {
+        stream_limit: 16,
+        stream_total: 1 << 20,
+        stream_window_bytes: 1 << 20,
+        session_window_bytes: 1 << 24,
+    }
+}
+
+fn settings(port: u16, extensions: Extensions, session: Session) -> ManifestSettings {
     ManifestSettings {
         name: "urn:portal:test:contracts".to_owned(),
         version: Version {
@@ -74,12 +82,7 @@ fn settings(port: u16, extensions: Extensions) -> ManifestSettings {
             },
         },
         lifecycle: Lifecycle::from_ordered([600, 10, 10, 10, 4]),
-        session: Session {
-            stream_limit: 16,
-            stream_total: 1 << 20,
-            stream_window_bytes: 1 << 20,
-            session_window_bytes: 1 << 24,
-        },
+        session,
         extensions,
     }
 }
@@ -87,7 +90,12 @@ fn settings(port: u16, extensions: Extensions) -> ManifestSettings {
 /// Serves the community's Dropspots, all on one port free at each of their addresses, and
 /// mints its manifest with `extensions`.
 fn deploy(extensions: Extensions) -> (Manifest, Vec<Dropspot>) {
-    let served = DropspotSettings::of(&settings(0, Extensions::none()).community);
+    deploy_in(extensions, session())
+}
+
+/// As [`deploy`], with these `[session]` settings.
+fn deploy_in(extensions: Extensions, session: Session) -> (Manifest, Vec<Dropspot>) {
+    let served = DropspotSettings::of(&settings(0, Extensions::none(), session).community);
     for _ in 0..20 {
         let first = Dropspot::serve(SocketAddr::from((dropspot_ip(0), 0)), served.clone())
             .expect("a loopback address binds");
@@ -100,7 +108,7 @@ fn deploy(extensions: Extensions) -> (Manifest, Vec<Dropspot>) {
             }
         }
         if dropspots.len() == DROPSPOTS {
-            let manifest = Manifest::new(settings(port, extensions)).expect("manifest");
+            let manifest = Manifest::new(settings(port, extensions, session)).expect("manifest");
             return (manifest, dropspots);
         }
     }
@@ -408,4 +416,86 @@ async fn an_included_library_runs_beside_an_application_over_portals() {
     assert_eq!(pressed, Ok(()));
     let answer = input::Received::Pressed(Pressed { at: 5 });
     assert_eq!(answered, contracts_behaviors::typed::Next::Received(answer));
+}
+
+/// A session with the least settings the contract fits, in which nothing that one side was sent in
+/// its transfers is ever read. Each message the contract allows the other side is still sent and
+/// answered, and nothing waits for the session's window.
+#[tokio::test]
+async fn nothing_waits_behind_transfers_that_are_never_read() {
+    const COPIES: usize = 12;
+    let contract = contracts::check::notation::compile(
+        "\
+kind copy = machine:Copy sending
+sending = desk:Data(data bytes 8192) sending / desk:Sent
+kind stop = desk:Stop(number u64) stopping
+stopping = machine:Stopped
+kind look = desk:Look(name text 64) looking
+looking = machine:Seen
+limit copy 12
+limit stop 2
+limit look 2
+pace copy desk 64
+",
+    )
+    .expect("contract");
+    let (desk, machine) = (
+        contract.side("desk").expect("desk"),
+        contract.side("machine").expect("machine"),
+    );
+    let contract = contract.into_contract();
+    let window = 1 << 16;
+    let session = contracts_portal::session(
+        &contract,
+        Session {
+            stream_window_bytes: window,
+            ..session()
+        },
+    );
+    let (manifest, _dropspots) = deploy_in(contracts_portal::extensions(&contract), session);
+    let (a, b) = portals(&manifest);
+    tokio::time::timeout(Duration::from_secs(600), async {
+        let (desk, machine) =
+            tokio::try_join!(Contracted::start(a, desk), Contracted::start(b, machine))
+                .expect("start");
+        for _ in 0..COPIES {
+            machine.open("copy", "Copy", vec![]).expect("copy");
+        }
+        // The desk sends all that credit allows it, which is more than a stream's window.
+        desk.until(|engine| engine.awaiting_me().len() == COPIES)
+            .await;
+        for (id, _) in desk.awaiting_me() {
+            for _ in 0..64 {
+                desk.send(id, "Data", vec![vec![0; 8192]])
+                    .expect("in credit");
+            }
+        }
+        // Every transfer fills its stream's window, less what the machine's adapter read ahead.
+        let mut state = desk.session().state();
+        let full = COPIES as u64 * window * 9 / 10;
+        state
+            .until(|now| now.progress.written - now.progress.acked >= full)
+            .await
+            .expect("filled");
+
+        for _ in 0..4 {
+            let look = desk
+                .open("look", "Look", vec![b"name".to_vec()])
+                .expect("look");
+            let stop = desk.open("stop", "Stop", vec![vec![0; 8]]).expect("stop");
+            for (id, answer) in [(peer(look), "Seen"), (peer(stop), "Stopped")] {
+                machine.until(mine(id)).await;
+                machine.send(id, answer, vec![]).expect("answer");
+                until_ended(&machine, id).await;
+            }
+            until_ended(&desk, look).await;
+            until_ended(&desk, stop).await;
+            // Each counts until its stream is done.
+            desk.until(|engine| engine.kind_of(stop).is_none() && engine.kind_of(look).is_none())
+                .await;
+        }
+        assert!(desk.violations().is_empty() && machine.violations().is_empty());
+    })
+    .await
+    .expect("in time");
 }

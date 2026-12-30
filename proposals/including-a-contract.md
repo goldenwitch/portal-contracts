@@ -16,7 +16,6 @@ by hand.
 
 ```text
 include remote desk viewer
-precede remote.input write_image
 ```
 
 - `include` gives the included contract a name here, `remote`, and says which of its sides one of this contract's is:
@@ -25,8 +24,8 @@ precede remote.input write_image
   `remote.Key`. A contract's own names have no dot, so an included name can't clash with them.
 - An include's name differs from the other includes' and from this contract's kinds, since each is a field in the
   bindings.
-- `precede` is the one line that can name an included kind. The included contract's other declarations, its messages and
-  its rules stay as its author wrote them.
+- No other line names an included kind. The included contract's declarations, its messages and its rules stay as its
+  author wrote them.
 - An included contract can have includes, whose names are qualified again: `remote.clip.copy`. Including one contract
   under two names gives two separate sets of conversations.
 - A contract with an include names both its own sides.
@@ -48,7 +47,7 @@ reader accepts, and the library publishes it with its two sides' names.
   what isn't a contract. Its kinds and messages are then copied with their names qualified. No rule is evaluated.
 - **The rules are as finite as before.** A rule of this contract can't refer to an included rule, so the argument that
   each kind has finitely many states ([`grammar.rs`](../contracts-check/src/notation/grammar.rs)) holds as it stands.
-- **The checks run over the finite result.** `precede` is what joins the two parts, and a cycle in it is refused, as now.
+- **The checks run over the finite result.** No declaration joins the two parts, so what each was checked for holds.
 
 An included kind keeps its machine. Qualifying each label in the same way keeps their order, so the states keep their
 numbers, and an end can still be reached from every state. As between any two kinds, a contract makes no promise about
@@ -107,9 +106,9 @@ qualifier off as they pass back, so the engine, the frames and the Portal adapte
 
 ## What the application takes on
 
-- **Room in the session window.** Each kind ranked above another reserves its limit in stream windows
-  ([conversations](../spec/conversations.md#precedence)). The check a side makes as it starts covers the included kinds
-  too, and names the kind left without room.
+- **Room in the session window.** What the included kinds can send is added to what the application's can
+  ([conversations](../spec/conversations.md#room)). The check a side makes as it starts covers them too, and names the
+  kinds that take the most.
 - **Longer names on the wire.** Each message carries its label, so an included one carries its qualifier too.
 - **Changes in the library.** The included contract is part of the application's, so a new version of it gives the
   application a new contract, and its communities and keys have to be minted again.

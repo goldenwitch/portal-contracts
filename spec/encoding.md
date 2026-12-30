@@ -198,14 +198,6 @@ conversations have one machine, and that machine one numbering
   ([conversations](conversations.md#limits)). It is at least 1. Every kind
   has a limit, so that the conversations the library holds are bounded
   ([bounds](bounds.md)).
-- `below`: the kinds this kind takes precedence over directly
-  ([conversations](conversations.md#precedence)). A kind takes precedence over
-  the kinds it reaches through `below`, so:
-  - each kind's `below` is in strictly ascending order, and does not hold the
-    kind itself;
-  - a kind does not reach itself through `below`;
-  - `below` is the transitive reduction: a kind does not list a kind it also
-    reaches through another kind it lists, which would have no effect.
 
 ## What a contract gives a session
 
@@ -232,8 +224,7 @@ an end can be reached from each state, such as a grammar, by:
 4. dropping the messages no transition uses;
 5. naming side 0 the sender of the message, among those left, whose label
    comes first;
-6. reducing precedence to its transitive reduction;
-7. giving it the version its author chose, if any.
+6. giving it the version its author chose, if any.
 
 What remains is the contract's one encoding. A description whose machines are
 not deterministic, have a state with two senders, or have a state from which
@@ -274,7 +265,6 @@ Its encoding, in hexadecimal, one part of the grammar to a line:
 00000003 00000000 00000002 00000001 00000001 00000002 00000002
 00000000
 01 00000020 01 00000020 01 00000002 00 00000004
-00000000
 ```
 
 The [encoding tests](../contracts-check/tests/encoding.rs) check that the

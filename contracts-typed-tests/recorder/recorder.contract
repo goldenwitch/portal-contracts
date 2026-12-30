@@ -5,4 +5,3 @@ kept = teller:Still(at u64)
 limit picture 1
 
 include screen keeper viewer
-precede screen.input picture

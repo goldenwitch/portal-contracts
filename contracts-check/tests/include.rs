@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use contracts_check::notation::{Included, compile, compile_including};
-use contracts_check::{Contract, Problem, Side, read};
+use contracts_check::{Contract, Problem, Session, Side, read};
 
 /// A viewer sees a screen, and types into it. Its labels put `shown` at side 0.
 const REMOTE: &str = "\
@@ -17,7 +17,6 @@ cancel see viewer 16
 kind input = viewer:Key(code u64) taken
 taken = shown:Taken
 limit input 1
-precede input see
 ";
 
 /// A desk writes to a machine. Its kinds, rules and labels include some of `REMOTE`'s.
@@ -26,7 +25,6 @@ kind see = desk:Key(name text 8) taken
 taken = machine:Taken(at u64) / machine:Afar
 limit see 3
 include remote desk viewer
-precede remote.input see
 ";
 
 fn included(text: &str, sides: [&str; 2]) -> Included {
@@ -139,32 +137,29 @@ fn either_side_settles_both() {
 }
 
 #[test]
-fn precedence_joins_the_two_and_keeps_the_included_order() {
-    let whole = compile_including(APP, &remote()).expect("the whole");
-    let below: Vec<_> = whole
-        .contract()
-        .kind("remote.input")
-        .expect("input")
-        .precedes()
-        .collect();
-    assert_eq!(below, ["remote.see", "see"]);
-    // The order the included contract has can be given again here, and once.
-    let again = format!("{APP}precede remote.input remote.see\n");
-    let same = compile_including(&again, &remote()).expect("again");
-    assert_eq!(same.contract(), whole.contract());
-    let twice = format!("{again}precede remote.input remote.see\n");
-    assert!(matches!(
-        &problems(&twice, &remote())[..],
-        [Problem::DuplicateDeclaration { .. }]
-    ));
-    let cycle = format!("{APP}precede see remote.input\n");
-    assert_eq!(
-        problems(&cycle, &remote()),
-        [Problem::PrecedenceCycle(vec![
-            "remote.input".into(),
-            "see".into()
-        ])]
-    );
+fn an_included_kind_needs_the_room_it_needs_alone_and_its_longer_names() {
+    let session = Session::default();
+    let given = remote();
+    let alone = &given["remote"].contract;
+    let whole = compile_including(
+        "include remote desk viewer\nkind z = machine:Z\nlimit z 1\n",
+        &given,
+    )
+    .expect("the whole");
+    let whole = whole.contract();
+    for kind in alone.kinds() {
+        let inner = whole
+            .kind(&format!("remote.{}", kind.name()))
+            .expect("the kind");
+        for side in Side::BOTH {
+            let (within, by_itself) = (
+                whole.holds(inner, side, &session),
+                alone.holds(kind, side, &session),
+            );
+            assert!(within >= by_itself, "{}", kind.name());
+        }
+    }
+    assert!(whole.room(Side::Zero, &session) > alone.room(Side::Zero, &session));
 }
 
 #[test]
@@ -178,10 +173,9 @@ fn an_included_contract_can_have_been_built_with_includes() {
         },
     )]);
     // A contract can be nothing but includes, where it names both its sides.
-    let text = "include app here desk\nprecede app.remote.see app.see\n";
+    let text = "include app here desk\n";
     assert_eq!(problems(text, &given), [Problem::OneSide("here".into())]);
-    let text =
-        "kind z = there:Z\nlimit z 1\ninclude app here desk\nprecede app.remote.see app.see\n";
+    let text = "kind z = there:Z\nlimit z 1\ninclude app here desk\n";
     let outer = compile_including(text, &given).expect("the outer");
     holds(
         outer.contract(),
@@ -250,7 +244,7 @@ fn what_cannot_be_included_is_refused() {
 }
 
 #[test]
-fn an_included_kind_is_sealed_but_for_precede() {
+fn an_included_kind_is_sealed() {
     let given = remote();
     for line in [
         "limit remote.see 9",
@@ -265,13 +259,6 @@ fn an_included_kind_is_sealed_but_for_precede() {
             "{line}: {found:?}"
         );
     }
-    assert_eq!(
-        problems(&format!("{APP}precede remote.other see\n"), &given),
-        [Problem::UnknownKind {
-            declaration: "precede".into(),
-            kind: "remote.other".into()
-        }]
-    );
 }
 
 #[test]

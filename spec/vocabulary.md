@@ -155,7 +155,7 @@ when, and only when, they appear in all capitals, as shown here.
   settling the application learns of, until it has taken the news that the
   conversation settled.
 
-## Pacing, limits, and precedence
+## Pacing, limits, and room
 
 - **Paced**: a side whose messages in a kind need credit from the peer, with
   a **credit window**: the most messages the peer may grant beyond those it
@@ -172,11 +172,10 @@ when, and only when, they appear in all capitals, as shown here.
   limits **fit** a community when a stream for each conversation that they let a
   side open, and its control stream, are at most `stream_limit`
   ([conversations](conversations.md#limits)).
-- **Precedence**: a kind takes precedence over the kinds below it, and keeps
-  a **reserve** of room in the session window for them
-  ([conversations](conversations.md#precedence)). A contract's precedence
-  **fits** a community when every kind's reserve leaves room for a stream
-  window.
+- **Room**: the most bytes a side can hold unacknowledged across the session
+  under a contract, whatever the peer's application takes. It **fits** a
+  community when it is at most the session window
+  ([conversations](conversations.md#room)).
 - **Slot**: what the library holds bytes the peer sent for: a counted
   conversation, an opening that waits, or a control stream
   ([bounds](bounds.md#the-rule)).

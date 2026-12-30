@@ -143,7 +143,6 @@ fn add(
             cancel: declared(&|side| machine.cancel(side)),
             pace: declared(&|side| machine.pace(side)),
             limit: Some(machine.limit()),
-            precede: machine.precedes().map(qualified).collect(),
         });
     }
 }

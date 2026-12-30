@@ -176,10 +176,6 @@ impl Session for Memory {
         self.shared.bump();
     }
 
-    fn unacked(&self) -> u64 {
-        0
-    }
-
     /// A session in memory has started when it is made: its peer is the other of the pair.
     fn started(&self) -> impl Future<Output = Result<(), portal::NotStarted>> + Send + 'static {
         std::future::ready(Ok(()))

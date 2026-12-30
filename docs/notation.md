@@ -35,8 +35,7 @@ limit run_command 8
 - Names are letters, digits, and `_`. A label begins with a capital letter
   (`Put`); a rule, a kind, a side, and a field begin with a lower-case one
   (`storing`, `put`, `server`, `key`).
-- `kind`, `end`, `pace`, `cancel`, `limit`, `precede`, and `include` are
-  reserved.
+- `kind`, `end`, `pace`, `cancel`, `limit`, and `include` are reserved.
 
 A contract has two sides, named by the messages they send (`desk` and
 `rescue` above). A side that only cancels, and sends nothing, is named in its
@@ -105,7 +104,7 @@ value. `Contract::version` reads it, and the generated bindings carry it as
 
 ## Declarations
 
-Four kinds of line declare more about a kind:
+Three kinds of line declare more about a kind:
 
 - `limit kind most`: at most `most` conversations of `kind` are open at once.
   Every kind has one.
@@ -117,10 +116,16 @@ Four kinds of line declare more about a kind:
   it takes each, so `side` is never more than `credit` messages ahead of what
   the peer has taken. A paced side needs a message that leaves the
   conversation open, or pacing would have no effect.
-- `precede kind below`: `kind` takes precedence over `below`, and over each
-  kind `below` takes precedence over. A side keeps room in the session window
-  for conversations of `kind` while it writes those of `below`, so a large
-  `below` does not hold a small `kind` back. Precedence has no cycles.
+
+## Room for what it sends
+
+A contract is run in a community whose settings have a stream for each
+conversation that its limits allow, and room in the session window for all that
+each side can send in them before the other takes any of it
+([conversations](../spec/conversations.md#room)). `contracts_portal::session`
+gives the least settings that have both. What takes the room is a kind in which a
+side can send as long as it likes: each conversation of it counts as a whole
+`stream_window_bytes`. A `pace` line, or a lower `limit`, makes it less.
 
 ## Including a contract
 
@@ -129,7 +134,6 @@ its own over one session:
 
 ```text
 include remote desk viewer
-precede remote.input write_image
 ```
 
 - `include name side theirs` gives the included contract a name here, and says
@@ -137,7 +141,7 @@ precede remote.input write_image
   contract with an include names both its own sides.
 - Each of its kinds and labels is part of this contract, qualified by the name:
   `remote.input`, `remote.Key`. So it can have names of this contract's.
-- `precede` can name an included kind, and no other line or rule can.
+- No other line or rule names an included kind.
 - An include's name is not that of a kind or of another include, since each is
   a field of the bindings.
 - A contract with a `version` is not included: a contract has room for one. A

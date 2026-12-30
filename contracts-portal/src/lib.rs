@@ -3,7 +3,7 @@
 //! Portal's does. The contract is the one the community's manifest carries: the application
 //! chooses the side it holds and starts a [`Contracted`] from its [`portal::Portal`], which reads
 //! the contract from the community's extensions under [`EXTENSION`] and its settings from the
-//! same manifest. The adapter refuses a contract whose precedence or limits do not fit the
+//! same manifest. The adapter refuses a contract that does not fit the
 //! community, waits until the session has started, puts each conversation on a stream of its own, runs
 //! this side's control stream, reads each stream as the conversation's journal is taken, and
 //! ends the conversations still open as lost once the session ends.
@@ -28,7 +28,7 @@ use contracts::{
     Contract, ConversationId, Engine, Entry, Granting, Out, Refusal, SessionViolation, Side,
     Stream as Named, Who,
 };
-use portal::manifest::Manifest;
+use portal::manifest::{self, Manifest};
 use portal::{Extension, Extensions, NotStarted, Portal};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, watch};
@@ -51,10 +51,25 @@ pub fn extensions(contract: &Contract) -> Extensions {
         .expect("one extension under a valid name is a valid set")
 }
 
+/// `session` with the least `stream_limit` and `session_window_bytes` that `contract` fits, for
+/// minting its community's manifest: the `session` of its `ManifestSettings`.
+#[must_use]
+pub fn session(contract: &Contract, session: manifest::Session) -> manifest::Session {
+    let least = contract.session(&checked(session));
+    manifest::Session {
+        stream_limit: least.stream_limit,
+        session_window_bytes: least.session_window_bytes,
+        ..session
+    }
+}
+
 /// A community's `[session]` settings, as the checker takes them.
 #[must_use]
 pub fn settings(manifest: &Manifest) -> Settings {
-    let session = manifest.settings().session;
+    checked(manifest.settings().session)
+}
+
+fn checked(session: manifest::Session) -> Settings {
     Settings {
         stream_limit: session.stream_limit,
         stream_total: session.stream_total,
@@ -79,9 +94,6 @@ pub trait Session: Send + Sync + 'static {
 
     /// Closes the session: this side opens no more streams.
     fn close(&self);
-
-    /// The bytes this side holds unacknowledged across its streams.
-    fn unacked(&self) -> u64;
 
     /// Resolves once the session has started: a link with its peer carries it, so what this
     /// side writes reaches the peer. If it ends first, how it ended.
@@ -124,10 +136,10 @@ pub enum Ended {
 /// Why a side could not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// The contract does not fit the community's settings: each kind whose room for the kinds
-    /// above it leaves no stream's window, and the room, and the streams its limits hold open
-    /// if they are past `stream_limit`. Run, those kinds would wait for room that cannot be
-    /// left, or an opening would wait for a stream, and hold back every opening after it.
+    /// The contract does not fit the community's settings: each side that may hold more
+    /// unacknowledged than `session_window_bytes`, and the streams its limits hold open if they
+    /// are past `stream_limit`. Run, a conversation could wait for room that others had taken, or
+    /// an opening for a stream.
     Unfit(Vec<Unfit>),
     /// The contract's bound on what the library holds does not fit in 64 bits under the
     /// community's settings.
@@ -188,8 +200,6 @@ struct State {
     decoders: HashMap<Named, Decoder>,
     /// The writer of each conversation's stream.
     writers: HashMap<ConversationId, mpsc::UnboundedSender<Command>>,
-    /// The bytes handed to writers and not yet written to the session.
-    queued: u64,
     /// The violations of the session this side found.
     violations: Vec<SessionViolation>,
     longest: u64,
@@ -321,7 +331,7 @@ impl Contracted<Portal> {
     /// # Errors
     ///
     /// Refuses a portal whose community carries no contract, or none the library can read; refuses
-    /// a contract whose precedence does not fit the community, or whose bound does not fit in 64
+    /// a contract that does not fit the community, or whose bound does not fit in 64
     /// bits under its settings; and fails when the session ends before it starts, or the control
     /// stream cannot be opened.
     pub async fn start(portal: Portal, side: Side) -> Result<Self, StartError> {
@@ -345,7 +355,7 @@ impl<S: Session> Contracted<S> {
     ///
     /// # Errors
     ///
-    /// Refuses a contract whose precedence or limits do not fit `settings`, or whose bound does
+    /// Refuses a contract that does not fit `settings`, or whose bound does
     /// not fit in 64 bits under them, and fails when the session ends before it starts, or the control
     /// stream cannot be opened.
     pub async fn start_with(
@@ -370,7 +380,6 @@ impl<S: Session> Contracted<S> {
                 engine,
                 decoders: HashMap::new(),
                 writers: HashMap::new(),
-                queued: 0,
                 violations: Vec::new(),
                 longest,
                 let_go_peer_control: None,
@@ -632,8 +641,6 @@ async fn drive<S: Session>(
     loop {
         let (outs, news): (Vec<Out>, bool) = {
             let mut state = shared.lock();
-            let unacked = session.unacked().saturating_add(state.queued);
-            state.engine.set_unacked(unacked);
             let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
             (outs, state.engine.take_news())
         };
@@ -707,14 +714,7 @@ fn dispatch<S: Session>(
                     None => return,
                 },
             };
-            // Bytes handed to a writer are unacknowledged as far as precedence is concerned, until
-            // they are written or dropped.
-            state.queued += bytes.len() as u64;
-            if let Err(unsent) = writer.send(Command::Write(bytes))
-                && let Command::Write(bytes) = unsent.0
-            {
-                state.queued -= bytes.len() as u64;
-            }
+            let _ = writer.send(Command::Write(bytes));
         }
         Out::Finish(id) | Out::Reset(id) => {
             let command = if matches!(out, Out::Finish(_)) {
@@ -813,11 +813,7 @@ async fn write<T: Stream>(
     while let Some(command) = commands.recv().await {
         match command {
             Command::Write(bytes) => {
-                let written = stream.write_all(&bytes).await;
-                shared.lock().queued -= bytes.len() as u64;
-                // Room in the session's window can let a part that precedence held be written.
-                shared.bump();
-                if written.is_err() {
+                if stream.write_all(&bytes).await.is_err() {
                     break;
                 }
             }
@@ -853,10 +849,6 @@ async fn write<T: Stream>(
                 break;
             }
         }
-    }
-    // Bytes that will never be written must not hold room in the session's window.
-    while let Ok(Command::Write(bytes)) = commands.try_recv() {
-        shared.lock().queued -= bytes.len() as u64;
     }
 }
 

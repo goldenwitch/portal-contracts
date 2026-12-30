@@ -7,11 +7,9 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use crate::{Error, FieldType, Problem};
 
 /// A word the notation reserves: `kind` marks a kind of conversation, `end` names the state a
-/// conversation finishes in, and `pace`, `cancel`, `limit`, and `precede` begin declarations
+/// conversation finishes in, and `pace`, `cancel`, and `limit` begin declarations
 /// about a kind. `include` begins the line that includes another contract.
-pub(crate) const RESERVED: [&str; 7] = [
-    "kind", "end", "pace", "cancel", "limit", "precede", "include",
-];
+pub(crate) const RESERVED: [&str; 6] = ["kind", "end", "pace", "cancel", "limit", "include"];
 
 /// A contract as written.
 #[derive(Debug)]
@@ -23,8 +21,6 @@ pub(crate) struct Grammar {
     pub cancels: Vec<Declared>,
     /// `limit kind most`
     pub limits: Vec<Declared>,
-    /// `precede kind below`, with the kind below as the declaration's side.
-    pub precedes: Vec<Declared>,
     /// `version 1.2.0`, each with its line.
     pub versions: Vec<(String, usize)>,
     /// `include name side theirs`
@@ -55,7 +51,6 @@ enum Statement {
     Pace(Declared),
     Cancel(Declared),
     Limit(Declared),
-    Precede(Declared),
     Version(String),
     Include(Include),
 }
@@ -105,7 +100,6 @@ pub struct Field {
 pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
     let mut rules = Vec::new();
     let (mut paces, mut cancels, mut limits) = (Vec::new(), Vec::new(), Vec::new());
-    let mut precedes = Vec::new();
     let mut versions = Vec::new();
     let mut includes = Vec::new();
     let mut errors = Vec::new();
@@ -115,7 +109,6 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             Ok(Statement::Pace(declared)) => paces.push(declared),
             Ok(Statement::Cancel(declared)) => cancels.push(declared),
             Ok(Statement::Limit(declared)) => limits.push(declared),
-            Ok(Statement::Precede(declared)) => precedes.push(declared),
             Ok(Statement::Version(version)) => versions.push((version, line)),
             Ok(Statement::Include(include)) => includes.push(include),
             Err(error) => errors.push(error),
@@ -127,7 +120,6 @@ pub(crate) fn parse(text: &str) -> Result<Grammar, Vec<Error>> {
             paces,
             cancels,
             limits,
-            precedes,
             versions,
             includes,
         })
@@ -177,7 +169,6 @@ enum Token {
     Open,
     Close,
     Comma,
-    Dot,
 }
 
 fn tokens(source: &str, line: usize) -> Result<Vec<Token>, Error> {
@@ -195,7 +186,6 @@ fn tokens(source: &str, line: usize) -> Result<Vec<Token>, Error> {
             '(' => Token::Open,
             ')' => Token::Close,
             ',' => Token::Comma,
-            '.' => Token::Dot,
             c if c.is_ascii_digit() => {
                 let mut end = start + 1;
                 while let Some(&(i, d)) = chars.peek() {
@@ -280,18 +270,6 @@ fn parse_statement(source: &str, line: usize) -> Result<Statement, Error> {
                 p.next();
                 return declared(&mut p, false, 1, "the most conversations open at once")
                     .map(Statement::Limit);
-            }
-            "precede" => {
-                p.next();
-                let kind = p.qualified("a kind of conversation")?;
-                let below = p.qualified("the kind of conversation it takes precedence over")?;
-                p.done()?;
-                return Ok(Statement::Precede(Declared {
-                    kind,
-                    side: Some(below),
-                    number: 0,
-                    line,
-                }));
             }
             "include" => {
                 p.next();
@@ -422,17 +400,6 @@ impl Parser {
             Some(found) => Err(self.error(format!("expected {what}, found {}", describe(&found)))),
             None => Err(self.error(format!("expected {what} at the end of the rule"))),
         }
-    }
-
-    /// A kind's name, or an included kind's, which its include's name qualifies: `remote.input`.
-    fn qualified(&mut self, what: &str) -> Result<String, Error> {
-        let mut name = self.lower(what)?;
-        while self.peek() == Some(&Token::Dot) {
-            self.next();
-            name.push('.');
-            name.push_str(&self.lower(what)?);
-        }
-        Ok(name)
     }
 
     /// Checks that nothing is left of the statement.
@@ -566,7 +533,6 @@ fn describe(token: &Token) -> String {
         Token::Open => String::from("`(`"),
         Token::Close => String::from("`)`"),
         Token::Comma => String::from("`,`"),
-        Token::Dot => String::from("`.`"),
     }
 }
 

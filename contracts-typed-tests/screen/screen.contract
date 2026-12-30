@@ -17,4 +17,3 @@ kind light = shown:Dimmed(to u64) dimming
 dimming = shown:Dimmed(to u64) dimming / shown:Dark
 limit light 1
 
-precede input picture

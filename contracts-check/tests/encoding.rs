@@ -73,9 +73,9 @@ impl Bytes {
         }
         b
     }
-    /// No cancellation or pacing, a limit of 1, and nothing below.
+    /// No cancellation or pacing, and a limit of 1.
     fn plain(self) -> Self {
-        self.u8(0).u8(0).u8(0).u8(0).u32(1).u32(0)
+        self.u8(0).u8(0).u8(0).u8(0).u32(1)
     }
 }
 
@@ -233,7 +233,7 @@ fn fields_have_a_type_the_encoding_has_and_a_size_it_allows() {
 #[test]
 fn flags_sides_and_indices_are_in_range() {
     assert_eq!(
-        refused(&ask_answer(|b| b.u8(2).u8(0).u8(0).u8(0).u32(1).u32(0))),
+        refused(&ask_answer(|b| b.u8(2).u8(0).u8(0).u8(0).u32(1))),
         "a flag is neither 0 nor 1"
     );
     let side = Bytes::default().u32(1).message("A", 2).0;
@@ -400,23 +400,20 @@ fn declarations_have_an_effect() {
             } else {
                 b.u8(0).u8(1).u32(w)
             };
-            b.u32(1).u32(0)
+            b.u32(1)
         })
     };
     // Side 0's `A` leaves the conversation open; side 1's only message ends it.
     read(&paced(0, 1)).expect("reads");
     assert_eq!(refused(&paced(0, 0)), "a credit window is 0");
     // A reason of at most 0 bytes: the side may cancel, with no reason.
-    read(&ask_answer(|b| {
-        b.u8(1).u32(0).u8(0).u8(0).u8(0).u32(1).u32(0)
-    }))
-    .expect("a reason of 0");
+    read(&ask_answer(|b| b.u8(1).u32(0).u8(0).u8(0).u8(0).u32(1))).expect("a reason of 0");
     assert_eq!(
         refused(&paced(1, 1)),
         "a paced side has no move that leaves the conversation open"
     );
     assert_eq!(
-        refused(&ask_answer(|b| b.u8(0).u8(0).u8(0).u8(0).u32(0).u32(0))),
+        refused(&ask_answer(|b| b.u8(0).u8(0).u8(0).u8(0).u32(0))),
         "a limit is 0"
     );
 }
@@ -455,47 +452,6 @@ fn a_label_comes_before_the_longer_labels_it_begins() {
     assert_eq!(
         refused(&two("B", "AB")),
         "messages are not in strictly ascending order of label"
-    );
-}
-
-/// Kinds `a`, `b`, `c`, each `A` then end, each with a limit of 1, and the `below` given.
-fn kinds(below: [&[u32]; 3]) -> Vec<u8> {
-    let mut b = Bytes::default().u32(1).message("A", 0).u32(3);
-    for (name, below) in ["a", "b", "c"].into_iter().zip(below) {
-        b = b
-            .text(name)
-            .u32(2)
-            .state(&[(0, 1)])
-            .state(&[])
-            .u8(0)
-            .u8(0)
-            .u8(0)
-            .u8(0)
-            .u32(1)
-            .u32(below.len() as u32);
-        for &k in below {
-            b = b.u32(k);
-        }
-    }
-    b.0
-}
-
-#[test]
-fn precedence_is_ordered_acyclic_and_reduced() {
-    let contract = read(&kinds([&[1], &[2], &[]])).expect("reads");
-    assert!(contract.takes_precedence("a", "c"));
-    assert_eq!(
-        refused(&kinds([&[2, 1], &[], &[]])),
-        "a kind's `below` is not in strictly ascending order"
-    );
-    assert_eq!(refused(&kinds([&[0], &[], &[]])), "a kind is below itself");
-    assert_eq!(
-        refused(&kinds([&[1], &[2], &[0]])),
-        "kinds take precedence over one another in a cycle"
-    );
-    assert_eq!(
-        refused(&kinds([&[1, 2], &[2], &[]])),
-        "precedence is not its transitive reduction"
     );
 }
 
@@ -546,8 +502,7 @@ fn a_draft_is_made_canonical() {
         side: side.into(),
         fields: vec![],
     };
-    // Two ends, two equivalent middles, a state nothing reaches, a message no state uses,
-    // and redundant precedence.
+    // Two ends, two equivalent middles, a state nothing reaches, and a message no state uses.
     let draft = Draft {
         messages: vec![
             message("Go", "x"),
@@ -569,7 +524,6 @@ fn a_draft_is_made_canonical() {
                 cancel: vec![],
                 pace: vec![],
                 limit: Some(1),
-                precede: vec!["a".into(), "b".into()],
             },
             DraftKind {
                 name: "b".into(),
@@ -577,7 +531,6 @@ fn a_draft_is_made_canonical() {
                 cancel: vec![],
                 pace: vec![],
                 limit: Some(1),
-                precede: vec!["a".into()],
             },
             DraftKind {
                 name: "a".into(),
@@ -585,7 +538,6 @@ fn a_draft_is_made_canonical() {
                 cancel: vec![],
                 pace: vec![],
                 limit: Some(1),
-                precede: vec![],
             },
         ],
         version: None,
@@ -605,7 +557,6 @@ fn a_draft_is_made_canonical() {
     assert_eq!(labels, ["Go", "Left", "Ok"]);
     let walk = contract.kind("walk").expect("walk");
     assert_eq!(walk.states().len(), 3);
-    assert_eq!(walk.precedes().collect::<Vec<_>>(), ["b"]);
     assert_eq!(read(contract.bytes()).as_ref(), Ok(contract));
 }
 
@@ -633,7 +584,6 @@ fn a_draft_gives_its_version_only_as_semver_writes_one() {
             cancel: vec![],
             pace: vec![],
             limit: Some(1),
-            precede: vec![],
         }],
         version: Some(version.into()),
     };

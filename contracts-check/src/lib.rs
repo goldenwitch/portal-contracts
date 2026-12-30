@@ -20,6 +20,7 @@ mod canonical;
 mod encoding;
 mod graph;
 pub mod notation;
+mod room;
 mod session;
 
 use alloc::{string::String, vec::Vec};
@@ -28,7 +29,7 @@ use core::fmt;
 pub use bound::{Bound, FRAGMENT, Unbounded, longest_frame};
 pub use canonical::{Canonical, Draft, DraftField, DraftKind, DraftMessage, DraftState};
 pub use encoding::read;
-pub use session::{Session, Unfit};
+pub use session::{Holds, Session, Unfit};
 
 /// One of a contract's two sides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -259,8 +260,6 @@ pub struct Machine {
     cancelling: [Option<u32>; 2],
     pacing: [Option<u32>; 2],
     limit: u32,
-    /// The kinds this one takes precedence over directly.
-    below: Vec<String>,
 }
 
 impl Machine {
@@ -301,11 +300,6 @@ impl Machine {
     #[must_use]
     pub fn limit(&self) -> u32 {
         self.limit
-    }
-
-    /// The kinds this one takes precedence over directly.
-    pub fn precedes(&self) -> impl Iterator<Item = &str> {
-        self.below.iter().map(String::as_str)
     }
 
     /// The state a message of this label leads to from `from`, if `from` allows it.
@@ -472,7 +466,7 @@ pub enum Problem {
     TooManyStates(String),
     /// A declaration names a kind of conversation the description does not have.
     UnknownKind {
-        /// The declaration: `pace`, `cancel`, `limit`, or `precede`.
+        /// The declaration: `pace`, `cancel`, or `limit`.
         declaration: String,
         /// The name it gives.
         kind: String,
@@ -508,11 +502,11 @@ pub enum Problem {
     },
     /// A declaration is made twice for this kind of conversation, or this side of it.
     DuplicateDeclaration {
-        /// The declaration: `pace`, `cancel`, `limit`, or `precede`.
+        /// The declaration: `pace`, `cancel`, or `limit`.
         declaration: String,
         /// The kind of conversation.
         kind: String,
-        /// The side, for a declaration about one, or the kind below, for `precede`.
+        /// The side, for a declaration about one.
         side: Option<String>,
     },
     /// A credit window or a limit of 0.
@@ -522,8 +516,6 @@ pub enum Problem {
         /// The kind of conversation.
         kind: String,
     },
-    /// These kinds take precedence over one another in a cycle.
-    PrecedenceCycle(Vec<String>),
     /// Two includes have this name, or an include and a kind of conversation.
     IncludeName(String),
     /// An `include` names a contract that was not given.
@@ -667,11 +659,6 @@ impl fmt::Display for Problem {
             Self::Zero { declaration, kind } => {
                 write!(f, "`{declaration}` for `{kind}` must be at least 1")
             }
-            Self::PrecedenceCycle(kinds) => write!(
-                f,
-                "{} take precedence over one another in a cycle",
-                kinds.join(", ")
-            ),
             Self::IncludeName(name) => write!(
                 f,
                 "`include` names `{name}`, which another include or a kind of conversation is named"

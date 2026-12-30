@@ -242,30 +242,28 @@ each grant, and is settled when the conversation ends, as in RFC 9000 §4.
 whose sender may be many ahead; in each, the sender stays within the credit
 granted.
 
-### Precedence
+### Room for every conversation
 
-A protocol can say which kinds of conversation take precedence over which.
-Each conversation travels on a stream of its own, so a message of one
-conversation does not wait behind another's bytes on the way, and Portal
-shares the session among its streams. What the conversations still share is
-how much a side may hold unacknowledged across its streams, the community's
-`session_window_bytes`: a backlog that fills it, in a conversation whose
-receiver has not read what it was sent, makes every conversation's messages
-wait for room. Precedence keeps room for the kinds that take precedence: the
-kinds below them may fill the session window only up to what leaves each conversation
-of the kinds above a stream window, `stream_window_bytes`. So a backlog in
-kinds below does not make the kinds above wait for room. This needs room for
-them that fits within the session window, counted from their limits; a contract whose
-precedence does not fit its community is reported, naming the kinds, and is
-not run in it, since the kinds below would wait for room that cannot be left.
-Precedence has no cycles, and kinds at one level share what is left.
-Precedence holds back only what credit allows: a message past the peer's
-credit is refused, whatever its kind's precedence.
+Each conversation travels on a stream of its own, so a message of one does not
+wait behind another's bytes on the way, and Portal sends from each stream in turn.
+What the conversations still share is how much a side may hold unacknowledged
+across its streams, the community's `session_window_bytes`: a backlog that fills
+it, in conversations whose receiver has not read what it was sent, would make
+every conversation wait for room. So a contract runs only where that window holds
+all that a side can send, in as many conversations as the limits allow, before the
+other side has taken any of it. The contract gives the number: a side needs the
+peer's turn or its credit to go on, and a stream's window bounds the rest. A
+contract that needs more is reported, with the kinds that take the most, and is
+not run.
 
-*Shown by:* a protocol whose small messages take precedence over its bulk
-transfers, and one whose kinds share one level; in the first, while transfers
-whose receiver reads nothing fill the session window, a small message is still sent;
-in the second, the same backlog makes every conversation wait for room.
+A protocol does not say which of its conversations goes first on a slow
+connection. That waits for Portal to be able to choose what each packet carries
+([goldenwitch/portal#44](https://github.com/goldenwitch/portal/issues/44)).
+
+*Shown by:* a protocol whose transfers fill each of their streams' windows, with a
+receiver that reads none of them, in a community with the least window the
+protocol fits; every other message the protocol allows is still sent and
+answered; and the same protocol in a smaller window, where it is not run.
 
 ### Sizes and limits
 
@@ -297,7 +295,7 @@ them, and the bound the foundation computes follows from them.
 
 A community contract can say what the group contracts in its community may
 say, and which guarantees of part B they must hold: the machines, pacing,
-precedence, and limits they may choose from, and how much a protocol may ask
+and limits they may choose from, and how much a protocol may ask
 the library to hold for a member. What a ceiling says stays within properties
 the library can decide.
 
@@ -375,15 +373,15 @@ choosing to continue may continue; a protocol that needs its conversations to
 end writes machines without cycles. A member that closes starts no new
 conversations and lets those open on its side end.
 
-The runtime carries what the contract says: its cancellation, pacing, and
-precedence. Within a conversation, messages arrive in the order they were
+The runtime carries what the contract says: its cancellation and pacing.
+Within a conversation, messages arrive in the order they were
 sent.
 
 *Shown by:*
 
 - two members holding different contracts do not exchange messages;
 - a contract not in canonical form is not accepted: one with a machine that is
-  not minimal, states out of their order, precedence that is not reduced, or a
+  not minimal, states out of their order, or a
   state or message that is never reached;
 - each demonstration of part A measures the behavior its contract says, and
   finds it;
@@ -436,8 +434,8 @@ interaction between parts, that keeps it from holding.
 
 Within the protocol layer, conversations delay one another, and none waits on
 another's state. Each conversation has a stream of its own, so a message that
-may be sent waits for room in the session window, which *Precedence* shares,
-and not behind another conversation's bytes; an opening is refused, or waits,
+may be sent waits for room in its own stream's window, and not behind another
+conversation's bytes; an opening is refused, or waits,
 while its kind is at its limit, by *Sizes and limits*, before the conversation
 exists. The results under *One sender per state* are stated for asynchronous
 machines, in which a send can be taken late and a message can stay in flight,
@@ -548,9 +546,7 @@ outside the contract.
   refused ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a
   limit, since together they bound what the library holds (*Foundation*).
-  Cancellation, pacing, and limits are as declared. Precedence is held as
-  its transitive reduction, since a kind takes precedence over every kind it
-  reaches through a chain.
+  Cancellation, pacing, and limits are as declared.
 - **Nothing unreached.** Each state can be reached from the initial state, and
   each message is allowed by some state.
 - **Accepted only in canonical form.** A reader checks each of these, and
@@ -600,9 +596,9 @@ decisions they rest on:
   and resets keep answers held past the limit. Counting to done on both sides
   lets each learn that the conversation *settled*: its stream ended without a
   reset, so the peer took the conversation's end.
-- **Precedence keeps room in the session window,** counted from the limits
-  of the kinds above, because the session window is what conversations on separate
-  streams still share.
+- **The session window has room for every conversation,** counted from the
+  limits and from how far each side can get before it needs its peer, because
+  that window is what conversations on separate streams still share.
 - **Each side has a control stream,** its stream 1, for what belongs to the
   session: its close, and a violation of the session.
 - **A close counts the conversations its side opened,** since streams are not
@@ -611,8 +607,8 @@ decisions they rest on:
   delayed message cannot be told from a lost one (*Lost is declared, not
   observed*).
 
-*Serves:* the foundation, *Cancellation*, *Pacing*, *Precedence*, and *Sizes
-and limits*.
+*Serves:* the foundation, *Cancellation*, *Pacing*, *Room for every
+conversation*, and *Sizes and limits*.
 
 ## Beyond prior art
 
@@ -630,10 +626,11 @@ in flight, and checks that cannot pass for every machine.
   specifications (RFC 9000, RSocket), and the survey found no session-type
   theory of them; their
   interaction with the conversations' machines needs its own invariants.
-- **Precedence as reserved room.** The prior art the survey found treats
-  precedence as advice (RFC 9218); *Precedence* promises that the kinds that
-  take precedence do not wait for room in the session window that a backlog
-  of the kinds below holds.
+- **Room counted from the machines.** HTTP/2 and QUIC share a connection's
+  window among streams and leave its size to each implementation. Deniélou and
+  Yoshida bound a protocol's buffers in messages. *Room for every conversation*
+  bounds what is unacknowledged, in bytes, across the conversations the limits
+  allow, which rests on an answer showing that what it answers was read.
 - **Bounds by declaration, in bytes.** The literature the survey read bounds
   messages for peers that follow the protocol, and gives no bound for a loop
   that never changes direction; the foundation bounds what the library holds

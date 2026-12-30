@@ -8,8 +8,8 @@ protocol over that session.
 
 You write the protocol down as a **contract**: the kinds of conversation two
 sides have, who sends which message when, each field's type and size, how
-many conversations of a kind may be open at once, which are paced, which may
-be cancelled, and which take precedence. The library checks the contract
+many conversations of a kind may be open at once, which are paced, and which
+may be cancelled. The library checks the contract
 before it is used, runs each conversation on a stream of its own, and holds
 both sides to the contract while they talk: a side cannot send what the
 contract does not allow, and what the peer sends that it does not allow ends
@@ -53,8 +53,9 @@ match answers.next().await {
   receives; or the code that opens a conversation awaits its answers in order.
 - **Conversations that share a session.** Each conversation has a stream of
   its own. *Credit* paces a fast sender to a slow receiver, or to the work its
-  behaviors do; *precedence* keeps room for small conversations behind large
-  ones; a conversation can be cancelled. A slow or failing piece of the
+  behaviors do, and a conversation can be cancelled. The session has room for
+  all that the contract lets a side send, so no conversation waits behind
+  another that nobody reads. A slow or failing piece of the
   application holds back its own conversation, and the peer's side of it, and
   no other.
 - **Testable without a clock.** Both sides run over a session in memory, on a
