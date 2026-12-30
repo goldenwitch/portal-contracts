@@ -389,3 +389,16 @@ cancel copy a 4
     let most = explore(CANCELLED, [1, 0], 2, 1);
     assert_eq!(most[&("copy".into(), 1)], ahead(CANCELLED, "copy", 1));
 }
+
+#[test]
+fn the_sum_over_the_kinds_bounds_what_a_side_holds() {
+    const TWO: &str = "\
+kind stop = a:Stop
+kind note = a:Note(x bytes 9)
+limit stop 1
+limit note 2
+";
+    let most = explore(TWO, [2, 0], 0, 0);
+    assert_eq!(most[&("stop".into(), 0)], ahead(TWO, "stop", 0));
+    assert_eq!(most[&("note".into(), 0)], ahead(TWO, "note", 0));
+}

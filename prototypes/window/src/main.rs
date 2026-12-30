@@ -169,7 +169,7 @@ fn background(kind: &str) -> i32 {
     -i32::from(kind == "copy")
 }
 
-const WAYS: [Way; 6] = [
+const WAYS: [Way; 7] = [
     Way {
         name: "nothing, 16 MiB",
         lines: "",
@@ -180,6 +180,13 @@ const WAYS: [Way; 6] = [
     Way {
         name: "`precede` today, 32 MiB",
         lines: PRECEDE,
+        window: Some(32 * MIB),
+        counted: MIB,
+        rank: level,
+    },
+    Way {
+        name: "`precede` today, without the line for `look`, 32 MiB",
+        lines: "precede stop copy\n",
         window: Some(32 * MIB),
         counted: MIB,
         rank: level,
@@ -220,7 +227,7 @@ const QUINN: [(&str, Option<u64>); 2] = [
     ("QUIC's send window raised", Some(64 * MIB)),
 ];
 /// How many times each way is measured, each with other losses.
-const RUNS: u64 = 3;
+const RUNS: u64 = 10;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Load {
@@ -410,11 +417,12 @@ fn milliseconds(mut times: Vec<Option<Duration>>) -> String {
     let show =
         |t: Option<Duration>| t.map_or("never".into(), |t| format!("{:.0}", t.as_secs_f64() * 1e3));
     if times.is_empty() {
-        return "none | none".into();
+        return "none | none | none".into();
     }
     format!(
-        "{} | {}",
+        "{} | {} | {}",
         show(times[times.len() / 2]),
+        show(times[times.len() * 95 / 100]),
         show(times[times.len() - 1])
     )
 }
@@ -491,9 +499,9 @@ async fn measure(way: Way, load: Load, shape: Shape, copies: usize) -> Measured 
 fn table(link: &str, what: &str, shape: Shape, load: Load, ways: &[(Way, usize)]) {
     println!("\n{link}; {what}\n");
     println!(
-        "| | Way | `stop`, median ms | longest | picture, median ms | longest | copies, MB/s |"
+        "| | Way | `stop`, median ms | 95% within | longest | picture, median ms | 95% within | longest | copies, MB/s |"
     );
-    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (quinn, window) in QUINN {
         *SEND_WINDOW.lock().expect("lock") = window;
         for (way, copies) in ways {
@@ -581,7 +589,7 @@ fn main() {
                 "by how many copies run",
                 shape,
                 Load::Read,
-                &[(WAYS[4], 1), (WAYS[4], 4), (WAYS[5], 1), (WAYS[5], 4)],
+                &[(WAYS[5], 1), (WAYS[5], 4), (WAYS[6], 1), (WAYS[6], 4)],
             );
         }
     }

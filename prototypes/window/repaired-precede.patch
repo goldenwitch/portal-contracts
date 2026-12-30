@@ -1,0 +1,385 @@
+--- a/contracts/src/engine.rs
++++ b/contracts/src/engine.rs
+@@ -1579,6 +1579,8 @@
+     /// side holds unacknowledged, with the part, leaves the room its kind keeps.
+     fn may_write(&self, conversation: &Conversation) -> bool {
+         match conversation.outgoing.front() {
++            // An opening is small, and the openings after it wait for it.
++            Some(Frame::Message { opens: Some(_), .. }) => true,
+             // Every frame of a message is held, so that no frame of a kind below fills the room
+             // kept for the kinds above. A credit or a cancel is not: each is small, and a
+             // conversation needs it to go on or to end.
+@@ -1596,6 +1598,17 @@
+         }
+     }
+ 
++    /// Whether precedence holds back a frame of this side's for room in the session window. Once
++    /// the peer acknowledges bytes, and the caller says how many this side then holds
++    /// unacknowledged, the frame may be written.
++    #[must_use]
++    pub fn waits_for_room(&self) -> bool {
++        !self.over
++            && self.conversations.values().any(|conversation| {
++                !conversation.outgoing.is_empty() && !self.may_write(conversation)
++            })
++    }
++
+     /// The first output of the lowest-numbered of this side's conversations whose stream does
+     /// not exist yet: its opening, or, if this side found it in violation first, its reset. A
+     /// conversation's number is its stream's, so its stream is opened before those of the
+--- a/contracts-portal/src/lib.rs
++++ b/contracts-portal/src/lib.rs
+@@ -83,6 +83,11 @@
+     /// The bytes this side holds unacknowledged across its streams.
+     fn unacked(&self) -> u64;
+ 
++    /// Resolves once the peer has acknowledged bytes of this side's since it was called, so that
++    /// what [`Session::unacked`] says may have fallen, or once the session has ended. The adapter
++    /// waits on it while precedence holds a frame back for room.
++    fn acked(&self) -> impl Future<Output = ()> + Send + 'static;
++
+     /// Resolves once the session has started: a link with its peer carries it, so what this
+     /// side writes reaches the peer. If it ends first, how it ended.
+     fn started(&self) -> impl Future<Output = Result<(), NotStarted>> + Send + 'static;
+@@ -630,12 +635,19 @@
+     let ended = session.ended();
+     tokio::pin!(ended);
+     loop {
+-        let (outs, news): (Vec<Out>, bool) = {
++        // An acknowledgement after this is seen by the wait below, so none that comes after the
++        // count of unacknowledged bytes is read is missed.
++        let acked = session.acked();
++        let (outs, news, held): (Vec<Out>, bool, bool) = {
+             let mut state = shared.lock();
+             let unacked = session.unacked().saturating_add(state.queued);
+             state.engine.set_unacked(unacked);
+             let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
+-            (outs, state.engine.take_news())
++            (
++                outs,
++                state.engine.take_news(),
++                state.engine.waits_for_room(),
++            )
+         };
+         // Taking the output can change more than the output: a conversation let go, even one
+         // with nothing to write, can admit an opening that waited, or settle. The other tasks are
+@@ -647,9 +659,13 @@
+         if worked {
+             shared.bump();
+         }
++        // A frame precedence holds back is written once the peer's acknowledgements leave room,
++        // which nothing on this side changes.
+         tokio::select! {
+-            changed = changes.changed() => if changed.is_err() { return },
++            biased;
+             () = &mut ended => break,
++            changed = changes.changed() => if changed.is_err() { return },
++            () = acked, if held => {}
+         }
+     }
+     // At the end, the engine is given the frames already read, past what the reading rule would
+--- a/contracts-portal/src/memory.rs
++++ b/contracts-portal/src/memory.rs
+@@ -3,7 +3,9 @@
+ //! streams are numbered from 1 in the order it opens them; a stream is done once each side has
+ //! let its half go, or once it is reset, which the peer answers at once; closing the session
+ //! lets the peer take no more streams once those it opened are taken; and losing it makes
+-//! reads and writes fail. For tests of the adapter, and of what is built on it.
++//! reads and writes fail. A side holds the bytes it wrote unacknowledged until the peer reads
++//! them, or they are discarded by a reset or by the peer letting its half go. For tests of the
++//! adapter, and of what is built on it.
+ 
+ use std::collections::{HashMap, VecDeque};
+ use std::future::Future;
+@@ -46,6 +48,21 @@
+     waiting: [VecDeque<(usize, u64)>; 2],
+     closed: [bool; 2],
+     lost: bool,
++    /// The bytes each side wrote that the peer has not read, and that were not discarded.
++    unacked: [u64; 2],
++    /// The bytes of each side's that the peer has read, over the session.
++    acked: [u64; 2],
++}
++
++impl Book {
++    fn ended(&self) -> bool {
++        self.lost || (self.closed[0] && self.closed[1] && self.pipes.values().all(Pipe::done))
++    }
++
++    /// Lets go of the bytes `side` wrote that will never be read.
++    fn discard(&mut self, side: usize, bytes: usize) {
++        self.unacked[side] = self.unacked[side].saturating_sub(bytes as u64);
++    }
+ }
+ 
+ struct Shared {
+@@ -177,7 +194,17 @@
+     }
+ 
+     fn unacked(&self) -> u64 {
+-        0
++        self.shared.lock().unacked[self.side]
++    }
++
++    fn acked(&self) -> impl Future<Output = ()> + Send + 'static {
++        let (shared, side) = (self.shared.clone(), self.side);
++        let acked = shared.lock().acked[side];
++        async move {
++            shared
++                .until(|book| book.acked[side] != acked || book.ended())
++                .await;
++        }
+     }
+ 
+     /// A session in memory has started when it is made: its peer is the other of the pair.
+@@ -188,12 +215,7 @@
+     fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+         let shared = self.shared.clone();
+         async move {
+-            shared
+-                .until(|book| {
+-                    book.lost
+-                        || (book.closed[0] && book.closed[1] && book.pipes.values().all(Pipe::done))
+-                })
+-                .await;
++            shared.until(Book::ended).await;
+         }
+     }
+ }
+@@ -207,10 +229,15 @@
+ 
+ impl MemoryStream {
+     fn with<R>(&self, f: impl FnOnce(&mut Pipe, bool) -> R) -> R {
++        self.with_book(|book| {
++            let lost = book.lost;
++            f(book.pipes.get_mut(&self.key).expect("pipe"), lost)
++        })
++    }
++
++    fn with_book<R>(&self, f: impl FnOnce(&mut Book) -> R) -> R {
+         let mut book = self.shared.lock();
+-        let lost = book.lost;
+-        let pipe = book.pipes.get_mut(&self.key).expect("pipe");
+-        let result = f(pipe, lost);
++        let result = f(&mut book);
+         drop(book);
+         self.shared.bump();
+         result
+@@ -238,6 +265,11 @@
+             let n = buf.remaining().min(half.bytes.len());
+             let bytes: Vec<u8> = half.bytes.drain(..n).collect();
+             buf.put_slice(&bytes);
++            // Reading them acknowledges them, which the writer may be waiting for.
++            book.discard(1 - side, n);
++            book.acked[1 - side] += n as u64;
++            drop(book);
++            self.shared.bump();
+             return Poll::Ready(Ok(()));
+         }
+         if half.ended {
+@@ -254,18 +286,24 @@
+         _: &mut Context<'_>,
+         buf: &[u8],
+     ) -> Poll<io::Result<usize>> {
+-        let side = self.side;
+-        Poll::Ready(self.with(|pipe, lost| {
++        let (side, key) = (self.side, self.key);
++        Poll::Ready(self.with_book(|book| {
++            let lost = book.lost;
++            let pipe = book.pipes.get_mut(&key).expect("pipe");
+             if lost || pipe.reset.is_some() {
+                 return Err(io::ErrorKind::BrokenPipe.into());
+             }
+             let half = &mut pipe.halves[side];
+-            if !half.gone {
++            let kept = !half.gone;
++            if kept {
+                 half.bytes.extend(buf);
+             }
+             if let Some(waker) = half.reader.take() {
+                 waker.wake();
+             }
++            if kept {
++                book.unacked[side] += buf.len() as u64;
++            }
+             Ok(buf.len())
+         }))
+     }
+@@ -292,17 +330,24 @@
+     }
+ 
+     fn reset(&self, code: u64) {
+-        let side = self.side;
+-        self.with(|pipe, _| {
+-            if pipe.reset.is_none() {
+-                pipe.reset = Some((code, side));
+-                for half in &mut pipe.halves {
+-                    half.bytes.clear();
+-                    if let Some(waker) = half.reader.take() {
+-                        waker.wake();
+-                    }
++        let (side, key) = (self.side, self.key);
++        self.with_book(|book| {
++            let pipe = book.pipes.get_mut(&key).expect("pipe");
++            if pipe.reset.is_some() {
++                return;
++            }
++            pipe.reset = Some((code, side));
++            let mut discarded = [0; 2];
++            for (writer, half) in pipe.halves.iter_mut().enumerate() {
++                discarded[writer] = half.bytes.len();
++                half.bytes.clear();
++                if let Some(waker) = half.reader.take() {
++                    waker.wake();
+                 }
+             }
++            for (writer, bytes) in discarded.into_iter().enumerate() {
++                book.discard(writer, bytes);
++            }
+         });
+     }
+ 
+@@ -325,8 +370,9 @@
+     }
+ 
+     fn close(self) -> impl Future<Output = Ended> + Send + 'static {
+-        let side = self.side;
+-        self.with(|pipe, _| {
++        let (side, key) = (self.side, self.key);
++        self.with_book(|book| {
++            let pipe = book.pipes.get_mut(&key).expect("pipe");
+             pipe.let_go[side] = true;
+             pipe.halves[side].ended = true;
+             if let Some(waker) = pipe.halves[side].reader.take() {
+@@ -334,7 +380,9 @@
+             }
+             let theirs = &mut pipe.halves[1 - side];
+             theirs.gone = true;
++            let discarded = theirs.bytes.len();
+             theirs.bytes.clear();
++            book.discard(1 - side, discarded);
+         });
+         let (shared, key) = (self.shared.clone(), self.key);
+         async move {
+--- a/contracts-portal/src/portal_session.rs
++++ b/contracts-portal/src/portal_session.rs
+@@ -28,6 +28,15 @@
+         progress.written.saturating_sub(progress.acked)
+     }
+ 
++    fn acked(&self) -> impl Future<Output = ()> + Send + 'static {
++        let mut state = self.state();
++        let acked = state.now().progress.acked;
++        async move {
++            // Once the session settles, no more acknowledgements come: that resolves it too.
++            let _ = state.until(|now| now.progress.acked != acked).await;
++        }
++    }
++
+     fn started(&self) -> impl Future<Output = Result<(), NotStarted>> + Send + 'static {
+         let state = self.state();
+         async move { state.started().await }
+--- a/prototypes/window/src/main.rs
++++ b/prototypes/window/src/main.rs
+@@ -129,7 +129,10 @@
+         Session::close(&self.0);
+     }
+     fn unacked(&self) -> u64 {
+-        Session::unacked(&self.0)
++        self.0.unacked()
++    }
++    fn acked(&self) -> impl Future<Output = ()> + Send + 'static {
++        Session::acked(&self.0)
+     }
+     fn started(&self) -> impl Future<Output = Result<(), NotStarted>> + Send + 'static {
+         Session::started(&self.0)
+@@ -151,6 +154,7 @@
+     rank: fn(&str) -> i32,
+ }
+ 
++#[allow(dead_code)]
+ const PRECEDE: &str = "precede stop copy\nprecede stop look\n";
+ 
+ fn level(_: &str) -> i32 {
+@@ -169,57 +173,7 @@
+     -i32::from(kind == "copy")
+ }
+ 
+-const WAYS: [Way; 7] = [
+-    Way {
+-        name: "nothing, 16 MiB",
+-        lines: "",
+-        window: Some(16 * MIB),
+-        counted: MIB,
+-        rank: level,
+-    },
+-    Way {
+-        name: "`precede` today, 32 MiB",
+-        lines: PRECEDE,
+-        window: Some(32 * MIB),
+-        counted: MIB,
+-        rank: level,
+-    },
+-    Way {
+-        name: "`precede` today, without the line for `look`, 32 MiB",
+-        lines: "precede stop copy\n",
+-        window: Some(32 * MIB),
+-        counted: MIB,
+-        rank: level,
+-    },
+-    Way {
+-        name: "`precede`, smaller reserve, 16 MiB",
+-        lines: PRECEDE,
+-        window: Some(16 * MIB),
+-        counted: 4096,
+-        rank: level,
+-    },
+-    Way {
+-        name: "transport priorities, 16 MiB",
+-        lines: "",
+-        window: Some(16 * MIB),
+-        counted: MIB,
+-        rank: ranks,
+-    },
+-    Way {
+-        name: "room for everything",
+-        lines: "",
+-        window: None,
+-        counted: MIB,
+-        rank: level,
+-    },
+-    Way {
+-        name: "room, copies in the background",
+-        lines: "",
+-        window: None,
+-        counted: MIB,
+-        rank: background,
+-    },
+-];
++const WAYS: [Way; 1] = [Way { name: "`precede`, smaller reserve, three repairs, pictures ranked, 16 MiB", lines: "precede stop view\nprecede view copy\nprecede stop look\n", window: Some(16 * MIB), counted: 65536, rank: level }];
+ 
+ /// Quinn's `send_window` as Portal leaves it, and one that holds a whole session's window.
+ const QUINN: [(&str, Option<u64>); 2] = [
+@@ -589,7 +543,7 @@
+                 "by how many copies run",
+                 shape,
+                 Load::Read,
+-                &[(WAYS[5], 1), (WAYS[5], 4), (WAYS[6], 1), (WAYS[6], 4)],
++                &[],
+             );
+         }
+     }
+--- a/prototypes/window/deps/portal/portal/src/pipe.rs
++++ b/prototypes/window/deps/portal/portal/src/pipe.rs
+@@ -729,6 +729,11 @@
+         Member::from_key(key).open(surface)
+     }
+ 
++    /// The bytes this side holds unacknowledged now.
++    pub fn unacked(&self) -> u64 {
++        self.streams.lock().unacked
++    }
++
+     /// Opens a stream to the peer. It waits only while this side holds `stream_limit` streams
+     /// of its own open, and fails once the session is closed or has opened `stream_total`. The
+     /// peer takes it with `accept_stream` once the stream's first request reaches it.

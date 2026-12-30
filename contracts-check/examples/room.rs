@@ -4,7 +4,7 @@
 //! `cargo run -p contracts-check --example room -- app.contract [name=library.contract ...]`
 //!
 //! Prints what each kind can hold unacknowledged on each side; for each alternative, the
-//! smallest `session_window_bytes` it fits; and each `precede` line that does nothing, with why.
+//! smallest `session_window_bytes` it fits; and each `precede` line that isn't needed, with why.
 
 use std::{collections::BTreeMap, env, fs, process::exit};
 
@@ -160,14 +160,14 @@ fn main() {
             most.join(", ")
         );
     }
-    println!("\nprecede lines that do nothing:");
+    println!("\nprecede lines that aren't needed:");
     let mut dead = 0;
     for (at, line) in text.lines().enumerate() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let ["precede", above, below, ..] = words[..] else {
             continue;
         };
-        if let Some(why) = nothing(&contract, &session, above, below) {
+        if let Some(why) = unneeded(&contract, &session, above, below) {
             dead += 1;
             println!("line {}: {why}", at + 1);
         }
@@ -178,8 +178,8 @@ fn main() {
     );
 }
 
-/// Why a `precede` line does nothing, if it does nothing: in any community, or in this one.
-fn nothing(contract: &Contract, session: &Session, above: &str, below: &str) -> Option<String> {
+/// Why a `precede` line isn't needed, if it isn't: in any community, or in this one.
+fn unneeded(contract: &Contract, session: &Session, above: &str, below: &str) -> Option<String> {
     let kind = |name| contract.kind(name).expect("a kind");
     if !kind(above).precedes().any(|k| k == below) {
         return Some(format!("other lines already put {above} above {below}"));
