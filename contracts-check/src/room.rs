@@ -54,25 +54,15 @@ impl Contract {
     /// no such number, since the side can go on as long as it likes.
     #[must_use]
     pub fn ahead(&self, machine: &Machine, side: Side) -> Option<u64> {
-        let cost = |from: usize, label: &str| {
-            let opens = (from == 0).then(|| machine.name());
-            self.message(label).map_or(0, |m| message_bytes(m, opens))
-        };
-        let states = machine.states();
-        let mine = |at: usize| states[at].sender() == Some(side);
-        let largest = (0..states.len())
-            .filter(|&at| mine(at))
-            .flat_map(|at| states[at].transitions().iter().map(move |t| (at, t)))
-            .map(|(at, t)| cost(at, &t.label))
-            .max()
-            .unwrap_or(0);
-        let credit = machine
-            .pace(side)
-            .map(|window| u64::from(window).saturating_mul(largest));
-        let turn = longest_turn(machine, side, &cost);
-        let sent = match (turn, credit) {
-            (Some(turn), Some(credit)) => turn.min(credit),
-            (turn, credit) => turn.or(credit)?,
+        let turns = self.turns(machine, side);
+        let sent = match (machine.pace(side).map(u64::from), turns.again) {
+            (None, 0) => turns.once,
+            (None, _) => return None,
+            // As many messages as the credit allows, each the largest; and of those that a turn
+            // has only once, no more than it has.
+            (Some(window), again) => window
+                .saturating_mul(turns.largest)
+                .min(turns.once.saturating_add(window.saturating_mul(again))),
         };
         let reason = machine
             .cancel(side)
@@ -114,51 +104,70 @@ impl Contract {
     }
 }
 
-/// The most bytes `side` can send in one turn of its own, or none where a turn can go on for
-/// ever. The walk visits each state once, so it ends for every machine.
-fn longest_turn(machine: &Machine, side: Side, cost: &dyn Fn(usize, &str) -> u64) -> Option<u64> {
-    #[derive(Clone, Copy)]
-    enum Seen {
-        No,
-        Open,
-        Done(u64),
-    }
-    let states = machine.states();
-    let mut seen = vec![Seen::No; states.len()];
-    let mut longest = 0;
-    for start in 0..states.len() {
-        // A walk in depth over the states in which the side sends, without recursion: each entry
-        // is a state and the next of its transitions to follow.
-        let mut path: Vec<(usize, usize)> = vec![(start, 0)];
-        while let Some((at, next)) = path.pop() {
-            if states[at].sender() != Some(side) {
-                seen[at] = Seen::Done(0);
+/// What a side can send in one turn of its own, before the peer has to send a message.
+struct Turns {
+    /// The most bytes of messages that a turn has only once.
+    once: u64,
+    /// The bytes of the largest message that a turn can have again and again, or 0.
+    again: u64,
+    /// The bytes of the largest message.
+    largest: u64,
+}
+
+impl Contract {
+    /// Each walk is over the states of a finite machine, and visits each at most once, or as many
+    /// times as there are states, so it ends.
+    fn turns(&self, machine: &Machine, side: Side) -> Turns {
+        let states = machine.states();
+        let mine = |at: usize| states[at].sender() == Some(side);
+        // The side's messages: the state each is sent in, the one it leads to, and its bytes.
+        let moves: Vec<(usize, usize, u64)> = (0..states.len())
+            .filter(|&at| mine(at))
+            .flat_map(|at| states[at].transitions().iter().map(move |t| (at, t)))
+            .map(|(at, t)| {
+                let opens = (at == 0).then(|| machine.name());
+                let message = self.message(&t.label).expect("a message of the contract");
+                (at, t.to, message_bytes(message, opens))
+            })
+            .collect();
+        // A turn has a message again if it can come back to the state it was sent in.
+        let comes_back = |from: usize, to: usize| {
+            let mut seen = vec![false; states.len()];
+            let mut todo = vec![to];
+            while let Some(at) = todo.pop() {
+                if at == from {
+                    return true;
+                }
+                if mine(at) && !core::mem::replace(&mut seen[at], true) {
+                    todo.extend(states[at].transitions().iter().map(|t| t.to));
+                }
             }
-            if matches!(seen[at], Seen::Done(_)) {
-                continue;
-            }
-            seen[at] = Seen::Open;
-            let Some(transition) = states[at].transitions().get(next) else {
-                let turn = states[at]
-                    .transitions()
-                    .iter()
-                    .map(|t| match seen[t.to] {
-                        Seen::Done(after) => after.saturating_add(cost(at, &t.label)),
-                        Seen::No | Seen::Open => 0,
-                    })
-                    .max()
-                    .unwrap_or(0);
-                seen[at] = Seen::Done(turn);
-                longest = longest.max(turn);
-                continue;
-            };
-            path.push((at, next + 1));
-            match seen[transition.to] {
-                Seen::Open => return None,
-                Seen::Done(_) => {}
-                Seen::No => path.push((transition.to, 0)),
+            false
+        };
+        let mut turns = Turns {
+            once: 0,
+            again: 0,
+            largest: 0,
+        };
+        let mut single = Vec::new();
+        for &(from, to, bytes) in &moves {
+            turns.largest = turns.largest.max(bytes);
+            if comes_back(from, to) {
+                turns.again = turns.again.max(bytes);
+                single.push((from, to, 0));
+            } else {
+                single.push((from, to, bytes));
             }
         }
+        // The most bytes of a path, where a message that can come again counts for none: no path
+        // has another more than once, so none is longer than there are states.
+        let mut after = vec![0u64; states.len()];
+        for _ in 0..states.len() {
+            for &(from, to, bytes) in &single {
+                after[from] = after[from].max(bytes.saturating_add(after[to]));
+            }
+        }
+        turns.once = after.into_iter().max().unwrap_or(0);
+        turns
     }
-    Some(longest)
 }

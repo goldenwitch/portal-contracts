@@ -454,7 +454,7 @@ pace copy desk 64
     );
     let (manifest, _dropspots) = deploy_in(contracts_portal::extensions(&contract), session);
     let (a, b) = portals(&manifest);
-    tokio::time::timeout(Duration::from_secs(600), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let (desk, machine) =
             tokio::try_join!(Contracted::start(a, desk), Contracted::start(b, machine))
                 .expect("start");
@@ -495,6 +495,68 @@ pace copy desk 64
                 .await;
         }
         assert!(desk.violations().is_empty() && machine.violations().is_empty());
+    })
+    .await
+    .expect("in time");
+}
+
+/// The peer abandons a conversation that this side has sent all of, while some of that still
+/// waits for the stream's window.
+#[tokio::test]
+async fn a_conversation_abandoned_before_all_of_it_is_written_is_let_go() {
+    let compiled = contracts::check::notation::compile(
+        "\
+kind copy = machine:Copy sending
+sending = desk:Data(data bytes 65536) sending / desk:Sent
+limit copy 1
+pace copy desk 64
+",
+    )
+    .expect("contract");
+    let sides = ["desk", "machine"].map(|name| compiled.side(name).expect("a side"));
+    let contract = compiled.into_contract();
+    let (manifest, _dropspots) = deploy_with(&contract);
+    let (a, b) = portals(&manifest);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (desk, machine) = tokio::try_join!(
+            Contracted::start(a, sides[0]),
+            Contracted::start(b, sides[1])
+        )
+        .expect("start");
+        let first = machine.open("copy", "Copy", vec![]).expect("copy");
+        let id = peer(first);
+        desk.until(mine(id)).await;
+        // More than the stream's window of 1 MiB, and the end.
+        for _ in 0..40 {
+            desk.send(id, "Data", vec![vec![0; 65536]]).expect("Data");
+        }
+        desk.send(id, "Sent", vec![]).expect("Sent");
+        while desk.journal(id).is_some() {}
+        let mut state = desk.session().state();
+        state
+            .until(|now| now.progress.written - now.progress.acked >= 1 << 20)
+            .await
+            .expect("filled");
+
+        machine.abandon(first).expect("abandon");
+        while machine.journal(first).is_some() {}
+        desk.until(|engine| engine.kind_of(id).is_none()).await;
+
+        // Its kind has room for the next, and the session ends.
+        machine
+            .until(|engine| engine.kind_of(first).is_none())
+            .await;
+        let next = machine.open("copy", "Copy", vec![]).expect("the next");
+        desk.until(mine(peer(next))).await;
+        machine.abandon(next).expect("abandon");
+        until_ended(&desk, peer(next)).await;
+        while machine.journal(next).is_some() {}
+        for side in [&desk, &machine] {
+            side.close();
+        }
+        for side in [&desk, &machine] {
+            side.session().state().ended().await;
+        }
     })
     .await
     .expect("in time");

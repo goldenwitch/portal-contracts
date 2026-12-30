@@ -15,7 +15,7 @@
 pub mod memory;
 mod portal_session;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -200,11 +200,26 @@ struct State {
     decoders: HashMap<Named, Decoder>,
     /// The writer of each conversation's stream.
     writers: HashMap<ConversationId, mpsc::UnboundedSender<Command>>,
+    /// The conversations whose writer has a frame that it has not finished writing. Each takes one
+    /// at a time, so what waits for a stream's window waits in the engine.
+    writing: HashSet<ConversationId>,
     /// The violations of the session this side found.
     violations: Vec<SessionViolation>,
     longest: u64,
     /// Lets the peer's control stream go, once it has been taken.
     let_go_peer_control: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl State {
+    /// The peer reset a conversation's stream: the engine is told, and its writer has nothing more
+    /// to do.
+    fn peer_reset(&mut self, id: ConversationId) {
+        if let Err(problem) = self.engine.peer_reset(id) {
+            self.violations.push(problem);
+        }
+        self.writers.remove(&id);
+        self.writing.remove(&id);
+    }
 }
 
 struct Shared {
@@ -380,6 +395,7 @@ impl<S: Session> Contracted<S> {
                 engine,
                 decoders: HashMap::new(),
                 writers: HashMap::new(),
+                writing: HashSet::new(),
                 violations: Vec::new(),
                 longest,
                 let_go_peer_control: None,
@@ -513,7 +529,8 @@ impl<S: Session> Contracted<S> {
     /// [`Engine::has_unwritten`] says.
     #[must_use]
     pub fn has_unwritten(&self, id: ConversationId) -> bool {
-        self.shared.lock().engine.has_unwritten(id)
+        let state = self.shared.lock();
+        state.writing.contains(&id) || state.engine.has_unwritten(id)
     }
 
     /// The side of the contract this side holds.
@@ -641,7 +658,16 @@ async fn drive<S: Session>(
     loop {
         let (outs, news): (Vec<Out>, bool) = {
             let mut state = shared.lock();
-            let outs = std::iter::from_fn(|| state.engine.transmit()).collect();
+            let State {
+                engine, writing, ..
+            } = &mut *state;
+            let mut outs = Vec::new();
+            while let Some(out) = engine.transmit_to(|id| !writing.contains(&id)) {
+                if let Out::Frame(Named::Conversation(id), _) = out {
+                    writing.insert(id);
+                }
+                outs.push(out);
+            }
             (outs, state.engine.take_news())
         };
         // Taking the output can change more than the output: a conversation let go, even one
@@ -669,6 +695,7 @@ async fn drive<S: Session>(
     }
     state.engine.lose();
     state.writers.clear();
+    state.writing.clear();
     drop(state);
     shared.bump();
 }
@@ -711,7 +738,10 @@ fn dispatch<S: Session>(
                 Named::Control => control.clone(),
                 Named::Conversation(id) => match writer_of(&mut state, open, id) {
                     Some(writer) => writer,
-                    None => return,
+                    None => {
+                        state.writing.remove(&id);
+                        return;
+                    }
                 },
             };
             let _ = writer.send(Command::Write(bytes));
@@ -803,51 +833,98 @@ async fn accept<S: Session>(shared: Arc<Shared>, session: Arc<S>) {
     }
 }
 
-/// Writes what the engine sends on a stream, then ends or resets it.
+/// Writes what the engine sends on a stream, then ends or resets it, and tells the engine how the
+/// stream ended.
 async fn write<T: Stream>(
     shared: Arc<Shared>,
     id: Option<ConversationId>,
     mut stream: Shareable<T>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) {
-    while let Some(command) = commands.recv().await {
-        match command {
+    let mut waiting = VecDeque::new();
+    loop {
+        let command = match waiting.pop_front() {
+            Some(command) => command,
+            None => match commands.recv().await {
+                Some(command) => command,
+                // The peer reset the stream, or the session has ended.
+                None => return,
+            },
+        };
+        let reset = match command {
             Command::Write(bytes) => {
-                if stream.write_all(&bytes).await.is_err() {
-                    break;
-                }
-            }
-            Command::Finish | Command::Reset => {
-                let taken = stream.lock().take();
-                let Some(taken) = taken else { break };
-                if matches!(command, Command::Reset) {
-                    taken.reset(VIOLATION);
-                    let done = taken.done();
-                    drop(taken);
-                    done.await;
-                    if let Some(id) = id {
-                        shared.lock().engine.done(id);
-                    }
-                } else if let Some(id) = id {
-                    let ended = taken.close().await;
-                    let mut state = shared.lock();
-                    match ended {
-                        Ended::Finished => state.engine.done(id),
-                        // A reset that came after this side let the stream go is still a reset:
-                        // the peer did not read all this side wrote.
-                        Ended::Reset => {
-                            if let Err(problem) = state.engine.peer_reset(id) {
-                                state.violations.push(problem);
-                            }
+                match write_or_reset(&mut stream, &bytes, &mut commands, &mut waiting).await {
+                    Written::All => {
+                        if let Some(id) = id {
+                            shared.lock().writing.remove(&id);
+                            shared.bump();
                         }
-                        Ended::Unfinished => {}
+                        continue;
                     }
-                } else {
-                    taken.close().await;
+                    // The peer reset it, or the session has ended: letting it go says which.
+                    Written::Failed => false,
+                    Written::Reset => true,
                 }
-                shared.bump();
-                break;
             }
+            Command::Finish => false,
+            Command::Reset => true,
+        };
+        let taken = stream.lock().take();
+        let Some(taken) = taken else { return };
+        let ended = if reset {
+            taken.reset(VIOLATION);
+            let done = taken.done();
+            drop(taken);
+            done.await;
+            Ended::Finished
+        } else {
+            taken.close().await
+        };
+        let Some(id) = id else { return };
+        let mut state = shared.lock();
+        match ended {
+            Ended::Finished => state.engine.done(id),
+            // A reset that came after this side let the stream go is still a reset: the peer did
+            // not read all this side wrote.
+            Ended::Reset => state.peer_reset(id),
+            Ended::Unfinished => {}
+        }
+        state.writing.remove(&id);
+        drop(state);
+        shared.bump();
+        return;
+    }
+}
+
+/// How writing a frame came out.
+enum Written {
+    All,
+    Failed,
+    /// The stream is to be reset, which does not wait for the peer to make room for the frame.
+    Reset,
+}
+
+/// Writes a frame's bytes, unless the stream is to be reset first. Other commands that come
+/// meanwhile are put in `waiting`.
+async fn write_or_reset<T: Stream>(
+    stream: &mut Shareable<T>,
+    bytes: &[u8],
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    waiting: &mut VecDeque<Command>,
+) -> Written {
+    let write = stream.write_all(bytes);
+    tokio::pin!(write);
+    let mut more = true;
+    loop {
+        tokio::select! {
+            written = &mut write => {
+                return if written.is_ok() { Written::All } else { Written::Failed };
+            }
+            command = commands.recv(), if more => match command {
+                Some(Command::Reset) => return Written::Reset,
+                Some(command) => waiting.push_back(command),
+                None => more = false,
+            },
         }
     }
 }
@@ -936,9 +1013,7 @@ async fn read<T: Stream>(
                     let reset = stream.lock().as_ref().and_then(Stream::reset_by_peer);
                     if let (Named::Conversation(id), Some(_)) = (named, reset) {
                         let mut state = shared.lock();
-                        if let Err(problem) = state.engine.peer_reset(id) {
-                            state.violations.push(problem);
-                        }
+                        state.peer_reset(id);
                         state.decoders.remove(&named);
                         drop(state);
                         shared.bump();
@@ -982,10 +1057,8 @@ async fn read<T: Stream>(
                         (held.as_ref().and_then(Stream::reset_by_peer), held.is_none())
                     };
                     let mut state = shared.lock();
-                    if let (Named::Conversation(id), Some(_)) = (named, reset)
-                        && let Err(problem) = state.engine.peer_reset(id)
-                    {
-                        state.violations.push(problem);
+                    if let (Named::Conversation(id), Some(_)) = (named, reset) {
+                        state.peer_reset(id);
                     }
                     // A stream reset, or let go here, has nothing more to give. Otherwise the
                     // session has ended, and its frames already read are taken as it ends.

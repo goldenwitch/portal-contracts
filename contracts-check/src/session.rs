@@ -40,6 +40,8 @@ pub enum Unfit {
     Room {
         /// The side.
         side: Side,
+        /// The label of a message it sends, since a contract has no name for it.
+        sends: Option<String>,
         /// The most bytes it may hold ([`Contract::room`]).
         room: u64,
         /// The community's `session_window_bytes`.
@@ -73,20 +75,27 @@ impl core::fmt::Display for Unfit {
         match self {
             Self::Room {
                 side,
+                sends,
                 room,
                 session_window_bytes,
                 most,
             } => {
+                match sends {
+                    Some(label) => write!(f, "the side that sends `{label}`")?,
+                    None => write!(f, "{side}")?,
+                }
                 write!(
                     f,
-                    "{side} may hold {room} bytes unacknowledged at once, past the session_window_bytes of {session_window_bytes}, the most of it in"
+                    " may hold {room} bytes unacknowledged at once, past the session_window_bytes of {session_window_bytes}, the most of it in"
                 )?;
                 for (at, holds) in most.iter().enumerate() {
                     let comma = if at == 0 { "" } else { "," };
                     let Holds { kind, limit, each } = holds;
                     write!(f, "{comma} {kind} ({limit} of {each})")?;
                 }
-                Ok(())
+                f.write_str(
+                    "; give the community a larger window, or lower a kind's limit or that side's pace in it",
+                )
             }
             Self::Streams {
                 streams,
@@ -127,6 +136,11 @@ impl Contract {
             .filter(|&side| self.room(side, session) > session.session_window_bytes)
             .map(|side| Unfit::Room {
                 side,
+                sends: self
+                    .messages
+                    .iter()
+                    .find(|message| message.side == side)
+                    .map(|message| message.label.clone()),
                 room: self.room(side, session),
                 session_window_bytes: session.session_window_bytes,
                 most: self.most(side, session),
@@ -154,6 +168,7 @@ impl Contract {
             })
             .collect();
         most.sort_by_key(|h| Reverse(u64::from(h.limit).saturating_mul(h.each)));
+        most.retain(|h| h.each > 0);
         most.truncate(3);
         most
     }

@@ -53,18 +53,15 @@ fn a_contract_does_not_fit_a_window_a_byte_smaller() {
         unfit,
         [Unfit::Room {
             side: Side::Zero,
+            sends: Some("Begin".into()),
             room: 1066,
             session_window_bytes: 1065,
-            most: vec![
-                holds("upload", 1, 1000),
-                holds("ping", 4, 13),
-                holds("status", 2, 0)
-            ],
+            most: vec![holds("upload", 1, 1000), holds("ping", 4, 13)],
         }]
     );
     assert_eq!(
         unfit[0].to_string(),
-        "side 0 may hold 1066 bytes unacknowledged at once, past the session_window_bytes of 1065, the most of it in upload (1 of 1000), ping (4 of 13), status (2 of 0)"
+        "the side that sends `Begin` may hold 1066 bytes unacknowledged at once, past the session_window_bytes of 1065, the most of it in upload (1 of 1000), ping (4 of 13); give the community a larger window, or lower a kind's limit or that side's pace in it"
     );
 }
 

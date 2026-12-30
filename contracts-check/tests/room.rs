@@ -61,3 +61,75 @@ fn a_session_that_fits_has_room_for_what_every_conversation_holds() {
     // `b` opens two copies and four logs, beside its control stream.
     assert_eq!(session.stream_limit, 7);
 }
+
+/// The bytes of a message with one field of this many, whose label has one letter: a frame of its
+/// length, tag, label, count and size, and its parts, each with its length and tag.
+fn bytes(value: u64, size: u64) -> u64 {
+    let parts = value.div_ceil(16384);
+    let lengths: u64 = (0..parts)
+        .map(|part| match (value - part * 16384).min(16384) + 1 {
+            0..=127 => 1,
+            128..=16383 => 2,
+            _ => 3,
+        })
+        .sum();
+    1 + 1 + 2 + 1 + size + value + parts + lengths
+}
+
+#[test]
+fn a_message_of_several_parts_counts_each_whole() {
+    let text = "kind k = b:Q s\ns = a:M(x bytes 40000)\nlimit k 1\n";
+    let contract = notation::compile(text).expect("contract").into_contract();
+    assert_eq!(ahead(&contract, "k", Side::Zero), Some(bytes(40000, 3)));
+}
+
+#[test]
+fn the_smaller_of_turn_and_credit_counts() {
+    // Nine could be sent on credit, and a turn has two.
+    let text = "\
+kind k = b:Q s
+s = a:M(x bytes 1000) t
+t = a:N(x bytes 1000) u
+u = b:R s / b:S
+limit k 1
+pace k a 9
+";
+    let contract = notation::compile(text).expect("contract").into_contract();
+    assert_eq!(ahead(&contract, "k", Side::Zero), Some(2 * bytes(1000, 2)));
+    // One can be sent on credit, and a turn has two.
+    let text =
+        "kind k = b:Q s\ns = a:M(x bytes 1000) t\nt = a:N(x bytes 1000)\nlimit k 1\npace k a 1\n";
+    let contract = notation::compile(text).expect("contract").into_contract();
+    assert_eq!(ahead(&contract, "k", Side::Zero), Some(bytes(1000, 2)));
+}
+
+#[test]
+fn a_message_that_a_turn_has_once_counts_once() {
+    let text = "\
+kind k = b:Q s
+s = a:M(x bytes 262144) t
+t = a:N(x bytes 4096) t / a:O
+limit k 1
+pace k a 16
+";
+    let contract = notation::compile(text).expect("contract").into_contract();
+    // `O` ends the turn, and has no parts: 1 + 1 + 2 + 1 bytes.
+    let once = bytes(262_144, 3) + 5;
+    assert_eq!(
+        ahead(&contract, "k", Side::Zero),
+        Some(once + 16 * bytes(4096, 2))
+    );
+}
+
+#[test]
+fn a_session_has_room_for_one_streams_window_at_the_least() {
+    // Portal takes no smaller window for a session than for a stream.
+    let contract = notation::compile("kind k = a:A\nlimit k 1\n")
+        .expect("contract")
+        .into_contract();
+    let base = Session::default();
+    assert_eq!(
+        contract.session(&base).session_window_bytes,
+        base.stream_window_bytes
+    );
+}

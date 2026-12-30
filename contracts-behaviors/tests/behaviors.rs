@@ -1514,3 +1514,51 @@ async fn a_conversation_that_ends_as_a_violation_does_not_settle() {
         "its stream is reset, so it does not settle"
     );
 }
+
+/// Sends the most an item holds whenever it is asked, without end.
+struct Endless(Arc<AtomicUsize>);
+
+impl Source for Endless {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async move {
+            let asked = self.0.fetch_add(1, Ordering::SeqCst);
+            assert!(asked < 10_000, "it is asked without end");
+            Ok(Message::new("Item", vec![vec![0; 16384]]))
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_nothing_paces_is_asked_for_one_message_past_what_its_stream_holds() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let text = "\
+kind feed = asker:Start items
+items = feeder:Item(x bytes 16384) items / feeder:Done
+limit feed 1
+";
+    // The asker is not bound, and takes nothing that it is sent.
+    let compiled = compile(text);
+    let contract = compiled.contract().clone();
+    let (asker_side, feeder_side) = (
+        compiled.side("asker").expect("asker"),
+        compiled.side("feeder").expect("feeder"),
+    );
+    let mut feeder = Bindings::<()>::new(&contract, feeder_side);
+    let items = compiled.state("feed", "items").expect("items");
+    feeder.source("feed", &[items], move |_, _| Endless(counted.clone()));
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let asker = Contracted::start_with(a, contract.clone(), asker_side, &settings)
+        .await
+        .expect("asker");
+    let feeding = Contracted::start_with(b, contract, feeder_side, &settings)
+        .await
+        .expect("feeder");
+    let _feeding = feeder.run(feeding).expect("complete");
+    asker.open("feed", "Start", vec![]).expect("open");
+    idle().await;
+    // The stream holds 64 of them, and the asker's adapter reads a little ahead.
+    let asked = asked.load(Ordering::SeqCst);
+    assert!((60..70).contains(&asked), "asked {asked} times");
+}

@@ -371,18 +371,22 @@ across the conversations it counts, is its *room*
 ([*Room for every conversation*](../proposals/contracts.md#room-for-every-conversation)).
 For side $`s`$ and kind $`k`$:
 
-- $`\mathrm{turn}(k, s)`$ is the most bytes of messages $`s`$ can send, from
-  any state of $`k`$, before a state whose sender is the peer, or the end. It is
-  infinite where $`s`$ can pass through one of its states twice before that.
-- $`\mathrm{credit}(k, s)`$ is the credit window of $`s`$ times the bytes of its
-  largest message in $`k`$, and infinite where $`k`$ does not pace $`s`$.
+- A *turn* of $`s`$ is a sequence of messages that $`s`$ can send, from any state
+  of $`k`$, up to a state whose sender is the peer, or the end. A message *comes
+  back* where, before that, $`s`$ can return to the state it was sent in.
+- $`\mathrm{once}(k, s)`$ is the most bytes of a turn in the messages that do not
+  come back, and $`\mathrm{again}(k, s)`$ the bytes of the largest that does, or 0.
+- $`\mathrm{largest}(k, s)`$ is the bytes of the largest message of $`s`$ in $`k`$, and
+  $`w`$ its credit window there, infinite where $`k`$ does not pace $`s`$. Here
+  $`\infty \cdot 0 = 0`$.
 - $`\mathrm{extra}(k, s)`$ is the bytes of the longest `Cancel` the contract lets
   $`s`$ send, or 0, and 12 for each message in the peer's credit window, which
   is as many `Credit` frames as can be on their way.
 
 ```math
 \begin{aligned}
-\mathrm{ahead}(k, s) &= \min(\mathrm{turn}(k, s), \mathrm{credit}(k, s)) + \mathrm{extra}(k, s) \\
+\mathrm{ahead}(k, s) &= \min\big(w \cdot \mathrm{largest}(k, s),\
+  \mathrm{once}(k, s) + w \cdot \mathrm{again}(k, s)\big) + \mathrm{extra}(k, s) \\
 \mathrm{room}(s) &= 14 + \textstyle\sum_k \mathrm{limit}(k) \cdot
   \min(\mathrm{ahead}(k, s),\ \mathtt{stream\_window\_bytes})
 \end{aligned}

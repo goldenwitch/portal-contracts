@@ -1458,6 +1458,14 @@ impl Engine {
     /// each in turn, then the close of the session once both sides have closed and the engine
     /// holds no conversation.
     pub fn transmit(&mut self) -> Option<Out> {
+        self.transmit_to(|_| true)
+    }
+
+    /// As [`Engine::transmit`], and holding the frames of each conversation whose stream is not
+    /// `free` to take one, so that what has not been written stays here: [`Engine::has_unwritten`]
+    /// tells of it, and a cancellation or a violation drops it. A stream that does not exist yet
+    /// is free.
+    pub fn transmit_to(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
         if let Some(out) = self.last.pop_front() {
             return Some(out);
         }
@@ -1481,7 +1489,8 @@ impl Engine {
         if let Some(out) = self.first_of_next_stream() {
             return Some(out);
         }
-        while let Some(id) = self.credit_due.pop_first() {
+        while let Some(id) = self.credit_due.iter().copied().find(|id| free(*id)) {
+            self.credit_due.remove(&id);
             let Some(pacing) = self
                 .conversations
                 .get_mut(&id)
@@ -1503,7 +1512,7 @@ impl Engine {
         if let Some(out) = self.release() {
             return Some(out);
         }
-        if let Some(out) = self.next_frame() {
+        if let Some(out) = self.next_frame(free) {
             return Some(out);
         }
         if !self.session_closed && self.quiet() {
@@ -1569,15 +1578,18 @@ impl Engine {
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
-    /// The next frame of a conversation's, from the conversation after the one written last.
-    fn next_frame(&mut self) -> Option<Out> {
+    /// The next frame of a conversation's whose stream is `free`, from the conversation after the
+    /// one written last.
+    fn next_frame(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
         let after = self.cursor;
         let id = self
             .conversations
             .iter()
             .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
             .chain(self.conversations.iter())
-            .find(|(id, c)| (c.written || id.opener == Who::Peer) && !c.outgoing.is_empty())
+            .find(|(id, c)| {
+                (c.written || id.opener == Who::Peer) && !c.outgoing.is_empty() && free(**id)
+            })
             .map(|(id, _)| *id)?;
         self.cursor = Some(id);
         let conversation = self.conversations.get_mut(&id).expect("found");

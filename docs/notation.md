@@ -123,9 +123,18 @@ A contract is run in a community whose settings have a stream for each
 conversation that its limits allow, and room in the session window for all that
 each side can send in them before the other takes any of it
 ([conversations](../spec/conversations.md#room)). `contracts_portal::session`
-gives the least settings that have both. What takes the room is a kind in which a
-side can send as long as it likes: each conversation of it counts as a whole
-`stream_window_bytes`. A `pace` line, or a lower `limit`, makes it less.
+gives the least settings that have both.
+
+A kind in which a side can send as long as it likes takes the most: each
+conversation of it counts as a whole `stream_window_bytes`. A lower `limit`
+makes that less. So does a `pace` line, where the messages it lets be on their way
+come to less than that window: `pace put client 16`, with messages of 64 KiB, still
+fills one of 1 MiB.
+
+The window is memory that each computer may need. While neither application takes
+what it is sent, a computer holds what the other side has sent and what it has
+sent itself, each up to the room its side needs, and QUIC has copies of some of
+what is being sent.
 
 ## Including a contract
 
