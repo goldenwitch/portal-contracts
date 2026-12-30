@@ -250,8 +250,8 @@ let running = serve(side, values)?;
 ```
 
 `Contracted::start` reads the contract and the session settings from the
-community's manifest, and refuses a community that carries no contract, a contract whose precedence does not fit the community, or whose
-bound on what a side holds does not fit. It returns once the session has
+community's manifest, and refuses a community that carries no contract, a contract whose precedence or limits do
+not fit the community, or whose bound on what a side holds does not fit. It returns once the session has
 started: once a link with the peer carries it, so what the side sends reaches
 the peer. A portal looks for its first peer until it is closed; to wait less,
 drop the future when your own deadline passes. Bindings generated from another

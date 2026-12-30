@@ -3,8 +3,8 @@
 //! Portal's does. The contract is the one the community's manifest carries: the application
 //! chooses the side it holds and starts a [`Contracted`] from its [`portal::Portal`], which reads
 //! the contract from the community's extensions under [`EXTENSION`] and its settings from the
-//! same manifest. The adapter refuses a contract whose precedence does not fit the community,
-//! waits until the session has started, puts each conversation on a stream of its own, runs
+//! same manifest. The adapter refuses a contract whose precedence or limits do not fit the
+//! community, waits until the session has started, puts each conversation on a stream of its own, runs
 //! this side's control stream, reads each stream as the conversation's journal is taken, and
 //! ends the conversations still open as lost once the session ends.
 //!
@@ -124,9 +124,10 @@ pub enum Ended {
 /// Why a side could not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// The contract's precedence does not fit the community's settings: each kind whose room
-    /// for the kinds above it leaves no stream's window, and the room. Run, those kinds would
-    /// wait for room that cannot be left.
+    /// The contract does not fit the community's settings: each kind whose room for the kinds
+    /// above it leaves no stream's window, and the room, and the streams its limits hold open
+    /// if they are past `stream_limit`. Run, those kinds would wait for room that cannot be
+    /// left, or an opening would wait for a stream, and hold back every opening after it.
     Unfit(Vec<Unfit>),
     /// The contract's bound on what the library holds does not fit in 64 bits under the
     /// community's settings.
@@ -147,12 +148,12 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unbounded(unbounded) => unbounded.fmt(f),
-            Self::Unfit(kinds) => {
-                let names: Vec<&str> = kinds.iter().map(|u| u.kind.as_str()).collect();
+            Self::Unfit(unfit) => {
+                let reasons: Vec<String> = unfit.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "the contract's precedence does not fit the community: {}",
-                    names.join(", ")
+                    "the contract does not fit the community: {}",
+                    reasons.join("; ")
                 )
             }
             Self::Io(error) => write!(f, "the control stream could not be opened: {error}"),
@@ -344,8 +345,8 @@ impl<S: Session> Contracted<S> {
     ///
     /// # Errors
     ///
-    /// Refuses a contract whose precedence does not fit `settings`, or whose bound does not fit in
-    /// 64 bits under them, and fails when the session ends before it starts, or the control
+    /// Refuses a contract whose precedence or limits do not fit `settings`, or whose bound does
+    /// not fit in 64 bits under them, and fails when the session ends before it starts, or the control
     /// stream cannot be opened.
     pub async fn start_with(
         session: S,
