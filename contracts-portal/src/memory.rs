@@ -180,6 +180,11 @@ impl Session for Memory {
         0
     }
 
+    /// A session in memory has started when it is made: its peer is the other of the pair.
+    fn started(&self) -> impl Future<Output = Result<(), portal::NotStarted>> + Send + 'static {
+        std::future::ready(Ok(()))
+    }
+
     fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
         let shared = self.shared.clone();
         async move {

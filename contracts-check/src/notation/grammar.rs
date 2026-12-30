@@ -15,6 +15,7 @@ use alloc::{
     vec::Vec,
 };
 
+use super::include::{self, Included};
 use super::syntax::{self, Expr, Grammar, Message};
 use crate::{Draft, DraftField, DraftKind, DraftMessage, DraftState, Error, Problem};
 
@@ -26,7 +27,10 @@ struct Rules<'g> {
     nullable: BTreeMap<&'g str, bool>,
 }
 
-pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
+pub(crate) fn judge(
+    grammar: &Grammar,
+    given: &BTreeMap<String, Included>,
+) -> Result<Draft, Vec<Error>> {
     let mut errors = Vec::new();
 
     let mut bodies = BTreeMap::new();
@@ -66,7 +70,7 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
         .filter(|rule| rule.kind)
         .map(|rule| rule.name.as_str())
         .collect();
-    if kinds.is_empty() {
+    if kinds.is_empty() && grammar.includes.is_empty() {
         errors.push(Error::anywhere(Problem::NoKinds));
     }
     let used = reach(&refs, kinds.iter().copied());
@@ -166,6 +170,27 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
         return Err(errors);
     }
 
+    let mut draft = Draft {
+        version: grammar.versions.first().map(|(version, _)| version.clone()),
+        messages: by_label
+            .into_values()
+            .map(|m| DraftMessage {
+                label: m.label,
+                side: m.side,
+                fields: m
+                    .fields
+                    .iter()
+                    .map(|f| DraftField {
+                        name: f.name.clone(),
+                        ty: f.ty,
+                        size: f.size,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        kinds: machines,
+    };
+
     // Declarations name a kind of conversation, and are made once for each kind, or each side
     // of it. Whether pacing has a side to pace, and whether precedence holds, the draft checks.
     let mut declared: BTreeSet<(&str, &str, Option<&str>)> = BTreeSet::new();
@@ -175,8 +200,21 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
         ("pace", &grammar.paces),
         ("precede", &grammar.precedes),
     ] {
+        // `precede` can name an included kind, and the other declarations name this contract's.
+        if word == "precede" {
+            match include::join(&draft, &grammar.includes, given) {
+                Ok(joined) => {
+                    draft.messages.extend(joined.messages);
+                    draft.kinds.extend(joined.kinds);
+                }
+                Err(found) => {
+                    errors.extend(found);
+                    return Err(errors);
+                }
+            }
+        }
         for d in list {
-            let Some(kind) = machines.iter_mut().find(|m| m.name == d.kind) else {
+            let Some(kind) = draft.kinds.iter_mut().find(|m| m.name == d.kind) else {
                 errors.push(Error::at(
                     d.line,
                     Problem::UnknownKind {
@@ -202,33 +240,25 @@ pub(crate) fn judge(grammar: &Grammar) -> Result<Draft, Vec<Error>> {
                 "cancel" => kind.cancel.push((side, d.number)),
                 "pace" => kind.pace.push((side, d.number)),
                 "limit" => kind.limit = Some(d.number),
+                // An included kind can have the order already, from its own contract.
+                _ if kind.precede.contains(&side) => {}
                 _ => kind.precede.push(side),
             }
+        }
+    }
+    // The contract's version is given at most once, and is a version as SemVer writes one.
+    for (at, (version, line)) in grammar.versions.iter().enumerate() {
+        if at > 0 {
+            errors.push(Error::at(*line, Problem::DuplicateVersion));
+        } else if !crate::is_semver(version.as_bytes()) {
+            errors.push(Error::at(*line, Problem::BadVersion(version.clone())));
         }
     }
     if !errors.is_empty() {
         return Err(errors);
     }
 
-    Ok(Draft {
-        messages: by_label
-            .into_values()
-            .map(|m| DraftMessage {
-                label: m.label,
-                side: m.side,
-                fields: m
-                    .fields
-                    .iter()
-                    .map(|f| DraftField {
-                        name: f.name.clone(),
-                        ty: f.ty,
-                        size: f.size,
-                    })
-                    .collect(),
-            })
-            .collect(),
-        kinds: machines,
-    })
+    Ok(draft)
 }
 
 /// The rules an expression refers to, and the messages it names.

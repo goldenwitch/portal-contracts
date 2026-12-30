@@ -1,0 +1,21 @@
+[package]
+name = "contracts-screen-tests"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A library with a contract of its own, for the tests' contracts to include."
+links = "contracts_screen_tests"
+
+[lints]
+workspace = true
+
+[dependencies]
+contracts-behaviors = { path = "../../contracts-behaviors" }
+contracts-portal = { path = "../../contracts-portal" }
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+contracts-build = { path = "../../contracts-build" }

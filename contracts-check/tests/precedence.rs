@@ -66,23 +66,24 @@ fn a_kind_keeps_room_for_each_conversation_above_it() {
 }
 
 #[test]
-fn a_contract_needs_a_stream_for_each_conversation_its_limits_allow_and_its_control_stream() {
+fn a_side_needs_a_stream_for_each_conversation_it_may_open_and_its_control_stream() {
     let contract = check(CONTRACT).expect("contract");
-    // 4 pings, 2 statuses and 1 upload, and the control stream.
-    assert_eq!(contract.streams(), 8);
+    // Side a opens 4 pings and 1 upload, beside its control stream. Side b opens 2 statuses, and
+    // needs fewer.
+    assert_eq!(contract.streams(), 6);
     let exact = Session {
-        stream_limit: 8,
+        stream_limit: 6,
         ..Session::default()
     };
     assert_eq!(contract.fits(&exact), Ok(()));
     assert_eq!(
         contract.fits(&Session {
-            stream_limit: 7,
+            stream_limit: 5,
             ..exact
         }),
         Err(vec![Unfit::Streams {
-            streams: 8,
-            stream_limit: 7
+            streams: 6,
+            stream_limit: 5
         }])
     );
 }
@@ -105,14 +106,14 @@ fn a_contract_that_fits_in_neither_way_is_reported_both_ways() {
                 reserve: 6000
             },
             Unfit::Streams {
-                streams: 8,
+                streams: 6,
                 stream_limit: 2
             }
         ]
     );
     assert_eq!(
         unfit[1].to_string(),
-        "the kinds' limits and the control stream need 8 streams open at once, past the stream_limit of 2"
+        "the limits let one side hold 6 streams of its own open at once, its control stream among them, past the stream_limit of 2"
     );
 }
 

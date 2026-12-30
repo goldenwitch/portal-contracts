@@ -6,7 +6,7 @@ use alloc::{string::String, vec, vec::Vec};
 
 use crate::{
     Contract, Error, Field, FieldType, Machine, Message, Problem, Side, State, Transition, graph,
-    is_name,
+    is_name, is_semver,
 };
 
 fn refuse<T>(rule: &'static str) -> Result<T, Error> {
@@ -64,6 +64,15 @@ impl Reader<'_> {
         let bytes = self.take(n)?;
         if !is_name(bytes) {
             return refuse("a name is not one or more ASCII letters, digits, or `_`");
+        }
+        Ok(bytes.iter().map(|&b| char::from(b)).collect())
+    }
+
+    fn version(&mut self) -> Result<String, Error> {
+        let n = self.count(1)?;
+        let bytes = self.take(n)?;
+        if !is_semver(bytes) {
+            return refuse("a version is not a SemVer 2.0.0 version in its one spelling");
         }
         Ok(bytes.iter().map(|&b| char::from(b)).collect())
     }
@@ -162,6 +171,11 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
             below,
         });
     }
+    let version = if r.at == bytes.len() {
+        None
+    } else {
+        Some(r.version()?)
+    };
     if r.at != bytes.len() {
         return refuse("bytes follow the contract");
     }
@@ -292,6 +306,7 @@ pub fn read(bytes: &[u8]) -> Result<Contract, Error> {
     Ok(Contract {
         messages,
         kinds,
+        version,
         bytes: bytes.to_vec(),
     })
 }
@@ -317,9 +332,9 @@ fn opt(out: &mut Vec<u8>, value: Option<u32>) {
     }
 }
 
-/// Writes messages and machines in the encoding. They are assumed to be in canonical form;
-/// reading the result checks that they are.
-pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
+/// Writes messages, machines, and a version in the encoding. They are assumed to be in canonical
+/// form; reading the result checks that they are.
+pub(crate) fn write(messages: &[Message], kinds: &[Machine], version: Option<&str>) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&u32_of(messages.len()));
     for message in messages {
@@ -367,6 +382,9 @@ pub(crate) fn write(messages: &[Message], kinds: &[Machine]) -> Vec<u8> {
         for below in &kind.below {
             out.extend_from_slice(&u32_of(kind_index(below)));
         }
+    }
+    if let Some(version) = version {
+        text(&mut out, version);
     }
     out
 }

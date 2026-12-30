@@ -13,15 +13,18 @@ when, and only when, they appear in all capitals, as shown here.
 
 ## Contracts
 
-- **Contract**: the machines of its kinds of conversation and what it declares
-  about them, in one encoding, holding nothing that has no effect
-  ([encoding](encoding.md)).
+- **Contract**: the machines of its kinds of conversation, what it declares
+  about them, and the version its author may give it, in one encoding. Each
+  part other than the version has an effect ([encoding](encoding.md)).
 - **Encoding**: a contract's one byte form. A contract's identity is its
   encoding ([encoding](encoding.md#what-a-contract-gives-a-session)).
 - **Effect**: what a contract makes a side do: what it is allowed to send,
   what it is required to accept, when it is allowed to write, and the reading
   instructions for a value. Two contracts with different encodings have
-  different effects ([encoding](encoding.md)).
+  different effects or different versions ([encoding](encoding.md)).
+- **Version**: the SemVer version a contract's author may give it. It is part
+  of the contract's identity, so members whose contracts differ in version
+  never meet, and versioned traffic stays apart ([encoding](encoding.md#version)).
 - **Notation**: a way of writing a contract by hand, with names for its states
   and fields, which the encoding does not carry. It is not part of a contract
   ([`contracts-check`](../contracts-check/src/notation/mod.rs)).
@@ -166,8 +169,8 @@ when, and only when, they appear in all capitals, as shown here.
   message's entry is taken.
 - **Grant**: to raise the granted total, and send it in a `Credit`.
 - **Limit**: the most conversations of a kind open at once. A contract's
-  limits **fit** a community when a stream for each conversation they allow,
-  and the control stream, are at most `stream_limit`
+  limits **fit** a community when a stream for each conversation that they let a
+  side open, and its control stream, are at most `stream_limit`
   ([conversations](conversations.md#limits)).
 - **Precedence**: a kind takes precedence over the kinds below it, and keeps
   a **reserve** of room in the session window for them

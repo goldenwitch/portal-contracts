@@ -278,3 +278,38 @@ fn a_kind_named_with_a_capital_is_told_why() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn a_version_line_gives_the_contract_its_version_once() {
+    let plain = contract(RUN);
+    assert_eq!(plain.version(), None);
+    let versioned = contract(&format!("version 2.1.0-rc.1+build.7  # a comment\n{RUN}"));
+    assert_eq!(versioned.version(), Some("2.1.0-rc.1+build.7"));
+    assert_eq!(versioned.kinds(), plain.kinds());
+    assert_ne!(versioned.bytes(), plain.bytes());
+    assert_eq!(&versioned.bytes()[..plain.bytes().len()], plain.bytes());
+    // Where the line stands does not matter.
+    assert_eq!(
+        contract(&format!("{RUN}version 2.1.0-rc.1+build.7\n")),
+        versioned
+    );
+
+    assert_eq!(
+        refuse(&format!("version 1.0.0\n{RUN}version 1.0.1\n")),
+        [Problem::DuplicateVersion]
+    );
+    assert_eq!(
+        refuse(&format!("version 1.0\n{RUN}")),
+        [Problem::BadVersion("1.0".into())]
+    );
+    assert_eq!(
+        refuse(&format!("version 1.0.0 extra\n{RUN}")),
+        [Problem::BadVersion("1.0.0 extra".into())]
+    );
+    let errors = notation::compile(&format!("{RUN}version 01.0.0\n")).expect_err("refused");
+    assert_eq!(errors[0].line, Some(6));
+
+    // A rule may still be named `version`.
+    let named = contract("kind run = desk:Run version\nversion = rescue:Done\nlimit run 1\n");
+    assert_eq!(named.version(), None);
+}

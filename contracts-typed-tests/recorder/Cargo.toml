@@ -1,0 +1,23 @@
+[package]
+name = "contracts-recorder-tests"
+version = "0.1.0"
+# An application can be of an older edition than the generator, whose code compiles in its.
+edition = "2018"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A library whose contract includes another library's, for the tests' contracts to include."
+links = "contracts_recorder_tests"
+
+[lints]
+workspace = true
+
+[dependencies]
+contracts-behaviors = { path = "../../contracts-behaviors" }
+contracts-portal = { path = "../../contracts-portal" }
+contracts-screen-tests = { path = "../screen" }
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+contracts-build = { path = "../../contracts-build" }

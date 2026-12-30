@@ -29,10 +29,10 @@ async fn sides() -> (Contracted<Memory>, Contracted<Memory>, Memory) {
     let (a, b) = pair();
     let observer = a.handle();
     let settings = Settings::default();
-    let desk = Contracted::start(a, contract.clone(), desk_side, &settings)
+    let desk = Contracted::start_with(a, contract.clone(), desk_side, &settings)
         .await
         .expect("desk");
-    let rescue = Contracted::start(b, contract, rescue_side, &settings)
+    let rescue = Contracted::start_with(b, contract, rescue_side, &settings)
         .await
         .expect("rescue");
     (desk, rescue, observer)
@@ -206,7 +206,7 @@ async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
         session_window_bytes: 16 << 20,
         ..Settings::default()
     };
-    match Contracted::start(a, contract, contracts::Side::Zero, &settings).await {
+    match Contracted::start_with(a, contract, contracts::Side::Zero, &settings).await {
         Err(contracts_portal::StartError::Unfit(unfit)) => {
             assert_eq!(
                 unfit,
@@ -224,16 +224,17 @@ async fn a_contract_whose_precedence_does_not_fit_is_not_run() {
 #[tokio::test]
 async fn a_contract_whose_limits_need_more_streams_than_the_community_allows_is_not_run() {
     let contract = contracts::check::notation::compile(
-        "kind note = a:Note\nkind run = b:Run\nlimit note 40\nlimit run 24\n",
+        "kind note = a:Note\nkind run = b:Run\nlimit note 64\nlimit run 64\n",
     )
     .expect("contract")
     .into_contract();
     let (a, _b) = pair();
-    // Forty notes and twenty-four runs, each on a stream of its own, and the control stream: 65
-    // streams, one past the community's 64. The 65th opening would wait for a stream, and hold
+    // Each side may open 64 conversations, each on a stream of its own, beside its control stream:
+    // 65 streams, one past the community's 64. The 65th opening would wait for a stream, and hold
     // back every opening after it.
     let settings = Settings::default();
-    let Err(error) = Contracted::start(a, contract, contracts::Side::Zero, &settings).await else {
+    let Err(error) = Contracted::start_with(a, contract, contracts::Side::Zero, &settings).await
+    else {
         panic!("started");
     };
     let message = error.to_string();

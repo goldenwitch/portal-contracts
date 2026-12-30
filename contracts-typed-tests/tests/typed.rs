@@ -70,9 +70,7 @@ fn feeder(seen: &Seen) -> talk::feeder::Bindings<mpsc::UnboundedSender<String>, 
             items: |_, start| {
                 if start.note == "fail" {
                     return Box::new(stock::try_once(async {
-                        Err(Failed {
-                            reason: b"no items today".to_vec(),
-                        })
+                        Err(Failed::new("no items today"))
                     }))
                         as Box<dyn contracts_behaviors::typed::Source<feed::Items>>;
                 }
@@ -126,7 +124,8 @@ fn feeder(seen: &Seen) -> talk::feeder::Bindings<mpsc::UnboundedSender<String>, 
 async fn run(
     seen: &Seen,
 ) -> (
-    talk::asker::Running<contracts_portal::memory::Memory, (), ()>,
+    // The asker keeps no context, so `Running`'s context parameters take their default, `()`.
+    talk::asker::Running<contracts_portal::memory::Memory>,
     talk::feeder::Running<contracts_portal::memory::Memory, mpsc::UnboundedSender<String>>,
 ) {
     let (zero, one, _) = sides(&talk::contract()).await.expect("sides");
@@ -366,4 +365,14 @@ async fn the_helper_that_waits_for_idleness_returns_once_no_task_can_go_on() {
     let (_asker, _feeder) = run(&events).await;
     idle().await;
     assert!(seen.try_recv().is_err(), "nothing happens");
+}
+
+#[test]
+fn the_bindings_carry_the_contract_s_version() {
+    assert_eq!(contracts_typed_tests::talk::VERSION, Some("1.0.0"));
+    assert_eq!(
+        contracts_typed_tests::talk::contract().version(),
+        contracts_typed_tests::talk::VERSION
+    );
+    assert_eq!(contracts_typed_tests::edge::VERSION, None);
 }

@@ -4,7 +4,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::Contract;
+use crate::{Contract, Side};
 
 /// A community's `[session]` settings, as Portal's manifest gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,10 +42,10 @@ pub enum Unfit {
         /// The bytes kept for the kinds above it.
         reserve: u64,
     },
-    /// The streams a side may hold open at once under the contract's limits, its control
-    /// stream among them, are more than `stream_limit`.
+    /// The streams of its own that one side may hold open at once under the contract's limits, its
+    /// control stream among them, are more than `stream_limit`.
     Streams {
-        /// The kinds' limits summed, plus 1 for the control stream.
+        /// The most that either side may ([`Contract::streams`]).
         streams: u64,
         /// The community's `stream_limit`.
         stream_limit: u64,
@@ -64,7 +64,7 @@ impl core::fmt::Display for Unfit {
                 stream_limit,
             } => write!(
                 f,
-                "the kinds' limits and the control stream need {streams} streams open at once, past the stream_limit of {stream_limit}"
+                "the limits let one side hold {streams} streams of its own open at once, its control stream among them, past the stream_limit of {stream_limit}"
             ),
         }
     }
@@ -106,19 +106,23 @@ impl Contract {
         false
     }
 
-    /// The most streams of its own a side holds open at once under the contract: one for each
-    /// conversation the kinds' limits let it count, and its control stream.
+    /// The most streams of its own that either side holds open at once under the contract: one for
+    /// each conversation that the limits let it open, and its control stream.
     #[must_use]
     pub fn streams(&self) -> u64 {
-        self.kinds
-            .iter()
-            .map(|machine| u64::from(machine.limit()))
-            .fold(1, u64::saturating_add)
+        let opened_by = |side| {
+            self.kinds
+                .iter()
+                .filter(|machine| machine.states()[0].sender() == Some(side))
+                .map(|machine| u64::from(machine.limit()))
+                .fold(1, u64::saturating_add)
+        };
+        opened_by(Side::Zero).max(opened_by(Side::One))
     }
 
     /// Whether the contract fits a community's settings: for each kind, the room it keeps for
-    /// the kinds above it leaves a stream's window of the session's; and the streams its limits
-    /// hold open, with the control stream, are at most `stream_limit`.
+    /// the kinds above it leaves a stream's window of the session's; and the streams that its
+    /// limits let either side open, with its control stream, are at most `stream_limit`.
     ///
     /// # Errors
     ///

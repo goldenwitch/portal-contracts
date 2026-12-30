@@ -5,9 +5,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use contracts_behaviors::Unbound;
 use contracts_behaviors::typed::{End, Next, stock};
-use contracts_portal::{Contracted, Session};
+use contracts_behaviors::{Contracted, Refusal, Session, Unbound};
 
 contracts_behaviors::include_contract!(store);
 
@@ -82,14 +81,15 @@ pub fn serve<S: Session>(
 
 /// The client's side, running.
 pub struct Client<S: Session> {
-    running: store::client::Running<S, (), (), ()>,
+    // Each kind's context is `()`, which `Running`'s type parameters default to.
+    running: store::client::Running<S>,
 }
 
 /// Why an action of the client's did not finish as asked.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     /// The conversation could not be opened.
-    Refused(String),
+    Refused(Refusal),
     /// It ended another way than the kind's end.
     Ended(End),
     /// The server refused to store the value.
@@ -130,7 +130,7 @@ impl<S: Session> Client<S> {
                 (),
             )
             .await;
-        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(StoreError::Refused)?;
         match answers.next().await {
             Next::Received(get::Received::Value(value)) => Ok(Some(value.value)),
             Next::Received(get::Received::Missing) => Ok(None),
@@ -149,7 +149,7 @@ impl<S: Session> Client<S> {
             value,
         };
         let opened = self.running.put.open_awaited_when_room(put, ()).await;
-        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(StoreError::Refused)?;
         match answers.next().await {
             Next::Received(put::Received::Stored) => Ok(()),
             Next::Received(put::Received::Refused(refused)) => {
@@ -169,7 +169,7 @@ impl<S: Session> Client<S> {
             prefix: prefix.to_owned(),
         };
         let opened = self.running.list.open_awaited_when_room(list, ()).await;
-        let mut answers = opened.map_err(|refusal| StoreError::Refused(refusal.to_string()))?;
+        let mut answers = opened.map_err(StoreError::Refused)?;
         let mut keys = Vec::new();
         loop {
             match answers.next().await {

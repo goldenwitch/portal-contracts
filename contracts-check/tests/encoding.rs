@@ -123,9 +123,76 @@ fn the_input_is_read_whole_and_no_further() {
             "prefix of {end}"
         );
     }
+    // Bytes after the kinds are read as a version, and must be one.
     let mut longer = good.clone();
     longer.push(0);
+    assert_eq!(refused(&longer), "the input ends early");
+    let versioned = ask_answer(|b| b.plain().text("1.0.0"));
+    let mut longer = versioned.clone();
+    longer.push(0);
     assert_eq!(refused(&longer), "bytes follow the contract");
+}
+
+#[test]
+fn a_version_follows_the_kinds_and_its_absence_is_no_bytes() {
+    let plain = read(&ask_answer(Bytes::plain)).expect("reads");
+    assert_eq!(plain.version(), None);
+    let versioned = read(&ask_answer(|b| b.plain().text("1.2.0-rc.1+build.5"))).expect("reads");
+    assert_eq!(versioned.version(), Some("1.2.0-rc.1+build.5"));
+    assert_eq!(versioned.kinds(), plain.kinds());
+    assert_eq!(versioned.messages(), plain.messages());
+    assert_ne!(versioned, plain, "a contract's identity is its encoding");
+    // Build metadata is part of the encoding too.
+    let built = read(&ask_answer(|b| b.plain().text("1.2.0-rc.1+build.6"))).expect("reads");
+    assert_ne!(built, versioned);
+}
+
+#[test]
+fn a_version_is_semver_in_its_one_spelling() {
+    for good in [
+        "0.0.0",
+        "1.2.3",
+        "10.20.30",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-0.3.7",
+        "1.0.0-x.7.z.92",
+        "1.0.0-x-y-z.--",
+        "1.0.0-alpha+001",
+        "1.0.0+20130313144700",
+        "1.0.0-beta+exp.sha.5114f85",
+        "1.0.0+21AF26D3----117B344092BD",
+    ] {
+        let contract = read(&ask_answer(|b| b.plain().text(good))).expect(good);
+        assert_eq!(contract.version(), Some(good));
+    }
+    for bad in [
+        "",
+        "1",
+        "1.2",
+        "1.2.3.4",
+        "01.2.3",
+        "1.02.3",
+        "1.2.03",
+        "v1.2.3",
+        "1.2.3-",
+        "1.2.3+",
+        "1.2.3-01",
+        "1.2.3-alpha..1",
+        "1.2.3-alpha_1",
+        "1.2.3+build..1",
+        "1.2.3 ",
+        " 1.2.3",
+        "1.2.3-é",
+        "-1.2.3",
+        "1.-2.3",
+    ] {
+        assert_eq!(
+            refused(&ask_answer(|b| b.plain().text(bad))),
+            "a version is not a SemVer 2.0.0 version in its one spelling",
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -521,6 +588,7 @@ fn a_draft_is_made_canonical() {
                 precede: vec![],
             },
         ],
+        version: None,
     };
     let canonical = draft.canonical().expect("canonical");
     assert_eq!(
@@ -539,4 +607,50 @@ fn a_draft_is_made_canonical() {
     assert_eq!(walk.states().len(), 3);
     assert_eq!(walk.precedes().collect::<Vec<_>>(), ["b"]);
     assert_eq!(read(contract.bytes()).as_ref(), Ok(contract));
+}
+
+#[test]
+fn a_draft_gives_its_version_only_as_semver_writes_one() {
+    use contracts_check::{Draft, DraftKind, DraftMessage, DraftState, Error};
+    let draft = |version: &str| Draft {
+        messages: vec![DraftMessage {
+            label: "Go".into(),
+            side: "x".into(),
+            fields: vec![],
+        }],
+        kinds: vec![DraftKind {
+            name: "a".into(),
+            states: vec![
+                DraftState {
+                    name: "s".into(),
+                    transitions: vec![("Go".into(), 1)],
+                },
+                DraftState {
+                    name: "e".into(),
+                    transitions: vec![],
+                },
+            ],
+            cancel: vec![],
+            pace: vec![],
+            limit: Some(1),
+            precede: vec![],
+        }],
+        version: Some(version.into()),
+    };
+    // A contract built from code gives its version as the notation does, and reads back.
+    let canonical = draft("1.2.0+build.5").canonical().expect("canonical");
+    let contract = &canonical.contract;
+    assert_eq!(contract.version(), Some("1.2.0+build.5"));
+    assert_eq!(read(contract.bytes()).as_ref(), Ok(contract));
+    // One a reader would refuse is refused here, so no contract has bytes that do not read.
+    for bad in ["1.0", "01.0.0", "1.0.0-", ""] {
+        assert_eq!(
+            draft(bad).canonical().map(|c| c.contract),
+            Err(vec![Error {
+                line: None,
+                problem: Problem::BadVersion(bad.into()),
+            }]),
+            "{bad:?}",
+        );
+    }
 }
