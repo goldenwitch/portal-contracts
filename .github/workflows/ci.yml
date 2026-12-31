@@ -66,6 +66,9 @@ jobs:
       # everything: about a minute.
       - name: Explore
         run: cargo test --release -p contracts --test explore -- --ignored
+        env:
+          # Checks each change that a conversation makes.
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
 
       # Doc tests are not among --all-targets; they hold the typed bindings'
       # compile-time refusals.

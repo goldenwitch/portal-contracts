@@ -263,7 +263,6 @@ impl World {
             }
         }
         for engine in &mut self.engines {
-            assert!(engine.is_filed(), "{engine:?}");
             // What the adapter takes after each change.
             engine.take_changed();
             engine.take_freed();

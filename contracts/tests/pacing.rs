@@ -186,6 +186,7 @@ fn a_peer_that_sends_past_its_credit_ends_the_conversation() {
     let id = desk
         .open("run_command", "Run", vec![b"yes".to_vec()])
         .expect("open");
+    while support::next(&mut desk).is_some() {}
     stdout(&mut desk, id);
     stdout(&mut desk, id);
     stdout(&mut desk, id);
@@ -217,6 +218,7 @@ fn credit_must_grow_within_the_window_and_only_for_a_paced_side() {
     let id = desk
         .open("run_command", "Run", vec![b"yes".to_vec()])
         .expect("open");
+    while support::next(&mut desk).is_some() {}
     desk.receive(Stream::Conversation(id), Frame::Credit { total: 1 })
         .expect("a conversation's matter");
     assert!(violated(&mut desk, id));

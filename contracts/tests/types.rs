@@ -250,6 +250,7 @@ fn a_later_message_is_held_to_its_fields_when_sent() {
 fn said(lengths: Vec<u64>, bytes: Vec<u8>) -> Vec<Entry> {
     let mut a = support::engine(SAY, "a");
     let id = a.open("say", "Go", vec![]).expect("open");
+    while support::next(&mut a).is_some() {}
     a.receive(
         Stream::Conversation(id),
         Frame::Message {

@@ -17,55 +17,89 @@ page is about how this one finds what they ask for next.
 | A **reader**, one for each stream | gives the engine the stream's frames | its stream, and changes in its own conversation |
 | The **runner** ([`running.rs`](../contracts-behaviors/src/running.rs)) | takes the journals, and runs the application's sources and behaviors | the conversations that changed, and those it did something for |
 
-After each change, the adapter takes the engine's list of the conversations that changed. It tells the reader of each,
-adds them to the runner's list, and tells the openings that wait for room in a kind that has some now.
+After each change, the adapter takes the engine's list of the conversations that changed. It tells the reader of each
+that waits, adds them to the runner's list, and tells the openings that wait for room in a kind that has some now.
 
-## A conversation in the engine
+## Where a conversation is
 
-```mermaid
-stateDiagram-v2
-    direction LR
-    state "Open" as open
-    state "Ended" as ended
-    state "Let go" as released
-    state "Settled" as settled
-    [*] --> open : opened here, or taken
-    open --> ended : its kind's end, cancelled,<br/>a violation, or lost
-    ended --> released : its journal is taken<br/>and its frames are written
-    released --> settled : its stream is done, and<br/>the application asks to learn
-    released --> [*] : its stream is done
-    settled --> [*] : the application has learned
-```
+In the engine, where a conversation is on this side is one value (`Place` and `Now` in
+[`conversations.rs`](../contracts/src/conversations.rs)). Each value has the parts that there are at that point and no
+others: one that was let go has no messages to write, since it has no place for them.
 
-It counts against its kind's limit until it leaves. On the way, it can be on these lists, which `transmit` goes by in
-this order:
-
-| List | A conversation is on it when |
+| | |
 | --- | --- |
-| `resets` | this side found a violation, and has yet to reset the stream |
-| `unopened` | it is this side's, and its stream has yet to be opened |
-| `credit` | it is open, and the peer has yet to be told of credit |
-| `release` | it has ended, and is ready to be let go |
-| `frames` | it has frames to write |
+| **New** | It hasn't begun. |
+| **Waiting** | The peer opened it, and this side counts its kind at the limit. |
+| **Open, without a stream** | This side opened it, and its first frame has yet to be written, which makes its stream. |
+| **Open** | It goes on. |
+| **Ended, without a stream** | It has ended, and its first frame has yet to be written. |
+| **Ended** | It has ended. The application may have entries to take, and there may be frames to write. |
+| **Violated** | This side found a violation, and has yet to reset the stream. |
+| **Reset** | Its stream was reset. The application may have entries to take. |
+| **Let go** | All was taken and handed over to be written, and this side ended its half of the stream. |
+| **Let go, reset** | All was taken, and Portal has yet to say that the reset stream is done. |
+| **Settled** | Its stream is done, and the application has yet to learn that it settled. |
+| **Over** | The session is over. The application may have entries to take. |
+| **Gone** | Nothing is left of it. |
 
-One that has a frame being written is on neither `credit` nor `frames` until the writer says that it was written. What
-waits is still in the engine then, where a cancellation can drop it.
+These are the moves that it can make:
 
-`Due::file` has the condition for each list. The engine calls it for a conversation each time that one changes, and it
-puts the conversation on the lists where it belongs and takes it off the others.
+| From | To | As |
+| --- | --- | --- |
+| New | Open, without a stream | this side opens it |
+| New | Open | the peer's opening arrives |
+| New | Waiting | the peer's opening arrives, and there is no room |
+| Waiting | Open | another of its kind is gone |
+| Waiting | Gone | the peer resets its stream, or the session is over |
+| Open, without a stream | Open | its first frame is given to be written |
+| Open, without a stream | Ended, without a stream | this side cancels it, or its first message is its last |
+| Open, without a stream | Violated | this side can't keep to it |
+| Open, without a stream | Over | the session is over |
+| Open | Ended | its last message, or a cancellation |
+| Open | Violated | this side finds a violation, or can't keep to it |
+| Open | Reset | the peer resets its stream |
+| Open | Over | the session is over |
+| Ended, without a stream | Ended | its first frame is given to be written |
+| Ended, without a stream | Over | the session is over |
+| Ended | Let go | all is taken and handed over |
+| Ended | Reset | the peer resets its stream |
+| Ended | Over | the session is over |
+| Violated | Reset | this side resets its stream, or the peer does |
+| Violated | Over | the session is over |
+| Reset | Let go, reset | all is taken |
+| Reset | Over | the session is over |
+| Let go | Settled | its stream is done, and the application asks to learn |
+| Let go | Gone | its stream is done, or the peer resets it |
+| Let go, reset | Gone | its stream is done |
+| Settled | Gone | the application has learned |
+
+It counts against its kind's limit from *Open* until it is *Gone*.
+
+## What follows from a change
+
+The engine changes a conversation in one way, `Conversations::change`. That compares the conversation before and after,
+and works out:
+
+- **what there is to do for it.** `Conversation::owes` says which of these are due, and `transmit` does them in this
+  order: reset its stream, make its stream, tell the peer of credit, let go of it, write a frame.
+- **whether others see it differently,** by `Conversation::seen`. If they do, it is on the list of those that changed.
+
+So the lists can't fall behind the conversations, and no one is told where nothing differs.
 
 ## Changing it
 
-- **A change to a conversation is followed by `file`.** Otherwise it stays on the lists that it was on, and no one is
-  told.
-- **Something new to do** is a list in `Due` with its condition, and a place in `transmit`.
+- **A new thing that a conversation can have** goes in the values of `Now` or `Place` that have it.
+- **A new move** goes in `MOVES` and in the table above.
+- **Something new to do** goes in `Due`, with its condition in `owes`, and in `transmit`.
+- **Something new that others decide by** goes in `seen`.
 - **A new reason for the runner to look at a conversation** puts it in the runner's `due`.
-- **Room in a kind is told to all that wait for it,** since the first may have no use for it.
 
-These find a step that was forgotten:
+## How it is checked
 
-- `Engine::is_filed` works out the lists anew from every conversation, and [the
-  explorer](../contracts/tests/explore.rs) compares them after each event, in every order that events can come in.
+- With debug assertions, as in tests, each change is checked against `MOVES`.
+- [The explorer](../contracts/tests/explore.rs) goes through every order of events for two sides of small contracts. It
+  checks each one, and that each of `MOVES` comes up in some order.
+- A test compares `MOVES` with the table above.
 - [The runner's model](../model/Runner.tla) goes through a conversation only when it is due, and checks that each still
   comes to its end.
 - Tests count how many streams are read, and how many conversations a step goes through, for a change in one of many.

@@ -481,8 +481,8 @@ impl<S: Session> Contracted<S> {
     fn with<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
         let mut state = self.shared.lock();
         let result = f(&mut state.engine);
-        if state.engine.has_changed() {
-            self.shared.tell(state);
+        if state.engine.has_changed() || state.engine.has_due() {
+            self.shared.tell_of(state, false);
         }
         result
     }

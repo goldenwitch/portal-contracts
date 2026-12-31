@@ -875,6 +875,7 @@ fn losing_the_session_lets_go_of_a_message_still_arriving() {
     let id = desk
         .open("run_command", "Run", vec![b"ls".to_vec()])
         .expect("open");
+    while support::next(&mut desk).is_some() {}
     desk.receive(
         Stream::Conversation(id),
         Frame::Message {
