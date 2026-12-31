@@ -1596,7 +1596,8 @@ limit tell 1
     asker.on_settled("ask", |_| async {});
     asker.context("tell", move |_| {
         entered.send(()).expect("the test goes on");
-        let _ = wait.lock().expect("one at a time").recv();
+        // So that the tasks this thread would run next go on.
+        let _ = tokio::task::block_in_place(|| wait.lock().expect("one at a time").recv());
         Counted(None)
     });
     let (a, b) = pair();
