@@ -200,6 +200,9 @@ struct State {
     decoders: HashMap<Named, Decoder>,
     /// The writer of each conversation's stream.
     writers: HashMap<ConversationId, mpsc::UnboundedSender<Command>>,
+    /// How many of this side's conversations were given to [`opener`], in the order of their
+    /// numbers.
+    opened: u64,
     /// What each conversation's reader waits on: told when something happened to its conversation.
     readers: HashMap<ConversationId, Arc<Notify>>,
     /// The conversations that something happened to since [`Contracted::take_changed`] was last
@@ -236,8 +239,9 @@ impl Shared {
     }
 
     /// Tells each task what concerns it of what changed: the reader of each conversation that
-    /// something happened to, one opening for each conversation that stopped counting, and those
-    /// that watch the side as a whole.
+    /// something happened to, the openings that wait for room in a kind that a conversation stopped
+    /// counting in, and those that watch the side as a whole. Every such opening is told, since one
+    /// that is told alone may have no use for the room.
     fn bump(&self) {
         let (freed, over) = {
             let mut state = self.lock();
@@ -251,7 +255,7 @@ impl Shared {
             (state.engine.take_freed(), !state.engine.takes_openings())
         };
         for kind in freed {
-            self.rooms[&kind].notify_one();
+            self.rooms[&kind].notify_waiters();
         }
         if over {
             for room in self.rooms.values() {
@@ -425,6 +429,7 @@ impl<S: Session> Contracted<S> {
                 engine,
                 decoders: HashMap::new(),
                 writers: HashMap::new(),
+                opened: 0,
                 readers: HashMap::new(),
                 followed: None,
                 violations: Vec::new(),
@@ -734,13 +739,13 @@ async fn drive<S: Session>(
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let (outs, news): (Vec<Todo>, bool) = {
+        let (outs, changed): (Vec<Todo>, bool) = {
             let mut state = shared.lock();
             // Each conversation's writer takes a little at a time, so what waits for a stream's
             // window waits in the engine. Small frames go together, up to about the size of a
             // large one.
             let mut outs = Vec::new();
-            while let Some(out) = state.engine.transmit_in_turn() {
+            while let Some(out) = state.engine.transmit() {
                 outs.push(match out {
                     Out::Frame(stream, frame) => {
                         let mut bytes = Vec::new();
@@ -758,13 +763,13 @@ async fn drive<S: Session>(
                     Out::CloseSession => Todo::CloseSession,
                 });
             }
-            let news = state.engine.take_news() || state.engine.has_changed();
-            (outs, news)
+            let changed = state.engine.has_changed();
+            (outs, changed)
         };
         // Taking the output can change more than the output: a conversation let go, even one
         // with nothing to write, can admit an opening that waited, or settle. The other tasks are
         // told.
-        let worked = !outs.is_empty() || news;
+        let worked = !outs.is_empty() || changed;
         for out in outs {
             dispatch(&shared, &session, &control, &open, out);
         }
@@ -803,9 +808,11 @@ fn writer_of(
     if let Some(writer) = state.writers.get(&id) {
         return Some(writer.clone());
     }
-    if id.opener != Who::Me {
+    // One whose stream was opened has no writer once the peer has reset it.
+    if id.opener != Who::Me || id.number < state.opened {
         return None;
     }
+    state.opened = id.number + 1;
     let (tx, rx) = mpsc::unbounded_channel();
     state.writers.insert(id, tx.clone());
     let _ = open.send((id, rx));
@@ -1061,6 +1068,11 @@ async fn read<T: Stream>(
                 && !state.engine.holds(id)
             {
                 state.decoders.remove(&named);
+                drop(state);
+                // Its first frame can have ended the session.
+                if fed {
+                    shared.bump();
+                }
                 return;
             }
             // Past what the engine wants, a conversation it has taken is read ahead as far as one

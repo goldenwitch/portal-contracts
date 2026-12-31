@@ -100,12 +100,12 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
 
         // Delivered but not taken from the journal, the messages earn no credit.
         link.flow(Side::B);
-        assert_eq!(link.a.transmit(), None);
+        assert_eq!(support::next(&mut link.a), None);
 
         // Taking them grants as many again, in one frame.
         assert_eq!(link.drain(Side::A, id).len(), 1 + window as usize);
         assert_eq!(
-            link.a.transmit(),
+            support::next(&mut link.a),
             Some(Out::Frame(
                 Stream::Conversation(id),
                 Frame::Credit {
@@ -113,7 +113,7 @@ fn a_paced_side_sends_within_its_window_and_more_as_entries_are_taken() {
                 }
             ))
         );
-        assert_eq!(link.a.transmit(), None);
+        assert_eq!(support::next(&mut link.a), None);
         link.b
             .receive(
                 Stream::Conversation(theirs),
@@ -161,7 +161,11 @@ fn an_application_that_grants_paces_the_peer_itself() {
         "nothing taken, nothing to grant"
     );
     link.drain(Side::A, id);
-    assert_eq!(link.a.transmit(), None, "taking entries grants nothing");
+    assert_eq!(
+        support::next(&mut link.a),
+        None,
+        "taking entries grants nothing"
+    );
 
     // As its work completes, one message at a time, and never past the window.
     assert_eq!(link.a.grant(id, 1), Ok(1));
@@ -229,11 +233,11 @@ fn credit_is_settled_when_a_conversation_ends() {
     link.a.cancel(id, b"enough".to_vec()).expect("cancel");
     journal(&mut link.a, id);
     assert!(matches!(
-        link.a.transmit(),
+        support::next(&mut link.a),
         Some(Out::Frame(_, Frame::Cancel { .. }))
     ));
     assert_eq!(
-        link.a.transmit(),
+        support::next(&mut link.a),
         Some(Out::Finish(id)),
         "no credit after the end"
     );

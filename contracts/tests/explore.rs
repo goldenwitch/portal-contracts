@@ -170,7 +170,7 @@ impl World {
         let mut out = Vec::new();
         for s in [S::A, S::B] {
             let engine = &self.engines[s.i()];
-            if engine.clone().transmit().is_some() {
+            if support::next(&mut engine.clone()).is_some() {
                 out.push(Event::Transmit(s));
             }
             if !self.control[s.other().i()].is_empty() {
@@ -297,7 +297,7 @@ impl World {
     fn apply(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::Transmit(s) => {
-                let out = self.engines[s.i()].transmit().expect("enabled");
+                let out = support::next(&mut self.engines[s.i()]).expect("enabled");
                 match out {
                     Out::Frame(Stream::Control, frame) => self.control[s.i()].push_back(frame),
                     Out::Frame(Stream::Conversation(id), frame) => {

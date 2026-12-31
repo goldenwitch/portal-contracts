@@ -102,7 +102,7 @@ impl World {
         let mut events = Vec::new();
         for s in 0..2 {
             let engine = &self.engines[s];
-            if engine.clone().transmit().is_some() {
+            if support::next(&mut engine.clone()).is_some() {
                 events.push(Event::Transmit(s));
             }
             for id in engine.journaled() {
@@ -180,7 +180,7 @@ impl World {
 
     fn apply(&mut self, event: Event) {
         match event {
-            Event::Transmit(s) => match self.engines[s].transmit().expect("enabled") {
+            Event::Transmit(s) => match support::next(&mut self.engines[s]).expect("enabled") {
                 Out::Frame(Stream::Conversation(id), frame) => {
                     let key = key_of(s, id);
                     self.say(key, 1 - s);

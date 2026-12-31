@@ -6,10 +6,11 @@
 use std::time::Duration;
 
 use contracts::check::Session as Settings;
-use contracts::{ConversationId, Refusal, Who};
+use contracts::wire::encode;
+use contracts::{ConversationId, Frame, Refusal, Who};
 use contracts_portal::memory::{Memory, pair};
 use contracts_portal::{Contracted, Session, Stream};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn within<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3600), what)
@@ -314,4 +315,159 @@ async fn openings_that_wait_for_room_each_get_it_in_turn() {
     })
     .await;
     assert_eq!(refused, Err(Refusal::Closed));
+}
+
+const ONE_ASK: &str = "\
+kind ask = asker:Ask(x bytes 4) answering
+answering = answerer:Answer
+limit ask 1
+";
+
+/// Opens an `ask` once there is room.
+async fn ask(asker: &Contracted<Memory>, bytes: usize) -> Result<ConversationId, Refusal> {
+    let open = || match asker.open("ask", "Ask", vec![vec![0; bytes]]) {
+        Err(Refusal::AtLimit(_)) => None,
+        opened => Some(opened),
+    };
+    asker.when_room("ask", open).await
+}
+
+/// Answers the conversation, and lets both sides let go of it.
+async fn answer(asker: &Contracted<Memory>, answerer: &Contracted<Memory>, id: ConversationId) {
+    answerer.send(peer(id), "Answer", vec![]).expect("answer");
+    while answerer.journal(peer(id)).is_some() {}
+    idle().await;
+    while asker.journal(id).is_some() {}
+    idle().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn room_that_one_opening_has_no_use_for_goes_to_another() {
+    let (asker, answerer) = start(ONE_ASK, "asker", "answerer", Settings::default()).await;
+    let asker = std::sync::Arc::new(asker);
+    let id = asker.open("ask", "Ask", vec![vec![1]]).expect("open");
+    let mut waiting = Vec::new();
+    // The first to wait has a value past its size.
+    for bytes in [9, 1] {
+        idle().await;
+        let asker = asker.clone();
+        waiting.push(tokio::spawn(async move { ask(&asker, bytes).await }));
+    }
+    idle().await;
+    answer(&asker, &answerer, id).await;
+    let opened = within(waiting.pop().expect("two")).await.expect("ran");
+    opened.expect("the room is there");
+    let refused = within(waiting.pop().expect("two")).await.expect("ran");
+    assert!(matches!(refused, Err(Refusal::OpeningDoesNotMatch { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_opening_that_is_not_polled_does_not_keep_the_room() {
+    let (asker, answerer) = start(ONE_ASK, "asker", "answerer", Settings::default()).await;
+    let id = asker.open("ask", "Ask", vec![vec![1]]).expect("open");
+    let mut held = std::pin::pin!(ask(&asker, 1));
+    tokio::select! { biased; _ = &mut held => panic!("no room"), () = idle() => {} }
+    let (opened, ()) =
+        within(async { tokio::join!(ask(&asker, 1), answer(&asker, &answerer, id)) }).await;
+    opened.expect("the room is there");
+}
+
+#[tokio::test(start_paused = true)]
+async fn openings_that_wait_are_told_when_there_are_no_more_streams() {
+    let settings = Settings {
+        stream_total: 3,
+        ..Settings::default()
+    };
+    let (asker, answerer) = start(ONE_ASK, "asker", "answerer", settings).await;
+    let asker = std::sync::Arc::new(asker);
+    let waiting: Vec<_> = (0..6)
+        .map(|_| {
+            let asker = asker.clone();
+            tokio::spawn(async move { ask(&asker, 1).await })
+        })
+        .collect();
+    for number in 0..2 {
+        idle().await;
+        let opener = Who::Me;
+        answer(&asker, &answerer, ConversationId { opener, number }).await;
+    }
+    let mut opened = 0;
+    for waiting in waiting {
+        match within(waiting).await.expect("ran") {
+            Ok(_) => opened += 1,
+            Err(refusal) => assert_eq!(refusal, Refusal::OutOfStreams),
+        }
+    }
+    assert_eq!(opened, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_frame_that_ends_the_session_is_answered_at_once() {
+    for opens in [None, Some("other".to_owned())] {
+        let compiled = contracts::check::notation::compile(ONE_RUN).expect("contract");
+        let side = compiled.side("rescue").expect("side");
+        let (a, raw) = pair();
+        let rescue =
+            Contracted::start_with(a, compiled.into_contract(), side, &Settings::default())
+                .await
+                .expect("start");
+        let _control = raw.open_stream().await.expect("control");
+        let mut stream = raw.open_stream().await.expect("stream");
+        let mut bytes = Vec::new();
+        let frame = Frame::Message {
+            opens,
+            label: "Run".into(),
+            lengths: vec![],
+        };
+        encode(&frame, &mut bytes);
+        stream.write_all(&bytes).await.expect("write");
+        let mut theirs = within(raw.accept_stream()).await.expect("their control");
+        let mut said = [0; 2];
+        within(theirs.read_exact(&mut said)).await.expect("Fatal");
+        let mut fatal = Vec::new();
+        encode(&Frame::Fatal, &mut fatal);
+        assert_eq!(said[..], fatal[..]);
+        assert!(rescue.is_finished());
+    }
+}
+
+/// A reset can come between a side's taking a frame to send and its writing it. The conversation's
+/// stream, which is let go of, is not opened again. One session in some tens meets the race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_that_meets_a_send_opens_no_second_stream() {
+    let text = "\
+kind feed = feeder:Start going
+going = feeder:Item going / feeder:Last ending
+ending = taker:Done
+limit feed 4
+";
+    for _ in 0..400 {
+        let (feeder, taker) = start(text, "feeder", "taker", Settings::default()).await;
+        let (feeder, taker) = (std::sync::Arc::new(feeder), std::sync::Arc::new(taker));
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let id = feeder.open("feed", "Start", vec![]).expect("open");
+            let sends = feeder.clone();
+            tasks.push(tokio::spawn(async move {
+                while sends.send(id, "Item", vec![]).is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            }));
+            let resets = taker.clone();
+            tasks.push(tokio::spawn(async move {
+                resets.until(|engine| engine.is_open(peer(id))).await;
+                for _ in 0..3 {
+                    while resets.journal(peer(id)).is_some() {}
+                    tokio::task::yield_now().await;
+                }
+                let _ = resets.abandon(peer(id));
+            }));
+        }
+        for task in tasks {
+            let _ = tokio::time::timeout(Duration::from_secs(60), task)
+                .await
+                .expect("ends");
+        }
+        assert_eq!((feeder.violations(), taker.violations()), (vec![], vec![]));
+    }
 }

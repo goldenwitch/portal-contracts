@@ -344,7 +344,7 @@ struct Conversation {
     pacing: Option<Pacing>,
     /// This side's frames of messages and cancellation not yet written.
     outgoing: VecDeque<Frame>,
-    /// A frame given by [`Engine::transmit_in_turn`] is being written.
+    /// A frame given by [`Engine::transmit`] is being written.
     writing: bool,
     /// Whether the conversation's stream exists: a frame has been written on it, or it has been
     /// reset.
@@ -456,8 +456,8 @@ pub struct Engine {
     counts: Vec<usize>,
     /// The conversations that changed since the caller last asked.
     changed: BTreeSet<ConversationId>,
-    /// The kinds a conversation stopped counting in since the caller last asked, once for each.
-    freed: Vec<usize>,
+    /// The kinds a conversation stopped counting in since the caller last asked.
+    freed: BTreeSet<usize>,
     /// The kinds of conversation whose credit the application grants.
     granted_by_application: BTreeSet<usize>,
     /// The conversation whose frame was written last, so that the next write goes to the one
@@ -468,8 +468,6 @@ pub struct Engine {
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
-    /// An opening that waited was taken, or a conversation settled, since the caller last asked.
-    news: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
     /// The kinds whose conversations' settling the application learns of.
@@ -486,7 +484,7 @@ impl Engine {
             due: Due::default(),
             counts: vec![0; contract.kinds().len()],
             changed: BTreeSet::new(),
-            freed: Vec::new(),
+            freed: BTreeSet::new(),
             contract,
             me,
             conversations: BTreeMap::new(),
@@ -502,7 +500,6 @@ impl Engine {
             peer_closed: None,
             session_closed: false,
             over: false,
-            news: false,
             conversation_streams: u64::MAX,
             settling: BTreeSet::new(),
             settled: VecDeque::new(),
@@ -651,7 +648,7 @@ impl Engine {
     fn remove(&mut self, id: ConversationId) {
         if let Some(conversation) = self.conversations.remove(&id) {
             self.counts[conversation.kind] -= 1;
-            self.freed.push(conversation.kind);
+            self.freed.insert(conversation.kind);
         }
         self.file(id);
     }
@@ -663,7 +660,8 @@ impl Engine {
     }
 
     /// The conversations that something happened to since the last call, in the order of their
-    /// ids: a frame taken or written, an entry added or taken, credit granted, or one let go.
+    /// ids: a frame taken or written, an entry added or taken, credit granted, or one let go. The
+    /// engine keeps them until this is called, so a caller calls it as it goes.
     pub fn take_changed(&mut self) -> BTreeSet<ConversationId> {
         std::mem::take(&mut self.changed)
     }
@@ -686,8 +684,8 @@ impl Engine {
         !self.changed.is_empty()
     }
 
-    /// The names of the kinds that a conversation stopped counting in since the last call, one
-    /// for each that did, and so for each that can be opened in its place.
+    /// The names of the kinds that a conversation stopped counting in since the last call, which
+    /// leaves room in them.
     pub fn take_freed(&mut self) -> Vec<String> {
         let name = |kind: usize| self.contract.kinds()[kind].name().to_owned();
         std::mem::take(&mut self.freed)
@@ -1023,6 +1021,7 @@ impl Engine {
         for conversation in self.conversations.values_mut() {
             conversation.outgoing.clear();
             conversation.partial = None;
+            conversation.writing = false;
         }
         for id in self.conversations.keys().copied().collect::<Vec<_>>() {
             self.file(id);
@@ -1196,14 +1195,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether, since the last call, an opening that waited was taken, a conversation settled,
-    /// or a conversation stopped counting, which leaves room in its kind for this side to open
-    /// another. Each can happen in [`Engine::transmit`] with nothing to write, and a caller whose
-    /// readers or application wait on them tells them.
-    pub fn take_news(&mut self) -> bool {
-        std::mem::take(&mut self.news)
-    }
-
     /// Whether this side has frames of a conversation it has not yet written, one that is being
     /// written among them.
     #[must_use]
@@ -1219,7 +1210,9 @@ impl Engine {
     pub fn done(&mut self, id: ConversationId) {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.done = true;
-            if conversation.released {
+            let released = conversation.released;
+            self.file(id);
+            if released {
                 self.forget(id);
             }
         }
@@ -1232,12 +1225,10 @@ impl Engine {
         {
             if !self.settled.contains(&id) {
                 self.settled.push_back(id);
-                self.news = true;
             }
         } else {
             self.remove(id);
             // It no longer counts: an open that waited for room in its kind can be tried again.
-            self.news = true;
             self.admit_parked();
         }
     }
@@ -1312,6 +1303,7 @@ impl Engine {
         for conversation in self.conversations.values_mut() {
             conversation.outgoing.clear();
             conversation.partial = None;
+            conversation.writing = false;
         }
         for id in self.conversations.keys().copied().collect::<Vec<_>>() {
             self.file(id);
@@ -1450,7 +1442,6 @@ impl Engine {
         while let Some(at) = self.parked.iter().position(|p| !self.at_limit(p.kind)) {
             let parked = self.parked.remove(at).expect("found");
             self.admit(parked.id, parked.kind, parked.frames);
-            self.news = true;
         }
     }
 
@@ -1591,39 +1582,11 @@ impl Engine {
     /// has ended and whose journal has been taken, then the conversations' frames, a frame from
     /// each in turn, then the close of the session once both sides have closed and the engine
     /// holds no conversation.
+    ///
+    /// It gives one frame of a conversation at a time: the next only after [`Engine::written`] says
+    /// that the last was written. What has not been written then stays here, where
+    /// [`Engine::has_unwritten`] tells of it, and a cancellation or a violation drops it.
     pub fn transmit(&mut self) -> Option<Out> {
-        self.next_out(false)
-    }
-
-    /// As [`Engine::transmit`], giving one frame of a conversation at a time: the next only after
-    /// [`Engine::written`] says that the last was written. What has not been written then stays
-    /// here, where [`Engine::has_unwritten`] tells of it, and a cancellation or a violation drops
-    /// it.
-    pub fn transmit_in_turn(&mut self) -> Option<Out> {
-        self.next_out(true)
-    }
-
-    /// The next frame of a conversation that [`Engine::transmit_in_turn`] gave one of, to be
-    /// written together with it.
-    pub fn transmit_with_it(&mut self, id: ConversationId) -> Option<Frame> {
-        let conversation = self.conversations.get_mut(&id).filter(|c| c.writing)?;
-        let frame = conversation.outgoing.pop_front();
-        if frame.is_some() {
-            self.file(id);
-        }
-        frame
-    }
-
-    /// What [`Engine::transmit_in_turn`] gave of a conversation was written, or never
-    /// will be.
-    pub fn written(&mut self, id: ConversationId) {
-        if let Some(conversation) = self.conversations.get_mut(&id) {
-            conversation.writing = false;
-            self.file(id);
-        }
-    }
-
-    fn next_out(&mut self, in_turn: bool) -> Option<Out> {
         if let Some(out) = self.last.pop_front() {
             return Some(out);
         }
@@ -1652,8 +1615,12 @@ impl Engine {
                 return Some(Out::Reset(id));
             }
             self.cursor = Some(id);
-            let opening = conversation.outgoing.pop_front();
-            (id, opening.expect("one not in violation has its opening"))
+            let Some(opening) = conversation.outgoing.pop_front() else {
+                // The peer ended it, which it can't on a stream that does not exist.
+                self.file(id);
+                return self.transmit();
+            };
+            (id, opening)
         } else if let Some(&id) = self.due.credit.first() {
             let conversation = self.conversations.get_mut(&id).expect("due");
             let pacing = conversation.pacing.as_mut().expect("due");
@@ -1674,9 +1641,29 @@ impl Engine {
             }
             return None;
         };
-        self.conversations.get_mut(&id).expect("due").writing = in_turn;
+        self.conversations.get_mut(&id).expect("due").writing = true;
         self.file(id);
         Some(Out::Frame(Stream::Conversation(id), frame))
+    }
+
+    /// The next frame of a conversation that [`Engine::transmit`] gave one of, to be
+    /// written together with it.
+    pub fn transmit_with_it(&mut self, id: ConversationId) -> Option<Frame> {
+        let conversation = self.conversations.get_mut(&id).filter(|c| c.writing)?;
+        let frame = conversation.outgoing.pop_front();
+        if frame.is_some() {
+            self.file(id);
+        }
+        frame
+    }
+
+    /// What [`Engine::transmit`] gave of a conversation was written, or never
+    /// will be.
+    pub fn written(&mut self, id: ConversationId) {
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.writing = false;
+            self.file(id);
+        }
     }
 
     /// Ends the stream of a conversation that has ended, whose journal has been taken and whose
@@ -1692,7 +1679,6 @@ impl Engine {
             // learn that it settled. One that never had a stream has none to wait for.
             if !written {
                 self.remove(id);
-                self.news = true;
                 self.admit_parked();
             } else if done {
                 self.forget(id);

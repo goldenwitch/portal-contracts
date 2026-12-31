@@ -67,7 +67,7 @@ fn only_a_side_the_contract_lets_cancel_may_cancel() {
         link.b.cancel(theirs(job), vec![]),
         Err(Refusal::MayNotCancel(theirs(job)))
     );
-    assert_eq!(link.b.transmit(), None);
+    assert_eq!(support::next(&mut link.b), None);
     assert!(link.b.is_open(theirs(job)));
 
     // a may, within its reason's size, and b learns why.
@@ -93,7 +93,7 @@ fn only_a_side_the_contract_lets_cancel_may_cancel() {
 fn a_cancellation_the_contract_does_not_allow_ends_the_conversation_as_a_violation() {
     let mut a = engine("a");
     let job = a.open("job", "Start", vec![b"x".to_vec()]).expect("open");
-    while a.transmit().is_some() {}
+    while support::next(&mut a).is_some() {}
     a.receive(Stream::Conversation(job), Frame::Cancel { reason: vec![] })
         .expect("a conversation's matter");
     assert!(violated_by_me(&journal(&mut a, job)), "b may not cancel");
@@ -220,7 +220,7 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
     journal(&mut b, peers(0));
     b.send(peers(0), "Done", vec![]).expect("Done");
     journal(&mut b, peers(0));
-    while b.transmit().is_some() {}
+    while support::next(&mut b).is_some() {}
     assert!(!b.is_open(peers(2)), "its stream is not yet done");
     b.done(peers(0));
     assert!(b.is_open(peers(2)));
@@ -243,7 +243,7 @@ fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken()
     let mut ids = Vec::new();
     for _ in 0..2 {
         let id = a.open("job", "Start", vec![b"go".to_vec()]).expect("open");
-        while a.transmit().is_some() {}
+        while support::next(&mut a).is_some() {}
         journal(&mut a, id);
         // The peer answers, then resets; Portal answers the reset at once, so the stream is
         // done while the answer still waits in the journal.
@@ -265,7 +265,7 @@ fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken()
         Err(Refusal::AtLimit("job".into()))
     );
     journal(&mut a, ids[0]);
-    while a.transmit().is_some() {}
+    while support::next(&mut a).is_some() {}
     a.open("job", "Start", vec![b"go".to_vec()])
         .expect("room, once an answer is taken");
 }

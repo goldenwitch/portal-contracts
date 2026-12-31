@@ -159,7 +159,7 @@ impl Link {
     pub fn flow(&mut self, from: Side) -> bool {
         let to = from.other();
         let mut moved = false;
-        while let Some(out) = self.engine(from).transmit() {
+        while let Some(out) = next(self.engine(from)) {
             moved = true;
             match out {
                 Out::Frame(Stream::Control, frame) => {
@@ -329,4 +329,13 @@ impl Link {
             }
         }
     }
+}
+
+/// What the engine has to do next, where each frame is written at once.
+pub fn next(engine: &mut Engine) -> Option<Out> {
+    let out = engine.transmit();
+    if let Some(Out::Frame(Stream::Conversation(id), _)) = out {
+        engine.written(id);
+    }
+    out
 }

@@ -118,10 +118,6 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
     ) {
         let mut due = std::mem::take(&mut self.due);
         due.extend(side.take_changed());
-        let over = side.is_finished();
-        if over {
-            due.extend(self.conversations.keys());
-        }
         for &id in &due {
             // Its kind is read before its entries are taken: once its last is, the engine lets it
             // go as soon as its stream is done, which another thread can see to at any moment.
@@ -151,6 +147,11 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         }
         // One that ended and waits to settle, but that the engine has let go without settling
         // (its stream reset after its end), or whose session is over, will not settle.
+        // The session can have ended meanwhile, and nothing tells of these again.
+        let over = side.is_finished();
+        if over {
+            due.extend(self.conversations.keys());
+        }
         for id in due {
             let ended = self.conversations.get(&id).is_some_and(|c| c.ended);
             if ended && (over || side.kind_of(id).is_none()) {
@@ -675,7 +676,8 @@ impl Awaiting {
 
 impl Drop for Awaiting {
     fn drop(&mut self) {
-        // Wakes the runner, which takes the rest of the journal.
+        // Wakes the runner, which takes the rest of the journal once it sees that no one waits.
+        self.taken.close();
         let _ = self.demand.send(self.id);
     }
 }
@@ -935,6 +937,8 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
         changes.borrow_and_update();
         lock(&driver).step(&side, &answers);
         if side.is_finished() && side.journaled().is_empty() {
+            // Those that waited to settle won't.
+            lock(&driver).conversations.clear();
             let _ = done.send(true);
             return;
         }

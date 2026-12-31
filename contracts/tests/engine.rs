@@ -80,7 +80,7 @@ fn receive(engine: &mut Engine, id: ConversationId, frames: Vec<Frame>) {
 }
 
 fn outs(engine: &mut Engine) -> Vec<Out> {
-    std::iter::from_fn(|| engine.transmit()).collect()
+    std::iter::from_fn(|| support::next(engine)).collect()
 }
 
 #[test]
@@ -225,7 +225,10 @@ fn opening_is_refused_where_this_side_does_not_send_first() {
             label: "Run".into()
         })
     );
-    assert!(desk.transmit().is_none(), "a refused open sends nothing");
+    assert!(
+        support::next(&mut desk).is_none(),
+        "a refused open sends nothing"
+    );
 }
 
 #[test]
@@ -247,7 +250,7 @@ fn a_move_this_side_may_not_make_ends_the_conversation_and_the_peer_learns_of_it
         journal(&mut link.a, id),
         [ended(Position::Violation { found_by: Who::Me })]
     );
-    assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
+    assert_eq!(support::next(&mut link.a), Some(Out::Reset(id)));
     link.b
         .peer_reset(peer(id))
         .expect("no violation of the session");
@@ -275,9 +278,9 @@ fn a_stream_is_reset_as_soon_as_its_violation_is_found() {
         .send(id, "Stdout", vec![])
         .expect_err("not the desk's");
     // A reset needs nothing of the peer, so it does not wait for the journal to be taken.
-    assert_eq!(link.a.transmit(), Some(Out::Reset(id)));
+    assert_eq!(support::next(&mut link.a), Some(Out::Reset(id)));
     journal(&mut link.a, id);
-    assert_eq!(link.a.transmit(), None, "the stream ends once");
+    assert_eq!(support::next(&mut link.a), None, "the stream ends once");
 }
 
 #[test]
@@ -354,8 +357,8 @@ fn a_cancellation_after_part_of_a_message_discards_that_part() {
         .send(peer(id), "Stdout", vec![vec![b'y'; 3 * FRAGMENT]])
         .expect("Stdout");
     // The start and one part are written; then the rescue cancels.
-    let start = link.b.transmit().expect("start");
-    let part = link.b.transmit().expect("part");
+    let start = support::next(&mut link.b).expect("start");
+    let part = support::next(&mut link.b).expect("part");
     link.b.cancel(peer(id), b"stop".to_vec()).expect("cancel");
     let rest = outs(&mut link.b);
     assert_eq!(
@@ -728,7 +731,7 @@ fn losing_the_session_ends_each_open_conversation_as_lost() {
         link.a.send(running, "Run", vec![]),
         Err(Refusal::SessionOver)
     );
-    assert_eq!(link.a.transmit(), None);
+    assert_eq!(support::next(&mut link.a), None);
 }
 
 #[test]
@@ -846,7 +849,7 @@ fn a_violation_before_the_opening_is_written_resets_its_stream_and_the_peer_coun
     rescue.peer_reset(peer(id)).expect("not past the close");
     assert!(rescue.journaled().is_empty());
     rescue.close();
-    while rescue.transmit().is_some() {}
+    while support::next(&mut rescue).is_some() {}
     assert!(
         rescue.is_finished(),
         "the stream the close counts has arrived"
@@ -1065,16 +1068,12 @@ fn what_is_given_in_turn_waits_until_the_last_was_written() {
             .expect("Stdout");
     }
     let first = message(None, "Stdout", &[b"1"]);
-    let given = link.b.transmit_in_turn();
+    let given = link.b.transmit();
     assert_eq!(
         given,
         Some(Out::Frame(Stream::Conversation(id), first[0].clone()))
     );
-    assert_eq!(
-        link.b.transmit_in_turn(),
-        None,
-        "the first is being written"
-    );
+    assert_eq!(link.b.transmit(), None, "the first is being written");
     // Another can be written with it, and what is left can still be dropped.
     assert_eq!(link.b.transmit_with_it(id), Some(first[1].clone()));
     assert!(link.b.has_unwritten(id));
@@ -1085,7 +1084,7 @@ fn what_is_given_in_turn_waits_until_the_last_was_written() {
         "nothing is being written"
     );
     link.b.abandon(id).expect("abandon");
-    assert_eq!(link.b.transmit_in_turn(), Some(Out::Reset(id)));
-    assert_eq!(link.b.transmit_in_turn(), None);
+    assert_eq!(link.b.transmit(), Some(Out::Reset(id)));
+    assert_eq!(link.b.transmit(), None);
     assert!(!link.b.has_unwritten(id));
 }
