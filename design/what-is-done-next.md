@@ -98,7 +98,8 @@ So the lists can't fall behind the conversations, and no one is told where nothi
 
 - With debug assertions, as in tests, each change is checked against `MOVES`.
 - [The explorer](../contracts/tests/explore.rs) goes through every order of events for two sides of small contracts. It
-  checks each one, and that each of `MOVES` comes up in some order.
+  checks each one, and that each of `MOVES` comes up in some order. Where the engine answers a question about a
+  conversation differently after an event, it checks that the conversation is on the list of those that changed.
 - A test compares `MOVES` with the table above.
 - [The runner's model](../model/Runner.tla) goes through a conversation only when it is due, and checks that each still
   comes to its end.

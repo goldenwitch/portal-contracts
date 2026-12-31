@@ -584,6 +584,19 @@ impl World {
     }
 }
 
+/// What the adapter and an application ask of a conversation, to decide what to do.
+fn answers(engine: &Engine, id: ConversationId) -> impl PartialEq + std::fmt::Debug {
+    (
+        engine.kind_of(id).map(str::to_owned),
+        engine.is_open(id),
+        engine.holds(id),
+        engine.wants(id),
+        engine.awaits_me(id),
+        engine.peek_next(id).cloned(),
+        engine.peek_last(id).cloned(),
+    )
+}
+
 impl World {
     /// Where each conversation is, on each side.
     fn places(&self) -> Vec<(S, (ConversationId, &'static str))> {
@@ -658,10 +671,20 @@ impl Explorer {
                 let from = world.engines[s.i()].place(moved.0);
                 self.moves.insert((from, moved.1));
             }
-            for engine in &mut next.engines {
+            for (before, engine) in world.engines.iter().zip(&mut next.engines) {
                 // What the adapter takes after each change.
-                engine.take_changed();
+                let changed = engine.take_changed();
                 engine.take_freed();
+                let ids = before.held_ids().into_iter().chain(engine.held_ids());
+                for id in ids.filter(|id| !changed.contains(id)) {
+                    assert_eq!(
+                        answers(before, id),
+                        answers(engine, id),
+                        "{id:?}, {event:?}"
+                    );
+                    let written = before.has_unwritten(id) && !engine.has_unwritten(id);
+                    assert!(!written, "{id:?} is all written, {event:?}");
+                }
             }
             match applied {
                 Ok(()) => self.walk(&next, trace),
