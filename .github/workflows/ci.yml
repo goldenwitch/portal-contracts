@@ -62,8 +62,8 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
-      # Every order of events in small contracts, checked against the engine's own search of
-      # everything: about a minute.
+      # Goes through every order of events in small contracts, and checks what the protocol layer
+      # promises in each: about a minute.
       - name: Explore
         run: cargo test --release -p contracts --test explore -- --ignored
         env:
@@ -94,8 +94,8 @@ jobs:
       - name: Check the formulas
         run: ci/math.sh
 
-  # The runner's model holds on every combination of its settings, and fails where a bug the
-  # reviews found is put back.
+  # The runner's model holds on every combination of its settings, and fails where a mistake
+  # is put in.
   model:
     name: Runner model
     runs-on: ubuntu-24.04

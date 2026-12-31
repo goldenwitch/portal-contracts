@@ -639,12 +639,6 @@ impl<S: Session> Contracted<S> {
         self.shared.lock().engine.journaled()
     }
 
-    /// The open conversations where it is this side's move, each with the number of its state.
-    #[must_use]
-    pub fn awaiting_me(&self) -> Vec<(ConversationId, usize)> {
-        self.shared.lock().engine.awaiting_me()
-    }
-
     /// The state a conversation is in, where it is this side's move and the peer's credit allows a
     /// message, as [`Engine::awaits_me`] says.
     #[must_use]
@@ -701,8 +695,8 @@ impl<S: Session> Contracted<S> {
     }
 
     /// Does `open` until it gives something, trying again as conversations of `kind` stop
-    /// counting against its limit, or this side takes no more openings. `None` says that the kind
-    /// is at its limit: nothing else has it tried again.
+    /// counting against its limit, or this side takes no more openings. `open` gives `None` only
+    /// where the kind is at its limit.
     pub async fn when_room<T>(&self, kind: &str, mut open: impl FnMut() -> Option<T>) -> T {
         // The contract has no such kind: nothing makes room in it.
         let none = Notify::new();
@@ -1004,15 +998,15 @@ async fn write<T: Stream>(
     }
 }
 
-/// How writing a frame came out.
+/// How writing came out.
 enum Written {
     All,
     Failed,
-    /// The stream is to be reset, which does not wait for the peer to make room for the frame.
+    /// The stream is to be reset, which does not wait for the peer to make room for what is written.
     Reset,
 }
 
-/// Writes a frame's bytes, unless the stream is to be reset first. Other commands that come
+/// Writes these bytes, unless the stream is to be reset first. Other commands that come
 /// meanwhile are put in `waiting`.
 async fn write_or_reset<T: Stream>(
     stream: &mut Shareable<T>,

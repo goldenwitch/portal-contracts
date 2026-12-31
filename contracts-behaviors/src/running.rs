@@ -111,7 +111,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         &self.bindings.kinds[kind]
     }
 
-    /// Takes every entry waiting, learns of every conversation settled, then asks each source
+    /// Takes every entry waiting in the conversations that are due, learns of every conversation settled, then asks each source
     /// whose conversation awaits this side. Entries come first, so that a source is asked only
     /// in a state its conversation's journal has reached.
     fn step<S: Session>(
@@ -970,7 +970,7 @@ mod tests {
     use super::*;
 
     /// So what the runner does for a change follows from the change, and not from what is open.
-    /// It starts after the conversations have begun, and goes through each of them once.
+    /// It starts after the conversations have begun, and goes through all of those first.
     #[tokio::test(start_paused = true)]
     async fn a_step_goes_through_only_what_changed() {
         let text = "\

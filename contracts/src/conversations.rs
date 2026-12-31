@@ -15,7 +15,8 @@ use crate::engine::{ConversationId, Entry, Frame, Who};
 pub(crate) enum Now {
     /// It goes on.
     Open(Open),
-    /// It has ended here. What this side had to write is written yet, up to a cancellation.
+    /// It has ended here. What this side had to write is still written, unless one side
+    /// cancelled.
     Ended(Sending),
     /// It has ended as a violation that this side found, and its stream is to be reset: opened
     /// first, if it does not `exist`.
@@ -117,7 +118,7 @@ pub(crate) struct Conversation {
     reason = "nearly every conversation is held"
 )]
 pub(crate) enum Place {
-    /// The application has entries to take, or there is something to write.
+    /// It goes on, or the application has entries to take, or there is something to write.
     Held { journal: VecDeque<Entry>, now: Now },
     /// This side has ended its half, after a frame that may be `writing` yet, and Portal has yet to
     /// say that the stream is done.

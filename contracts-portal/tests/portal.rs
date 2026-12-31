@@ -464,7 +464,11 @@ pace copy desk 64
         // The desk sends all that credit allows it, which is more than a stream's window.
         desk.until(|engine| engine.awaiting_me().len() == COPIES)
             .await;
-        for (id, _) in desk.awaiting_me() {
+        for number in 0..COPIES as u64 {
+            let id = ConversationId {
+                opener: Who::Peer,
+                number,
+            };
             for _ in 0..64 {
                 desk.send(id, "Data", vec![vec![0; 8192]])
                     .expect("in credit");

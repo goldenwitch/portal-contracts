@@ -127,12 +127,12 @@ on them from this repository, pinned to a revision.
 - Each crate's tests, and the protocol layer's explorer, which walks every
   interleaving of two honest sides of small contracts, over a model of
   Portal's streams, against the protocol layer's invariants
-  (`cargo test -p contracts --release --test explore -- --ignored`).
+  and against the list of moves that a conversation can make.
 - [`model/Runner.tla`](model/Runner.tla), a TLA+ model of the behavior layer's
   runner, which TLC checks on every combination of its settings
   ([`model/check.sh`](model/check.sh), which needs Java), and
   [`model/mutants.py`](model/mutants.py), which shows the model fails where a
-  bug found in review is put back. `contracts-behaviors/tests/interleavings.rs`
+  mistake is put in. `contracts-behaviors/tests/interleavings.rs`
   holds the runner itself to the model's properties.
 
 ## Development
@@ -146,6 +146,8 @@ cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 cargo test --workspace --doc
+CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
+  cargo test --release -p contracts --test explore -- --ignored
 cargo build -p contracts-check --target thumbv7em-none-eabi
 bash ci/math.sh
 model/check.sh

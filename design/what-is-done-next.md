@@ -73,7 +73,7 @@ These are the moves that it can make:
 | Let go, reset | Gone | its stream is done |
 | Settled | Gone | the application has learned |
 
-It counts against its kind's limit from *Open* until it is *Gone*.
+It counts against its kind's limit from when it is open, with a stream or without, until it is *Gone*.
 
 ## What follows from a change
 

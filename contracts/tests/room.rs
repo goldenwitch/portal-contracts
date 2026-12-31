@@ -7,7 +7,7 @@
 //! The model: a side's bytes on a stream arrive in order, and its peer's side of Portal holds
 //! them until the peer's adapter reads them, as the engine wants its frames. A side acknowledges
 //! what it has read at any later moment, and in any case ahead of the next bytes it writes on
-//! that stream, as Portal does (`pump` in its `pipe.rs`). A side that ends its half reads, and so
+//! that stream, as Portal does (in its `pipe.rs`). A side that ends its half reads, and so
 //! acknowledges, all that still arrives.
 
 mod support;

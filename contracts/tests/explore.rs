@@ -802,7 +802,7 @@ fn base(contract: &'static str, kind: &'static str) -> Scenario {
 }
 
 #[test]
-#[ignore = "takes a minute, and CI runs it: cargo test -p contracts --test explore -- --ignored --nocapture"]
+#[ignore = "takes a minute, and CI runs it: CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release -p contracts --test explore -- --ignored"]
 fn explore() {
     let runs: Vec<(&str, Scenario)> = vec![
         ("ask: no cancel, no loss", base(ASK, "ask")),

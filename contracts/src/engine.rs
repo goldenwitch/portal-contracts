@@ -527,7 +527,8 @@ impl Engine {
 
     /// The conversations of which something that this engine tells differs since the last call: an
     /// entry was added or taken, it is this side's move, more of its stream is wanted or no more
-    /// is, all there was is written, or it was taken or let go. The engine keeps them until this is called, so a caller calls it as it goes.
+    /// is, all there was is written, or it was taken or let go. The engine keeps them until this is
+    /// called, so a caller calls it as it goes.
     pub fn take_changed(&mut self) -> BTreeSet<ConversationId> {
         self.conversations.take_changed()
     }
@@ -550,7 +551,8 @@ impl Engine {
         self.conversations.has_changed()
     }
 
-    /// Whether [`Engine::transmit`] has something to give for a conversation.
+    /// Whether [`Engine::transmit`] has something to do for a conversation, for which it may have
+    /// nothing to give.
     #[must_use]
     pub fn has_due(&self) -> bool {
         self.conversations.has_due()
@@ -1004,7 +1006,7 @@ impl Engine {
             Place::Settled => false,
         });
         if let_go == Some(true) {
-            self.let_go(id);
+            self.gone(id);
         }
         self.arrived_empty(id)
     }
@@ -1059,13 +1061,13 @@ impl Engine {
         });
         match done {
             Some(Done::Settles) => self.settled.push_back(id),
-            Some(Done::LetGo) => self.let_go(id),
+            Some(Done::LetGo) => self.gone(id),
             Some(Done::NotLetGo) | None => {}
         }
     }
 
     /// A conversation stops counting, which leaves room for an opening that waits.
-    fn let_go(&mut self, id: ConversationId) {
+    fn gone(&mut self, id: ConversationId) {
         self.conversations.remove(id);
         self.admit_waiting();
     }
@@ -1520,7 +1522,7 @@ impl Engine {
             done
         })?;
         if done == Some(true) {
-            self.let_go(id);
+            self.gone(id);
         }
         done.is_none().then_some(Out::Finish(id))
     }
