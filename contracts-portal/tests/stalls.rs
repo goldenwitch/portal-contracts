@@ -592,3 +592,29 @@ async fn a_message_has_only_its_own_stream_read() {
     let reads = reads.load(Ordering::SeqCst);
     assert!((1..15).contains(&reads), "{reads} reads for one message");
 }
+
+#[tokio::test(start_paused = true)]
+async fn what_is_refused_wakes_no_one() {
+    let text = "\
+kind feed = asker:Start telling
+telling = teller:Item telling / teller:Last
+limit feed 1
+pace feed teller 2
+";
+    let (asker, teller) = start(text, "asker", "teller", Settings::default()).await;
+    let id = asker.open("feed", "Start", vec![]).expect("open");
+    idle().await;
+    while teller.send(peer(id), "Item", vec![]).is_ok() {}
+    idle().await;
+    let mut changes = teller.subscribe();
+    let refused = [
+        teller.send(peer(id), "Item", vec![]),
+        teller.cancel(peer(id), vec![]),
+        teller.open("feed", "Start", vec![]).map(|_| ()),
+    ];
+    assert!(refused.iter().all(Result::is_err), "{refused:?}");
+    assert!(!changes.has_changed().expect("it runs"));
+    // Credit does.
+    while asker.journal(id).is_some() {}
+    within(changes.changed()).await.expect("it runs");
+}

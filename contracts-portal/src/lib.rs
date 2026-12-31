@@ -203,8 +203,7 @@ struct State {
     /// How many of this side's conversations were given to [`opener`], in the order of their
     /// numbers.
     opened: u64,
-    /// What each conversation's reader waits on: told when something happened to its conversation.
-    readers: HashMap<ConversationId, Arc<Notify>>,
+    readers: HashMap<ConversationId, Reads>,
     /// The conversations that something happened to since [`Contracted::take_changed`] was last
     /// called, once [`Contracted::follow`] was.
     followed: Option<BTreeSet<ConversationId>>,
@@ -226,8 +225,18 @@ impl State {
     }
 }
 
+/// How a conversation's reader is told of changes.
+struct Reads {
+    told: Arc<Notify>,
+    /// It waits until the engine wants more of the stream, and doesn't read it meanwhile.
+    waits: bool,
+}
+
 struct Shared {
     state: Mutex<State>,
+    /// Tells [`drive`] that the engine may have something to carry out.
+    due: Notify,
+    /// Tells whoever watches the side as a whole.
     changed: watch::Sender<u64>,
     /// For each kind, what an opening that waits for room in it waits on.
     rooms: HashMap<String, Notify>,
@@ -238,22 +247,31 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Tells each task what concerns it of what changed: the reader of each conversation that
-    /// something happened to, the openings that wait for room in a kind that a conversation stopped
-    /// counting in, and those that watch the side as a whole. Every such opening is told, since one
-    /// that is told alone may have no use for the room.
-    fn bump(&self) {
-        let (freed, over) = {
-            let mut state = self.lock();
-            let changed = state.engine.take_changed();
-            for reader in changed.iter().filter_map(|id| state.readers.get(id)) {
-                reader.notify_one();
+    /// The engine was given something: tells each task what concerns it of what changed.
+    fn tell(&self, state: MutexGuard<'_, State>) {
+        self.tell_of(state, true);
+    }
+
+    /// Tells [`drive`], which may have something to carry out, the reader of each conversation that
+    /// something happened to, where it has use for it, and the openings that wait for room in a
+    /// kind that a conversation stopped counting in. Every such opening is told, since one that is
+    /// told alone may have no use for the room. Those that watch the side as a whole are told if
+    /// something happened to a conversation, or to the `session`.
+    fn tell_of(&self, mut state: MutexGuard<'_, State>, session: bool) {
+        let changed = state.engine.take_changed();
+        for id in &changed {
+            if let Some(reader) = state.readers.get(id)
+                && (reader.waits || !state.engine.holds(*id))
+            {
+                reader.told.notify_one();
             }
-            if let Some(followed) = &mut state.followed {
-                followed.extend(changed);
-            }
-            (state.engine.take_freed(), !state.engine.takes_openings())
-        };
+        }
+        let watched = session || !changed.is_empty();
+        if let Some(followed) = &mut state.followed {
+            followed.extend(changed);
+        }
+        let (freed, over) = (state.engine.take_freed(), !state.engine.takes_openings());
+        drop(state);
         for kind in freed {
             self.rooms[&kind].notify_waiters();
         }
@@ -262,7 +280,10 @@ impl Shared {
                 room.notify_waiters();
             }
         }
-        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        self.due.notify_one();
+        if watched {
+            self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     /// Gives the engine the frames a stream's decoder holds, as the engine wants them, or all
@@ -436,6 +457,7 @@ impl<S: Session> Contracted<S> {
                 longest,
                 let_go_peer_control: None,
             }),
+            due: Notify::new(),
             changed,
             rooms,
         });
@@ -453,20 +475,14 @@ impl<S: Session> Contracted<S> {
         Ok(Self { shared, session })
     }
 
-    /// Does something with the engine, and lets the adapter's tasks act on what changed.
+    /// Does something with the engine, and tells of what changed. What is refused, or finds nothing,
+    /// changes nothing and tells no one: a task that waits for changes, and tries again on each,
+    /// would otherwise wake itself without end.
     fn with<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
-        let result = f(&mut self.shared.lock().engine);
-        self.shared.bump();
-        result
-    }
-
-    /// As [`Contracted::with`], telling the adapter's tasks only when something was taken: a
-    /// task that takes until nothing is left, and wakes on each change, would otherwise wake
-    /// itself without end.
-    fn with_if_some<R>(&self, f: impl FnOnce(&mut Engine) -> Option<R>) -> Option<R> {
-        let result = f(&mut self.shared.lock().engine);
-        if result.is_some() {
-            self.shared.bump();
+        let mut state = self.shared.lock();
+        let result = f(&mut state.engine);
+        if state.engine.has_changed() {
+            self.shared.tell(state);
         }
         result
     }
@@ -482,13 +498,7 @@ impl<S: Session> Contracted<S> {
         label: &str,
         values: Vec<Vec<u8>>,
     ) -> Result<ConversationId, Refusal> {
-        // A refused open changes nothing, so it tells no task: one that waits for room, and
-        // tries again on each change, would otherwise wake itself without end.
-        let opened = self.shared.lock().engine.open(kind, label, values);
-        if opened.is_ok() {
-            self.shared.bump();
-        }
-        opened
+        self.with(|engine| engine.open(kind, label, values))
     }
 
     /// Sends a message in a conversation, as [`Engine::send`] does.
@@ -544,7 +554,7 @@ impl<S: Session> Contracted<S> {
 
     /// The next conversation to have settled, as [`Engine::settled`] gives it.
     pub fn settled(&self) -> Option<ConversationId> {
-        self.with_if_some(Engine::settled)
+        self.with(Engine::settled)
     }
 
     /// Abandons a conversation this side cannot keep to, as [`Engine::abandon`] does.
@@ -584,7 +594,9 @@ impl<S: Session> Contracted<S> {
     /// Closes this side: it opens no more conversations, and lets those open end. The session
     /// is closed once both sides have closed and every conversation is done.
     pub fn close(&self) {
-        self.with(Engine::close);
+        let mut state = self.shared.lock();
+        state.engine.close();
+        self.shared.tell(state);
     }
 
     /// The session this side runs over, for what the adapter does not do with it, such as
@@ -596,7 +608,7 @@ impl<S: Session> Contracted<S> {
 
     /// The next entry in a conversation's journal; taking it lets the adapter read on.
     pub fn journal(&self, id: ConversationId) -> Option<Entry> {
-        self.with_if_some(|engine| engine.journal(id))
+        self.with(|engine| engine.journal(id))
     }
 
     /// Whether a conversation's journal ends with an end the library records, with no message:
@@ -737,11 +749,10 @@ async fn drive<S: Session>(
     control: mpsc::UnboundedSender<Command>,
     open: Opener,
 ) {
-    let mut changes = shared.changed.subscribe();
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let (outs, changed): (Vec<Todo>, bool) = {
+        let outs = {
             let mut state = shared.lock();
             // Each conversation's writer takes a little at a time, so what waits for a stream's
             // window waits in the engine. Small frames go together, up to about the size of a
@@ -765,21 +776,18 @@ async fn drive<S: Session>(
                     Out::CloseSession => Todo::CloseSession,
                 });
             }
-            let changed = state.engine.has_changed();
-            (outs, changed)
+            // Taking the output can change more than the output: a conversation let go, even one
+            // with nothing to write, can admit an opening that waited, or settle.
+            if state.engine.has_changed() {
+                shared.tell_of(state, false);
+            }
+            outs
         };
-        // Taking the output can change more than the output: a conversation let go, even one
-        // with nothing to write, can admit an opening that waited, or settle. The other tasks are
-        // told.
-        let worked = !outs.is_empty() || changed;
         for out in outs {
             dispatch(&shared, &session, &control, &open, out);
         }
-        if worked {
-            shared.bump();
-        }
         tokio::select! {
-            changed = changes.changed() => if changed.is_err() { return },
+            () = shared.due.notified() => {}
             () = &mut ended => break,
         }
     }
@@ -793,8 +801,7 @@ async fn drive<S: Session>(
     }
     state.engine.lose();
     state.writers.clear();
-    drop(state);
-    shared.bump();
+    shared.tell(state);
 }
 
 /// Streams of this side's conversations, to be opened in the order they are sent.
@@ -845,6 +852,7 @@ fn dispatch<S: Session>(
                     Some(writer) => writer,
                     None => {
                         state.engine.written(id);
+                        shared.tell_of(state, false);
                         return;
                     }
                 },
@@ -956,8 +964,9 @@ async fn write<T: Stream>(
                 match write_or_reset(&mut stream, &bytes, &mut commands, &mut waiting).await {
                     Written::All => {
                         if let Some(id) = id {
-                            shared.lock().engine.written(id);
-                            shared.bump();
+                            let mut state = shared.lock();
+                            state.engine.written(id);
+                            shared.tell_of(state, false);
                         }
                         continue;
                     }
@@ -990,8 +999,7 @@ async fn write<T: Stream>(
             Ended::Unfinished => {}
         }
         state.engine.written(id);
-        drop(state);
-        shared.bump();
+        shared.tell(state);
         return;
     }
 }
@@ -1052,17 +1060,17 @@ async fn read<T: Stream>(
         let longest = state.longest;
         state.decoders.insert(named, Decoder::new(longest));
         if let Named::Conversation(id) = named {
-            state.readers.insert(id, changed.clone());
+            let told = changed.clone();
+            state.readers.insert(id, Reads { told, waits: false });
         }
     }
     let _reader = Reader(&shared, named);
     loop {
-        let (fed, want_more, room) = {
+        let (want_more, room) = {
             let mut state = shared.lock();
             let (fed, broken) = Shared::feed(&mut state, named, false, &mut first);
             if broken {
-                drop(state);
-                shared.bump();
+                shared.tell(state);
                 return;
             }
             if let Named::Conversation(id) = named
@@ -1070,10 +1078,9 @@ async fn read<T: Stream>(
                 && !state.engine.holds(id)
             {
                 state.decoders.remove(&named);
-                drop(state);
                 // Its first frame can have ended the session.
                 if fed {
-                    shared.bump();
+                    shared.tell(state);
                 }
                 return;
             }
@@ -1096,16 +1103,20 @@ async fn read<T: Stream>(
             let Some(decoder) = state.decoders.get(&named) else {
                 return;
             };
-            (
-                fed,
-                wants,
-                longest.saturating_sub(decoder.buffered()).min(READ),
-            )
+            let room = longest.saturating_sub(decoder.buffered()).min(READ);
+            let want_more = wants && room > 0;
+            // It is told of what the engine comes to want from here on.
+            if let Named::Conversation(id) = named
+                && let Some(reader) = state.readers.get_mut(&id)
+            {
+                reader.waits = !want_more;
+            }
+            if fed {
+                shared.tell(state);
+            }
+            (want_more, room)
         };
-        if fed {
-            shared.bump();
-        }
-        if !want_more || room == 0 {
+        if !want_more {
             let ended = async {
                 match ending.as_mut() {
                     Some(ended) => ended.await,
@@ -1123,8 +1134,7 @@ async fn read<T: Stream>(
                         let mut state = shared.lock();
                         state.peer_reset(id);
                         state.decoders.remove(&named);
-                        drop(state);
-                        shared.bump();
+                        shared.tell(state);
                         return;
                     }
                 }
@@ -1150,8 +1160,7 @@ async fn read<T: Stream>(
                         state.violations.push(problem);
                     }
                     state.decoders.remove(&named);
-                    drop(state);
-                    shared.bump();
+                    shared.tell(state);
                     return;
                 }
                 Ok(n) => {
@@ -1173,8 +1182,7 @@ async fn read<T: Stream>(
                     if reset.is_some() || let_go {
                         state.decoders.remove(&named);
                     }
-                    drop(state);
-                    shared.bump();
+                    shared.tell(state);
                     return;
                 }
             },

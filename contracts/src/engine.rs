@@ -664,12 +664,18 @@ impl Engine {
     /// Something about a conversation changed.
     fn file(&mut self, id: ConversationId) {
         self.changed.insert(id);
+        self.handed(id);
+    }
+
+    /// A conversation's frame was handed over to be written, or was written and has another after
+    /// it: no one but who writes them is concerned.
+    fn handed(&mut self, id: ConversationId) {
         self.due.file(id, self.conversations.get(&id));
     }
 
     /// The conversations that something happened to since the last call, in the order of their
-    /// ids: a frame taken or written, an entry added or taken, credit granted, or one let go. The
-    /// engine keeps them until this is called, so a caller calls it as it goes.
+    /// ids: a frame taken, the last there was written, an entry added or taken, credit granted, or
+    /// one let go. The engine keeps them until this is called, so a caller calls it as it goes.
     pub fn take_changed(&mut self) -> BTreeSet<ConversationId> {
         std::mem::take(&mut self.changed)
     }
@@ -756,7 +762,9 @@ impl Engine {
         let most = pacing.consumed + pacing.window;
         let granted = count.min(most.saturating_sub(pacing.granted));
         pacing.granted += granted;
-        self.file(id);
+        if granted > 0 {
+            self.file(id);
+        }
         Ok(granted)
     }
 
@@ -1650,7 +1658,7 @@ impl Engine {
             return None;
         };
         self.conversations.get_mut(&id).expect("due").writing = true;
-        self.file(id);
+        self.handed(id);
         Some(Out::Frame(Stream::Conversation(id), frame))
     }
 
@@ -1659,9 +1667,7 @@ impl Engine {
     pub fn transmit_with_it(&mut self, id: ConversationId) -> Option<Frame> {
         let conversation = self.conversations.get_mut(&id).filter(|c| c.writing)?;
         let frame = conversation.outgoing.pop_front();
-        if frame.is_some() {
-            self.file(id);
-        }
+        self.handed(id);
         frame
     }
 
@@ -1670,7 +1676,11 @@ impl Engine {
     pub fn written(&mut self, id: ConversationId) {
         if let Some(conversation) = self.conversations.get_mut(&id) {
             conversation.writing = false;
-            self.file(id);
+            if conversation.outgoing.is_empty() {
+                self.file(id);
+            } else {
+                self.handed(id);
+            }
         }
     }
 
