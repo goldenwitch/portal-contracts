@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use contracts::check::Session as Settings;
 use contracts::wire::encode;
-use contracts::{ConversationId, Frame, Refusal, Who};
-use contracts_portal::memory::{Memory, MemoryStream, pair};
+use contracts::{ConversationId, Frame, Refusal, SessionViolation, Who};
+use contracts_portal::memory::{Memory, MemoryStream, lose, pair};
 use contracts_portal::{Contracted, Ended, Session, Stream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
@@ -617,4 +617,155 @@ pace feed teller 2
     // Credit does.
     while asker.journal(id).is_some() {}
     within(changes.changed()).await.expect("it runs");
+}
+
+/// The session ends for `side` too, though nothing more is said on it.
+async fn ends(side: &Memory) {
+    let ended = tokio::time::timeout(Duration::from_secs(3600), side.ended()).await;
+    assert!(ended.is_ok(), "{} streams are open", side.open_streams());
+}
+
+const NOTES: &str = "\
+kind note = a:Note
+kind ask = b:Ask answering
+answering = a:Answer
+limit note 4
+limit ask 4
+";
+
+/// The two sides of [`NOTES`], and a handle on their session.
+async fn noting(first: &str, second: &str) -> (Contracted<Memory>, Contracted<Memory>, Memory) {
+    let (p, q) = start(NOTES, first, second, Settings::default()).await;
+    let session = p.session().handle();
+    (p, q, session)
+}
+
+/// One side of [`NOTES`], and its peer's end of the session, for a peer that keeps to no contract.
+async fn noting_with(side: &str) -> (Contracted<Memory>, Memory) {
+    let compiled = contracts::check::notation::compile(NOTES).expect("contract");
+    let side = compiled.side(side).expect("side");
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let side = Contracted::start_with(a, compiled.into_contract(), side, &settings).await;
+    (side.expect("start"), b)
+}
+
+fn encoded(frame: &Frame) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    encode(frame, &mut bytes);
+    bytes
+}
+
+/// Neither side holds a conversation for the other's stream, whose first frame is the violation.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_members_hold_the_same_side_ends() {
+    let (p, q, session) = noting("a", "a").await;
+    for side in [&p, &q] {
+        let id = side.open("note", "Note", vec![]).expect("open");
+        while side.journal(id).is_some() {}
+    }
+    idle().await;
+    assert!(!p.violations().is_empty() && !q.violations().is_empty());
+    ends(&session).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_that_arrives_after_the_session_was_violated_does_not_hold_it() {
+    let (side, peer) = noting_with("b").await;
+    let mut control = peer.open_stream().await.expect("a stream");
+    let mut note = peer.open_stream().await.expect("a stream");
+    idle().await;
+    control
+        .write_all(&encoded(&Frame::Fatal))
+        .await
+        .expect("written");
+    tokio::spawn(control.close());
+    tokio::spawn(peer.accept_stream().await.expect("a stream").close());
+    peer.close();
+    idle().await;
+    assert!(side.is_finished());
+    let opening = Frame::Message {
+        opens: Some("note".into()),
+        label: "Note".into(),
+        lengths: vec![],
+    };
+    let _ = note.write_all(&encoded(&opening)).await;
+    tokio::spawn(note.close());
+    ends(&peer).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_control_stream_reset_before_its_close_is_a_violation_of_the_session() {
+    let (side, peer) = noting_with("b").await;
+    let control = peer.open_stream().await.expect("a stream");
+    idle().await;
+    control.reset(0);
+    idle().await;
+    assert_eq!(
+        side.violations(),
+        [SessionViolation::ControlEndedBeforeClose]
+    );
+    assert!(side.is_finished());
+}
+
+/// What was said is heard, whether or not the side was closed before it was dropped.
+#[tokio::test(start_paused = true)]
+async fn a_side_that_is_dropped_says_what_it_said_and_ends_the_session() {
+    for closed in [false, true] {
+        let (p, q, session) = noting("a", "b").await;
+        let id = p.open("note", "Note", vec![]).expect("open");
+        if closed {
+            p.close();
+        }
+        drop(p);
+        idle().await;
+        assert!(q.journal(peer(id)).is_some(), "the note arrives");
+        q.close();
+        ends(&session).await;
+    }
+}
+
+/// No one can answer once the side is dropped, before or after it was asked.
+#[tokio::test(start_paused = true)]
+async fn what_a_dropped_side_was_asked_ends() {
+    let (p, q, session) = noting("a", "b").await;
+    let before = q.open("ask", "Ask", vec![]).expect("open");
+    idle().await;
+    drop(p);
+    let after = q.open("ask", "Ask", vec![]).expect("open");
+    idle().await;
+    for id in [before, after] {
+        assert!(!q.is_open(id));
+        while q.journal(id).is_some() {}
+    }
+    q.close();
+    ends(&session).await;
+}
+
+/// Streams that arrive as the session is lost are let go, whichever is seen first.
+#[test]
+fn no_task_outlives_a_session_that_is_lost_as_streams_arrive() {
+    for _ in 0..100 {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let (side, peer) = noting_with("b").await;
+            for _ in 0..20 {
+                peer.open_stream().await.expect("a stream");
+            }
+            lose(&peer);
+            drop(side);
+            let tasks = tokio::runtime::Handle::current().metrics();
+            let gone = async {
+                while tasks.num_alive_tasks() > 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let gone = tokio::time::timeout(Duration::from_secs(5), gone).await;
+            assert!(gone.is_ok(), "a task is left");
+        });
+    }
 }

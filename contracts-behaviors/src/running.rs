@@ -944,8 +944,10 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
     let (answers, mut returned) = mpsc::unbounded_channel();
     loop {
         changes.borrow_and_update();
+        // Read first, so that what settled before the session was over is learned of in this step.
+        let over = side.is_finished();
         lock(&driver).step(&side, &answers);
-        if side.is_finished() && side.journaled().is_empty() {
+        if over && side.journaled().is_empty() {
             // Those that waited to settle won't.
             lock(&driver).conversations.clear();
             let _ = done.send(true);
