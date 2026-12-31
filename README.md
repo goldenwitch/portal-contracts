@@ -93,6 +93,8 @@ match answers.next().await {
   their prior art. [Contracts](proposals/contracts.md) is the protocol layer;
   [behaviors](proposals/behaviors.md) is the layer an application binds to,
   and lists where each of its outcomes is shown.
+- [What is done next](design/what-is-done-next.md): how the library finds what each
+  of many conversations needs, for whoever changes it.
 - [Research](research/): the surveys of session types behind the proposals.
 - The crates' API docs: `cargo doc --open` in a checkout.
 
