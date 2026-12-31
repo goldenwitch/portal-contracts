@@ -504,6 +504,13 @@ pace copy desk 64
 /// waits for the stream's window.
 #[tokio::test]
 async fn a_conversation_abandoned_before_all_of_it_is_written_is_let_go() {
+    // Much of it still waits in the engine; or only its end, which the stream's writer has.
+    for messages in [40, 17] {
+        abandoned_after(messages).await;
+    }
+}
+
+async fn abandoned_after(messages: usize) {
     let compiled = contracts::check::notation::compile(
         "\
 kind copy = machine:Copy sending
@@ -527,7 +534,7 @@ pace copy desk 64
         let id = peer(first);
         desk.until(mine(id)).await;
         // More than the stream's window of 1 MiB, and the end.
-        for _ in 0..40 {
+        for _ in 0..messages {
             desk.send(id, "Data", vec![vec![0; 65536]]).expect("Data");
         }
         desk.send(id, "Sent", vec![]).expect("Sent");

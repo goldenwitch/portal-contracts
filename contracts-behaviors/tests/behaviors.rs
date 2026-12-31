@@ -1558,7 +1558,7 @@ limit feed 1
     let _feeding = feeder.run(feeding).expect("complete");
     asker.open("feed", "Start", vec![]).expect("open");
     idle().await;
-    // The stream holds 64 of them, and the asker's adapter reads a little ahead.
+    // The stream holds 64 of them, its writer four, and the asker's adapter reads a little ahead.
     let asked = asked.load(Ordering::SeqCst);
-    assert!((60..70).contains(&asked), "asked {asked} times");
+    assert!((60..75).contains(&asked), "asked {asked} times");
 }

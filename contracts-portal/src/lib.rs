@@ -15,7 +15,7 @@
 pub mod memory;
 mod portal_session;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -80,6 +80,11 @@ fn checked(session: manifest::Session) -> Settings {
 
 /// The most bytes the adapter reads from a stream at once.
 const READ: usize = 16 * 1024;
+
+/// The bytes a stream's writer has at once, past which its next frame stays in the engine. It is
+/// enough that the writer seldom waits for the engine, and little enough that a cancellation does
+/// not wait long behind it.
+const AHEAD: usize = 64 * 1024;
 
 /// A session that carries ordered, reliable streams, each opened by either side.
 pub trait Session: Send + Sync + 'static {
@@ -200,9 +205,10 @@ struct State {
     decoders: HashMap<Named, Decoder>,
     /// The writer of each conversation's stream.
     writers: HashMap<ConversationId, mpsc::UnboundedSender<Command>>,
-    /// The conversations whose writer has a frame that it has not finished writing. Each takes one
-    /// at a time, so what waits for a stream's window waits in the engine.
-    writing: HashSet<ConversationId>,
+    /// The bytes of each conversation that its writer has and has not finished writing, where there
+    /// are any. A writer takes more only while it has fewer than [`AHEAD`], so what waits for a
+    /// stream's window waits in the engine.
+    writing: HashMap<ConversationId, usize>,
     /// The violations of the session this side found.
     violations: Vec<SessionViolation>,
     longest: u64,
@@ -211,6 +217,18 @@ struct State {
 }
 
 impl State {
+    /// A conversation's writer has written this many bytes: whether the engine has more that it
+    /// now has room for.
+    fn written(&mut self, id: ConversationId, bytes: usize) -> bool {
+        if let Some(left) = self.writing.get_mut(&id) {
+            *left = left.saturating_sub(bytes);
+            if *left == 0 {
+                self.writing.remove(&id);
+            }
+        }
+        self.engine.has_unwritten(id)
+    }
+
     /// The peer reset a conversation's stream: the engine is told, and its writer has nothing more
     /// to do.
     fn peer_reset(&mut self, id: ConversationId) {
@@ -395,7 +413,7 @@ impl<S: Session> Contracted<S> {
                 engine,
                 decoders: HashMap::new(),
                 writers: HashMap::new(),
-                writing: HashSet::new(),
+                writing: HashMap::new(),
                 violations: Vec::new(),
                 longest,
                 let_go_peer_control: None,
@@ -529,8 +547,7 @@ impl<S: Session> Contracted<S> {
     /// [`Engine::has_unwritten`] says.
     #[must_use]
     pub fn has_unwritten(&self, id: ConversationId) -> bool {
-        let state = self.shared.lock();
-        state.writing.contains(&id) || state.engine.has_unwritten(id)
+        self.shared.lock().engine.has_unwritten(id)
     }
 
     /// The side of the contract this side holds.
@@ -656,17 +673,23 @@ async fn drive<S: Session>(
     let ended = session.ended();
     tokio::pin!(ended);
     loop {
-        let (outs, news): (Vec<Out>, bool) = {
+        let (outs, news): (Vec<(Out, Vec<u8>)>, bool) = {
             let mut state = shared.lock();
             let State {
                 engine, writing, ..
             } = &mut *state;
             let mut outs = Vec::new();
-            while let Some(out) = engine.transmit_to(|id| !writing.contains(&id)) {
-                if let Out::Frame(Named::Conversation(id), _) = out {
-                    writing.insert(id);
+            let free =
+                |writing: &HashMap<_, usize>, id| writing.get(&id).is_none_or(|n| *n < AHEAD);
+            while let Some(out) = engine.transmit_to(|id| free(writing, id)) {
+                let mut bytes = Vec::new();
+                if let Out::Frame(stream, frame) = &out {
+                    encode(frame, &mut bytes);
+                    if let Named::Conversation(id) = stream {
+                        *writing.entry(*id).or_default() += bytes.len();
+                    }
                 }
-                outs.push(out);
+                outs.push((out, bytes));
             }
             (outs, state.engine.take_news())
         };
@@ -674,8 +697,8 @@ async fn drive<S: Session>(
         // with nothing to write, can admit an opening that waited, or settle. The other tasks are
         // told.
         let worked = !outs.is_empty() || news;
-        for out in outs {
-            dispatch(&shared, &session, &control, &open, out);
+        for (out, bytes) in outs {
+            dispatch(&shared, &session, &control, &open, out, bytes);
         }
         if worked {
             shared.bump();
@@ -728,11 +751,10 @@ fn dispatch<S: Session>(
     control: &mpsc::UnboundedSender<Command>,
     open: &Opener,
     out: Out,
+    bytes: Vec<u8>,
 ) {
     match out {
-        Out::Frame(stream, frame) => {
-            let mut bytes = Vec::new();
-            encode(&frame, &mut bytes);
+        Out::Frame(stream, _) => {
             let mut state = shared.lock();
             let writer = match stream {
                 Named::Control => control.clone(),
@@ -852,11 +874,24 @@ async fn write<T: Stream>(
             },
         };
         let reset = match command {
-            Command::Write(bytes) => {
+            Command::Write(mut bytes) => {
+                // What has come meanwhile is written with it, so that Portal is told once, and no more
+                // than half, so that the engine gives more before all of it is written.
+                while waiting.is_empty() && bytes.len() < AHEAD / 2 {
+                    match commands.try_recv() {
+                        Ok(Command::Write(more)) => bytes.extend(more),
+                        Ok(command) => waiting.push_back(command),
+                        Err(_) => break,
+                    }
+                }
+                if waiting.iter().any(|c| matches!(c, Command::Reset)) {
+                    continue;
+                }
                 match write_or_reset(&mut stream, &bytes, &mut commands, &mut waiting).await {
                     Written::All => {
-                        if let Some(id) = id {
-                            shared.lock().writing.remove(&id);
+                        if let Some(id) = id
+                            && shared.lock().written(id, bytes.len())
+                        {
                             shared.bump();
                         }
                         continue;
