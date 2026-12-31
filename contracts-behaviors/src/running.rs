@@ -99,6 +99,9 @@ struct Driver<C> {
     /// The conversations that a source, a behavior or an action has done something for since the
     /// last step, which goes through these and those that changed.
     due: BTreeSet<ConversationId>,
+    /// How many conversations its steps have gone through.
+    #[cfg(test)]
+    visited: usize,
     /// Told of each behavior of a conversation taken in order that finishes.
     finished: mpsc::UnboundedSender<ConversationId>,
 }
@@ -118,6 +121,10 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
     ) {
         let mut due = std::mem::take(&mut self.due);
         due.extend(side.take_changed());
+        #[cfg(test)]
+        {
+            self.visited += due.len();
+        }
         for &id in &due {
             // Its kind is read before its entries are taken: once its last is, the engine lets it
             // go as soon as its stream is done, which another thread can see to at any moment.
@@ -760,6 +767,8 @@ impl<S: Session, C: Default + Send + Sync + 'static> Running<S, C> {
             bindings,
             conversations: HashMap::new(),
             due: BTreeSet::new(),
+            #[cfg(test)]
+            visited: 0,
             finished: behavior_finished,
         }));
         let (done, finished) = watch::channel(false);
@@ -948,5 +957,63 @@ async fn drive<S: Session, C: Default + Send + Sync + 'static>(
             Some(id) = behaviors_finished.recv() => lock(&driver).behavior_finished(id),
             Some(id) = demands.recv() => lock(&driver).want(id),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use contracts::check::Session as Settings;
+    use contracts_portal::memory::pair;
+
+    use super::*;
+
+    /// So what the runner does for a change follows from the change, and not from what is open.
+    /// It starts after the conversations have begun, and goes through each of them once.
+    #[tokio::test(start_paused = true)]
+    async fn a_step_goes_through_only_what_changed() {
+        let text = "\
+kind ask = asker:Ask answering
+answering = answerer:Answer
+limit ask 40
+";
+        let compiled = contracts::check::notation::compile(text).expect("contract");
+        let contract = compiled.contract().clone();
+        let sides = ["asker", "answerer"].map(|side| compiled.side(side).expect("side"));
+        let (a, b) = pair();
+        let settings = Settings::default();
+        let asker = Contracted::start_with(a, contract.clone(), sides[0], &settings)
+            .await
+            .expect("asker");
+        let answerer = Contracted::start_with(b, contract.clone(), sides[1], &settings)
+            .await
+            .expect("answerer");
+        let idle = || tokio::time::sleep(Duration::from_secs(1));
+        let mut ids = Vec::new();
+        for _ in 0..30 {
+            ids.push(asker.open("ask", "Ask", vec![]).expect("open"));
+        }
+        idle().await;
+        let mut bindings = Bindings::<()>::new(&contract, sides[0]);
+        let (told, mut answered) = mpsc::unbounded_channel();
+        bindings.on("ask", "Answer", move |_, _| {
+            let _ = told.send(());
+            async {}
+        });
+        let running = bindings.run(asker).expect("complete");
+        idle().await;
+        let visited = || std::mem::take(&mut lock(&running.driver).visited);
+        assert!((30..100).contains(&visited()));
+
+        let theirs = ConversationId {
+            opener: Who::Peer,
+            number: ids[7].number,
+        };
+        answerer.send(theirs, "Answer", vec![]).expect("answer");
+        idle().await;
+        assert!(answered.try_recv().is_ok(), "the behavior starts");
+        let visited = visited();
+        assert!((1..15).contains(&visited), "{visited} for one conversation");
     }
 }

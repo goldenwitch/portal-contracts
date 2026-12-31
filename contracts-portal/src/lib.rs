@@ -666,7 +666,8 @@ impl<S: Session> Contracted<S> {
     }
 
     /// Keeps, from now, which conversations something happens to, for
-    /// [`Contracted::take_changed`]: at first every one there is.
+    /// [`Contracted::take_changed`]: at first every one there is. It is for one follower, which
+    /// goes on taking them.
     pub fn follow(&self) {
         let mut state = self.shared.lock();
         let held = state.engine.held_ids();
@@ -688,7 +689,8 @@ impl<S: Session> Contracted<S> {
     }
 
     /// Does `open` until it gives something, trying again as conversations of `kind` stop
-    /// counting against its limit, or this side takes no more openings.
+    /// counting against its limit, or this side takes no more openings. `None` says that the kind
+    /// is at its limit: nothing else has it tried again.
     pub async fn when_room<T>(&self, kind: &str, mut open: impl FnMut() -> Option<T>) -> T {
         // The contract has no such kind: nothing makes room in it.
         let none = Notify::new();

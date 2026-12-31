@@ -3,14 +3,18 @@
 //! of a change. Each test runs on one thread with Tokio's clock paused, which nothing under test
 //! reads, so a timeout fires only when every task waits and what is awaited cannot happen.
 
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use contracts::check::Session as Settings;
 use contracts::wire::encode;
 use contracts::{ConversationId, Frame, Refusal, Who};
-use contracts_portal::memory::{Memory, pair};
-use contracts_portal::{Contracted, Session, Stream};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use contracts_portal::memory::{Memory, MemoryStream, pair};
+use contracts_portal::{Contracted, Ended, Session, Stream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 async fn within<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3600), what)
@@ -221,13 +225,16 @@ async fn an_abandoned_conversation_is_reset_though_a_write_waits() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancel_waits_only_for_the_frame_being_written() {
+async fn a_cancel_waits_only_for_what_is_being_written() {
     let (sender, taker) = start(FLOOD, "sender", "taker", Settings::default()).await;
-    let id = full(&sender).await;
-    // Much more is waiting than the stream's window holds.
+    // Much more is waiting than the stream's window holds, some of it before anything was written.
+    let id = sender
+        .open("flood", "Item", vec![vec![7; 16384]])
+        .expect("open");
     for _ in 0..500 {
         sender.send(id, "Item", vec![vec![7; 16384]]).expect("Item");
     }
+    idle().await;
     sender.cancel(id, b"enough".to_vec()).expect("cancel");
     let mut taken = 0;
     within(async {
@@ -277,7 +284,7 @@ async fn a_change_in_one_conversation_tells_of_no_other() {
 async fn openings_that_wait_for_room_each_get_it_in_turn() {
     let text = "kind ask = asker:Ask answering\nanswering = answerer:Answer\nlimit ask 2\n";
     let (asker, answerer) = start(text, "asker", "answerer", Settings::default()).await;
-    let (asker, opened) = (std::sync::Arc::new(asker), tokio::sync::mpsc::channel(100));
+    let (asker, opened) = (Arc::new(asker), tokio::sync::mpsc::channel(100));
     let (told, mut opened) = opened;
     for _ in 0..12 {
         let (asker, told) = (asker.clone(), told.clone());
@@ -344,7 +351,7 @@ async fn answer(asker: &Contracted<Memory>, answerer: &Contracted<Memory>, id: C
 #[tokio::test(start_paused = true)]
 async fn room_that_one_opening_has_no_use_for_goes_to_another() {
     let (asker, answerer) = start(ONE_ASK, "asker", "answerer", Settings::default()).await;
-    let asker = std::sync::Arc::new(asker);
+    let asker = Arc::new(asker);
     let id = asker.open("ask", "Ask", vec![vec![1]]).expect("open");
     let mut waiting = Vec::new();
     // The first to wait has a value past its size.
@@ -379,7 +386,7 @@ async fn openings_that_wait_are_told_when_there_are_no_more_streams() {
         ..Settings::default()
     };
     let (asker, answerer) = start(ONE_ASK, "asker", "answerer", settings).await;
-    let asker = std::sync::Arc::new(asker);
+    let asker = Arc::new(asker);
     let waiting: Vec<_> = (0..6)
         .map(|_| {
             let asker = asker.clone();
@@ -443,7 +450,7 @@ limit feed 4
 ";
     for _ in 0..400 {
         let (feeder, taker) = start(text, "feeder", "taker", Settings::default()).await;
-        let (feeder, taker) = (std::sync::Arc::new(feeder), std::sync::Arc::new(taker));
+        let (feeder, taker) = (Arc::new(feeder), Arc::new(taker));
         let mut tasks = Vec::new();
         for _ in 0..4 {
             let id = feeder.open("feed", "Start", vec![]).expect("open");
@@ -470,4 +477,118 @@ limit feed 4
         }
         assert_eq!((feeder.violations(), taker.violations()), (vec![], vec![]));
     }
+}
+
+/// `Memory`, whose streams count how often they are read from.
+struct Counting(Memory, Arc<AtomicUsize>);
+struct CountingStream(MemoryStream, Arc<AtomicUsize>);
+
+impl Session for Counting {
+    type Stream = CountingStream;
+
+    async fn open_stream(&self) -> std::io::Result<CountingStream> {
+        Ok(CountingStream(self.0.open_stream().await?, self.1.clone()))
+    }
+
+    async fn accept_stream(&self) -> Option<CountingStream> {
+        let stream = self.0.accept_stream().await?;
+        Some(CountingStream(stream, self.1.clone()))
+    }
+
+    fn close(&self) {
+        self.0.close();
+    }
+
+    fn started(&self) -> impl Future<Output = Result<(), portal::NotStarted>> + Send + 'static {
+        self.0.started()
+    }
+
+    fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.0.ended()
+    }
+}
+
+impl Stream for CountingStream {
+    fn number(&self) -> u64 {
+        self.0.number()
+    }
+
+    fn reset(&self, code: u64) {
+        self.0.reset(code);
+    }
+
+    fn reset_by_peer(&self) -> Option<u64> {
+        self.0.reset_by_peer()
+    }
+
+    fn done(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.0.done()
+    }
+
+    fn close(self) -> impl Future<Output = Ended> + Send + 'static {
+        self.0.close()
+    }
+}
+
+impl AsyncRead for CountingStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Pin::new(&mut self.0).poll_read(context, out)
+    }
+}
+
+impl AsyncWrite for CountingStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(context, bytes)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(context)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_has_only_its_own_stream_read() {
+    let compiled = contracts::check::notation::compile(ASKS).expect("contract");
+    let sides = ["asker", "answerer"].map(|side| compiled.side(side).expect("side"));
+    let contract = compiled.into_contract();
+    let (a, b) = pair();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (settings, counting) = (Settings::default(), Counting(a, reads.clone()));
+    let asker = Contracted::start_with(counting, contract.clone(), sides[0], &settings)
+        .await
+        .expect("start");
+    let answerer = Contracted::start_with(b, contract, sides[1], &settings)
+        .await
+        .expect("start");
+    for _ in 0..40 {
+        asker.open("ask", "Ask", vec![]).expect("open");
+    }
+    let news = asker.open("news", "Start", vec![]).expect("open");
+    idle().await;
+    reads.store(0, Ordering::SeqCst);
+    answerer
+        .send(peer(news), "Item", vec![vec![0; 1000]])
+        .expect("send");
+    idle().await;
+    let reads = reads.load(Ordering::SeqCst);
+    assert!((1..15).contains(&reads), "{reads} reads for one message");
 }

@@ -1088,3 +1088,37 @@ fn what_is_given_in_turn_waits_until_the_last_was_written() {
     assert_eq!(link.b.transmit(), None);
     assert!(!link.b.has_unwritten(id));
 }
+
+/// Its stream's reader waits to be told.
+#[test]
+fn an_opening_that_waits_and_goes_away_is_said_to_have_changed() {
+    let contract = support::compile("kind k = a:A x\nx = b:B\nlimit k 1\n");
+    let (side, contract) = (support::side(&contract, "b"), contract.into_contract());
+    let theirs = |number| ConversationId {
+        opener: Who::Peer,
+        number,
+    };
+    for goes in [0, 1, 2] {
+        let mut engine = Engine::new(contract.clone(), side);
+        for number in 0..2 {
+            let opening = message(Some("k"), "A", &[]).remove(0);
+            engine
+                .receive(Stream::Conversation(theirs(number)), opening)
+                .expect("an opening");
+        }
+        assert!(
+            !engine.is_open(theirs(1)) && engine.holds(theirs(1)),
+            "it waits"
+        );
+        engine.take_changed();
+        match goes {
+            0 => engine.peer_reset(theirs(1)).expect("a reset"),
+            1 => engine
+                .unreadable(Stream::Conversation(theirs(1)))
+                .expect("its stream's"),
+            _ => engine.lose(),
+        }
+        assert!(!engine.holds(theirs(1)));
+        assert!(engine.take_changed().contains(&theirs(1)), "{goes}");
+    }
+}

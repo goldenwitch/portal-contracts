@@ -91,6 +91,8 @@ struct World {
     pipes: BTreeMap<Key, Pipe>,
     control: [VecDeque<Frame>; 2],
     apps: [App; 2],
+    /// The conversations with a frame that is being written.
+    writing: [BTreeSet<ConversationId>; 2],
     lost: bool,
     may_lose: bool,
     /// An application made a mistake, so violations are expected.
@@ -100,6 +102,7 @@ struct World {
 #[derive(Clone, Debug)]
 enum Event {
     Transmit(S),
+    Written(S, ConversationId),
     Deliver(S, Key),
     Done(S, Key),
     Settled(S),
@@ -170,9 +173,11 @@ impl World {
         let mut out = Vec::new();
         for s in [S::A, S::B] {
             let engine = &self.engines[s.i()];
-            if support::next(&mut engine.clone()).is_some() {
+            if engine.clone().transmit().is_some() {
                 out.push(Event::Transmit(s));
             }
+            let writing = self.writing[s.i()].iter();
+            out.extend(writing.map(|id| Event::Written(s, *id)));
             if !self.control[s.other().i()].is_empty() {
                 out.push(Event::Control(s));
             }
@@ -297,7 +302,11 @@ impl World {
     fn apply(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::Transmit(s) => {
-                let out = support::next(&mut self.engines[s.i()]).expect("enabled");
+                let out = self.engines[s.i()].transmit().expect("enabled");
+                if let Out::Frame(Stream::Conversation(id), _) = out {
+                    let first = self.writing[s.i()].insert(id);
+                    assert!(first, "one frame at a time");
+                }
                 match out {
                     Out::Frame(Stream::Control, frame) => self.control[s.i()].push_back(frame),
                     Out::Frame(Stream::Conversation(id), frame) => {
@@ -322,6 +331,10 @@ impl World {
                     }
                     Out::CloseSession => {}
                 }
+            }
+            Event::Written(s, id) => {
+                self.writing[s.i()].remove(id);
+                self.engines[s.i()].written(*id);
             }
             Event::Control(reader) => {
                 let frame = self.control[reader.other().i()]
@@ -677,6 +690,7 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         apps: [app(0), app(1)],
         lost: false,
         may_lose: scenario.may_lose,
+        writing: Default::default(),
         misstepped: false,
     };
     let mut explorer = Explorer {
@@ -734,7 +748,7 @@ fn base(contract: &'static str, kind: &'static str) -> Scenario {
 }
 
 #[test]
-#[ignore = "an explorer, run by hand: cargo test -p contracts --test explore -- --ignored --nocapture"]
+#[ignore = "takes a minute, and CI runs it: cargo test -p contracts --test explore -- --ignored --nocapture"]
 fn explore() {
     let runs: Vec<(&str, Scenario)> = vec![
         ("ask: no cancel, no loss", base(ASK, "ask")),

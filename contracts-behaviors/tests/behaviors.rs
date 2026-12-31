@@ -897,7 +897,8 @@ async fn an_awaited_conversation_is_in_order_on_several_threads() {
             .expect("open");
         let mut got = Vec::new();
         loop {
-            match feed.next().await {
+            let next = timeout(Duration::from_secs(60), feed.next()).await;
+            match next.expect("in time") {
                 Taken::Received(m) if m.label == "Item" => got.push(m.values[0][0]),
                 Taken::Received(_) => {}
                 Taken::End(end) => {

@@ -62,6 +62,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
+      # Every order of events in small contracts, checked against the engine's own search of
+      # everything: about a minute.
+      - name: Explore
+        run: cargo test --release -p contracts --test explore -- --ignored
+
       # Doc tests are not among --all-targets; they hold the typed bindings'
       # compile-time refusals.
       - name: Doc tests

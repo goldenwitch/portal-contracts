@@ -7,6 +7,14 @@
 //! and [`Engine::cancel`]; what to do on the streams comes out of [`Engine::transmit`], and what
 //! each conversation did comes out of its journal.
 //!
+//! What runs an engine does this after each change:
+//!
+//! - It carries out what [`Engine::transmit`] gives, until that gives nothing, and calls
+//!   [`Engine::written`] for each conversation's frame once it was written, or never will be:
+//!   until then the conversation's next frame is held.
+//! - It takes [`Engine::take_changed`] and [`Engine::take_freed`], which say whom to tell. The
+//!   engine keeps both until they are taken.
+//!
 //! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
 //! whether to give it the stream's next frame. A conversation counts against its kind's limit
 //! until it has ended here, its journal has been taken, its half of the stream has been ended
@@ -704,7 +712,7 @@ impl Engine {
             due.file(id, Some(conversation));
             counts[conversation.kind] += 1;
         }
-        counts == self.counts && (self.over || due == self.due)
+        counts == self.counts && due == self.due
     }
 
     fn kind_index(&self, kind: &str) -> Option<usize> {
