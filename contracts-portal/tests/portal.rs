@@ -504,6 +504,17 @@ pace copy desk 64
 /// waits for the stream's window.
 #[tokio::test]
 async fn a_conversation_abandoned_before_all_of_it_is_written_is_let_go() {
+    // Much of it still waits in the engine.
+    abandoned_after(&[65536; 40]).await;
+    // Only its end waits, and the stream's writer has it. The machine reads one message, and a part
+    // of the next, so 1 MiB is filled within the last frames.
+    let mut sizes = [65536; 18];
+    sizes[16..].copy_from_slice(&[64_536, 24_000]);
+    abandoned_after(&sizes).await;
+}
+
+/// It sends a message of each of these many bytes.
+async fn abandoned_after(sizes: &[usize]) {
     let compiled = contracts::check::notation::compile(
         "\
 kind copy = machine:Copy sending
@@ -527,8 +538,8 @@ pace copy desk 64
         let id = peer(first);
         desk.until(mine(id)).await;
         // More than the stream's window of 1 MiB, and the end.
-        for _ in 0..40 {
-            desk.send(id, "Data", vec![vec![0; 65536]]).expect("Data");
+        for &size in sizes {
+            desk.send(id, "Data", vec![vec![0; size]]).expect("Data");
         }
         desk.send(id, "Sent", vec![]).expect("Sent");
         while desk.journal(id).is_some() {}
@@ -537,6 +548,9 @@ pace copy desk 64
             .until(|now| now.progress.written - now.progress.acked >= 1 << 20)
             .await
             .expect("filled");
+        // The stream's reader leaves once all is with the writer, and then only the writer can tell.
+        // Were it slower than this, the test would pass all the same.
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         machine.abandon(first).expect("abandon");
         while machine.journal(first).is_some() {}
