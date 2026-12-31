@@ -41,6 +41,21 @@ MUTANTS = [
         r"ELSE /\ InOrder /\ Running # {}",
         r"ELSE /\ FALSE /\ Running # {}",
     ),
+    (
+        "a behavior that finishes does not make its conversation due",
+        r"/\ due' = (due \/ InOrder \/ AppCredit)",
+        r"/\ due' = due",
+    ),
+    (
+        "an action that asks does not make its conversation due",
+        "    /\\ wanted' = TRUE\n    /\\ due' = TRUE",
+        "    /\\ wanted' = TRUE\n    /\\ due' = due",
+    ),
+    (
+        "an action that stops awaiting does not make its conversation due",
+        "    /\\ dropped' = TRUE /\\ chan' = <<>>\n    /\\ due' = TRUE",
+        "    /\\ dropped' = TRUE /\\ chan' = <<>>\n    /\\ due' = due",
+    ),
 ]
 
 
