@@ -769,3 +769,37 @@ fn no_task_outlives_a_session_that_is_lost_as_streams_arrive() {
         });
     }
 }
+
+/// Each side resets the streams of the conversations that it holds.
+#[tokio::test(start_paused = true)]
+async fn a_violation_of_the_session_ends_it_with_conversations_open() {
+    let (side, peer) = noting_with("b").await;
+    let mut control = peer.open_stream().await.expect("a stream");
+    side.open("ask", "Ask", vec![]).expect("open");
+    idle().await;
+    let credit = Frame::Credit { total: 1 };
+    control.write_all(&encoded(&credit)).await.expect("written");
+    idle().await;
+    assert!(side.is_finished());
+    for number in 1..=2 {
+        let stream = peer.accept_stream().await.expect("a stream");
+        assert_eq!(stream.reset_by_peer().is_some(), number == 2);
+        tokio::spawn(stream.close());
+    }
+    tokio::spawn(control.close());
+    peer.close();
+    ends(&peer).await;
+}
+
+/// It learns of what settles, which no one is left to take.
+#[tokio::test(start_paused = true)]
+async fn a_side_that_is_dropped_lets_go_of_what_settled() {
+    let (p, q, session) = noting("a", "b").await;
+    p.learn_settled("note").expect("a kind");
+    let id = p.open("note", "Note", vec![]).expect("open");
+    drop(p);
+    idle().await;
+    while q.journal(peer(id)).is_some() {}
+    q.close();
+    ends(&session).await;
+}

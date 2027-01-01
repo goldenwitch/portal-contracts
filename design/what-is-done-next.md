@@ -22,8 +22,8 @@ that waits, adds them to the runner's list, and tells the openings that wait for
 
 ## Where a conversation is
 
-In the engine, where a conversation is on this side is one value (`Place` and `Now` in
-[`conversations.rs`](../contracts/src/conversations.rs)). Each value has the parts that there are at that point and no
+In the engine, where a conversation is on this side is one value, in
+[`conversations.rs`](../contracts/src/conversations.rs) (`Place`, and `Now` while it is held). Each value has the parts that there are at that point and no
 others: one that was let go has no messages to write, since it has no place for them.
 
 | | |
@@ -67,6 +67,7 @@ These are the moves that it can make:
 | Violated | Reset | this side resets its stream, or the peer does |
 | Violated | Over | the session is over |
 | Reset | Let go, reset | all is taken |
+| Reset | Gone | all is taken, and its stream is done |
 | Reset | Over | the session is over |
 | Let go | Settled | its stream is done, and the application asks to learn |
 | Let go | Gone | its stream is done, or the peer resets it |
@@ -77,7 +78,8 @@ It counts against its kind's limit from when it is open, with a stream or withou
 
 ## What follows from a change
 
-The engine changes a conversation in one way, `Conversations::change`. That compares the conversation before and after,
+A conversation's moves are the methods of `Conversation`, and nothing outside that file can change one otherwise. The
+engine makes them in one way, `Conversations::change`. That compares the conversation before and after,
 and works out:
 
 - **what there is to do for it.** `Conversation::owes` says which of these are due, and `transmit` does them in this
@@ -89,9 +91,11 @@ So the lists can't fall behind the conversations, and no one is told where nothi
 ## Changing it
 
 - **A new thing that a conversation can have** goes in the values of `Now` or `Place` that have it.
-- **A new move** goes in `MOVES` and in the table above.
-- **Something new to do** goes in `Due`, with its condition in `owes`, and in `transmit`.
-- **Something new that others decide by** goes in `seen`.
+- **A new move** is a method of `Conversation`, and goes in `MOVES` and in the table above.
+- **Something new to do** goes in `Due`, in the order that it is done, with its condition in `owes`. `transmit` doesn't
+  build until it does it.
+- **Something new that others decide by** goes in `seen`, and in `answers` in the explorer, which is how a mistake there
+  shows.
 - **A new reason for the runner to look at a conversation** puts it in the runner's `due`.
 
 ## How it is checked

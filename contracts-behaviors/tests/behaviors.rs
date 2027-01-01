@@ -1644,3 +1644,43 @@ limit tell 1
     timeout(limit, asker.finished()).await.expect("finishes");
     assert_eq!(gone.load(Ordering::SeqCst), 1);
 }
+
+/// Sends the only message there is to send.
+struct LastOnly;
+
+impl Source for LastOnly {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { Ok(Message::new("Last", vec![])) })
+    }
+}
+
+/// The peer can't keep to a conversation that has ended here, and resets its stream.
+#[tokio::test(start_paused = true)]
+async fn a_context_that_waits_to_settle_is_let_go_where_the_peer_resets_the_stream() {
+    let compiled = compile("kind tell = asker:Start telling\ntelling = asker:Last\nlimit tell 1\n");
+    let contract = compiled.contract().clone();
+    let sides = ["asker", "hearer"].map(|side| compiled.side(side));
+    let asker = sides[0].expect("side");
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let a = Contracted::start_with(a, contract.clone(), asker, &settings).await;
+    let b = Contracted::start_with(b, contract.clone(), asker.other(), &settings).await;
+    let (a, hearer) = (a.expect("start"), b.expect("start"));
+    let mut bindings = Bindings::<Watched>::new(&contract, asker);
+    bindings.on_settled("tell", |_| async {});
+    bindings.source("tell", &[1], |_, _| LastOnly);
+    let asker = bindings.run(a).expect("complete");
+    let (to, mut let_go) = mpsc::unbounded_channel();
+    let start = Message::new("Start", vec![]);
+    let id = asker.open("tell", start, Watched(Some(to))).expect("open");
+    idle().await;
+    // The hearer has not taken the first message, so the last one waits unread.
+    assert!(let_go.try_recv().is_err());
+    let theirs = contracts::ConversationId {
+        opener: Who::Peer,
+        number: id.number,
+    };
+    hearer.abandon(theirs).expect("open there");
+    idle().await;
+    assert_eq!(let_go.try_recv(), Ok("let go"));
+}

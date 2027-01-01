@@ -537,14 +537,10 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
     );
     assert!(link.a.is_finished());
 
-    // The peer is told once, each stream is reset, and the session is closed.
+    // The peer is told once, and the session is closed, which resets each stream.
     assert_eq!(
         outs(&mut link.a),
-        [
-            Out::Frame(Stream::Control, Frame::Fatal),
-            Out::Reset(open),
-            Out::CloseSession
-        ]
+        [Out::Frame(Stream::Control, Frame::Fatal), Out::CloseSession]
     );
     link.b
         .receive(Stream::Control, Frame::Fatal)
@@ -560,11 +556,7 @@ fn a_frame_no_conversation_answers_for_ends_the_session() {
         link.b.send(peer(open), "Exited", vec![b"0".to_vec()]),
         Err(Refusal::SessionOver)
     );
-    // The side told resets its streams too, so none keeps the session from ending.
-    assert_eq!(
-        outs(&mut link.b),
-        [Out::Reset(peer(open)), Out::CloseSession]
-    );
+    assert_eq!(outs(&mut link.b), [Out::CloseSession]);
 }
 
 #[test]
@@ -1122,4 +1114,32 @@ fn an_opening_that_waits_and_goes_away_is_said_to_have_changed() {
         assert!(!engine.holds(theirs(1)));
         assert!(engine.take_changed().contains(&theirs(1)), "{goes}");
     }
+}
+
+/// A conversation's number is its stream's, so the stream of one that was given up is made in its
+/// turn.
+#[test]
+fn a_conversation_given_up_before_it_is_written_waits_for_those_before_it() {
+    let text = "kind ask = a:Ask answer\nanswer = b:Answer\nlimit ask 2\n";
+    let mut a = support::engine(text, "a");
+    let [one, two] = [(); 2].map(|()| a.open("ask", "Ask", vec![]).expect("open"));
+    a.abandon(two).expect("open");
+    let first = a.transmit();
+    assert!(
+        matches!(first, Some(Out::Frame(Stream::Conversation(id), _)) if id == one),
+        "{first:?}"
+    );
+    assert_eq!(a.transmit(), Some(Out::Reset(two)));
+}
+
+#[test]
+fn a_conversation_let_go_has_its_last_frame_to_write_until_it_is_written() {
+    let mut a = support::engine("kind note = a:Note\nlimit note 1\n", "a");
+    let id = a.open("note", "Note", vec![]).expect("open");
+    journal(&mut a, id);
+    assert!(matches!(a.transmit(), Some(Out::Frame(..))));
+    assert_eq!(a.transmit(), Some(Out::Finish(id)));
+    assert!(a.has_unwritten(id));
+    a.written(id);
+    assert!(!a.has_unwritten(id));
 }

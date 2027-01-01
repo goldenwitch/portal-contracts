@@ -740,8 +740,6 @@ impl<S: Session> Contracted<S> {
         loop {
             // It waits from before it tries, so that room made meanwhile is not missed.
             let freed = room.notified();
-            tokio::pin!(freed);
-            freed.as_mut().enable();
             if let Some(opened) = open() {
                 return opened;
             }
@@ -1252,6 +1250,53 @@ impl Drop for Reader<'_> {
     fn drop(&mut self) {
         if let Named::Conversation(id) = self.1 {
             self.0.lock().readers.remove(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::memory::pair;
+
+    /// However a conversation ends, and whoever ends it.
+    #[tokio::test(start_paused = true)]
+    async fn what_is_kept_for_a_conversation_goes_with_it() {
+        let text = "kind ask = a:Ask answer\nanswer = b:Answer\nlimit ask 1\n";
+        let compiled = contracts::check::notation::compile(text).expect("contract");
+        let sides = ["a", "b"].map(|side| compiled.side(side).expect("side"));
+        let contract = compiled.into_contract();
+        let (a, b) = pair();
+        let settings = Settings::default();
+        let a = Contracted::start_with(a, contract.clone(), sides[0], &settings).await;
+        let b = Contracted::start_with(b, contract, sides[1], &settings).await;
+        let (a, b) = (a.expect("start"), b.expect("start"));
+        let idle = || tokio::time::sleep(Duration::from_secs(1));
+        for way in 0..3 {
+            let id = a.open("ask", "Ask", vec![]).expect("open");
+            let theirs = ConversationId {
+                opener: Who::Peer,
+                number: id.number,
+            };
+            idle().await;
+            match way {
+                0 => b.send(theirs, "Answer", vec![]).expect("its move"),
+                1 => b.abandon(theirs).expect("open"),
+                _ => a.abandon(id).expect("open"),
+            }
+            idle().await;
+            while a.journal(id).is_some() || b.journal(theirs).is_some() {}
+            idle().await;
+            for side in [&a, &b] {
+                let state = side.shared.lock();
+                assert_eq!(state.engine.held_ids(), []);
+                assert_eq!(state.writers.as_ref().map(HashMap::len), Some(0));
+                assert_eq!(state.readers.len(), 0);
+                // The control stream's.
+                assert_eq!(state.decoders.len(), 1);
+            }
         }
     }
 }

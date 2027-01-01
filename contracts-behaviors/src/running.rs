@@ -18,7 +18,7 @@ use crate::{End, Failed, Message, Source};
 /// A source that has answered, back from the task that asked it.
 struct Returned {
     id: ConversationId,
-    generation: u64,
+    slot: Arc<()>,
     source: Box<dyn Source>,
 }
 
@@ -27,6 +27,9 @@ struct Returned {
 /// stopping the runner, and is away while it is asked.
 struct Slot {
     binding: usize,
+    /// Tells it from every other, so that an answer from one since dropped is not taken for the
+    /// current one's.
+    itself: Arc<()>,
     source: Option<Made>,
     asking: Option<AbortHandle>,
 }
@@ -59,9 +62,6 @@ struct Conversation<C> {
     /// the action is dropped, so that the rest of its entries start nothing either.
     awaited: Option<Awaiter>,
     slot: Option<Slot>,
-    /// Counts the sources the conversation has had, so that an answer from one since dropped
-    /// is not taken for the current one's.
-    generation: u64,
     /// The behaviors of a conversation taken in order that have not yet finished.
     running: usize,
     /// It has ended, and is kept until it settles.
@@ -83,7 +83,6 @@ impl<C> Conversation<C> {
             context: Arc::new(context),
             awaited: None,
             slot: None,
-            generation: 0,
             running: 0,
             ended: false,
             ending: None,
@@ -317,9 +316,9 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
                     conversation.slot = None;
                     if let (Some(binding), Some(make)) = (binding, make) {
                         let led = message.map(|(_, m)| m).expect("a message leads to a state");
-                        conversation.generation += 1;
                         conversation.slot = Some(Slot {
                             binding,
+                            itself: Arc::default(),
                             source: Some(Made::Not(Box::new(move || make(context, led)))),
                             asking: None,
                         });
@@ -473,7 +472,6 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
         if self.bindings.kinds[&conversation.kind].in_order && conversation.running > 0 {
             return;
         }
-        let generation = conversation.generation;
         let Some(slot) = conversation.slot.as_mut() else {
             return;
         };
@@ -493,6 +491,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             (source, answer)
         });
         slot.asking = Some(asked.abort_handle());
+        let itself = slot.itself.clone();
         let (side, answers) = (side.clone(), answers.clone());
         tokio::spawn(async move {
             let (source, answer) = match asked.await {
@@ -524,7 +523,7 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
             }
             let _ = answers.send(Returned {
                 id,
-                generation,
+                slot: itself,
                 source,
             });
         });
@@ -533,8 +532,8 @@ impl<C: Default + Send + Sync + 'static> Driver<C> {
     /// A source back from being asked, if its conversation still has it.
     fn returned(&mut self, returned: Returned) {
         if let Some(conversation) = self.conversations.get_mut(&returned.id)
-            && conversation.generation == returned.generation
             && let Some(slot) = conversation.slot.as_mut()
+            && Arc::ptr_eq(&slot.itself, &returned.slot)
         {
             slot.asking = None;
             slot.source = Some(Made::Ready(returned.source));
