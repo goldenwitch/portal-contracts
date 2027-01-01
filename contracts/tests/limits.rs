@@ -238,6 +238,25 @@ fn an_opening_past_the_limit_waits_until_one_is_taken() {
 }
 
 #[test]
+fn openings_that_wait_are_taken_in_the_order_they_arrived() {
+    let mut b = engine("b");
+    for number in [0, 1, 4, 2, 3] {
+        start(&mut b, number, b"x");
+    }
+    for (ended, taken, waiting) in [(0, 4, vec![2, 3]), (1, 2, vec![3]), (4, 3, vec![])] {
+        journal(&mut b, peers(ended));
+        b.send(peers(ended), "Done", vec![]).expect("Done");
+        journal(&mut b, peers(ended));
+        while support::next(&mut b).is_some() {}
+        b.done(peers(ended));
+        assert!(b.is_open(peers(taken)), "{taken} follows {ended}");
+        for number in waiting {
+            assert!(!b.is_open(peers(number)), "{number} waits still");
+        }
+    }
+}
+
+#[test]
 fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken() {
     let mut a = engine("a");
     let mut ids = Vec::new();
