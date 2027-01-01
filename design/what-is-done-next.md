@@ -82,7 +82,7 @@ A conversation's moves are the methods of `Conversation`, and nothing outside th
 engine makes them in one way, `Conversations::change`. That compares the conversation before and after,
 and works out:
 
-- **what there is to do for it.** `Conversation::owes` says which of these are due, and `transmit` does them in this
+- **what there is to do for it next.** `Conversation::owes` says which one it is, and `transmit` does them in this
   order: reset its stream, make its stream, tell the peer of credit, let go of it, write a frame.
 - **whether others see it differently,** by `Conversation::seen`. If they do, it is on the list of those that changed.
 

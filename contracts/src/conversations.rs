@@ -461,60 +461,30 @@ impl Conversation {
         }
     }
 
-    /// What this side has to do for it.
-    fn owes(&self) -> BTreeSet<Due> {
-        let mut owes = BTreeSet::new();
+    /// What this side has to do next for it.
+    fn owes(&self) -> Option<Due> {
         let Place::Held { journal, now } = &self.place else {
-            return owes;
+            return None;
         };
-        let taken = journal.is_empty();
-        match now {
-            Now::Open(Open {
-                sending: Sending::Unopened { .. },
-                ..
-            })
-            | Now::Ended(Sending::Unopened { .. })
-            | Now::Violated { exists: false } => {
-                owes.insert(Due::Stream);
-            }
-            Now::Open(open) => {
-                if let Sending::Exists {
-                    frames,
-                    writing: false,
-                } = &open.sending
-                {
-                    if !frames.is_empty() {
-                        owes.insert(Due::Frame);
-                    }
-                    if open
-                        .pacing
-                        .as_ref()
-                        .is_some_and(|p| p.granted > p.announced)
-                    {
-                        owes.insert(Due::Credit);
-                    }
-                }
-            }
-            Now::Ended(Sending::Exists { frames, writing }) => {
-                if !frames.is_empty() {
-                    if !writing {
-                        owes.insert(Due::Frame);
-                    }
-                } else if taken {
-                    owes.insert(Due::LetGo);
-                }
-            }
-            Now::Violated { exists: true } => {
-                owes.insert(Due::Reset);
-            }
-            Now::Reset { .. } => {
-                if taken {
-                    owes.insert(Due::LetGo);
-                }
-            }
-            Now::Over => {}
+        let sending = match now {
+            Now::Open(Open { sending, .. }) | Now::Ended(sending) => sending,
+            Now::Violated { exists: false } => return Some(Due::Stream),
+            Now::Violated { exists: true } => return Some(Due::Reset),
+            Now::Reset { .. } => return journal.is_empty().then_some(Due::LetGo),
+            Now::Over => return None,
+        };
+        let Sending::Exists { frames, writing } = sending else {
+            return Some(Due::Stream);
+        };
+        let pacing = self.open().and_then(|open| open.pacing.as_ref());
+        if pacing.is_some_and(|pacing| pacing.granted > pacing.announced) {
+            return (!writing).then_some(Due::Credit);
         }
-        owes
+        if !frames.is_empty() {
+            return (!writing).then_some(Due::Frame);
+        }
+        let over = matches!(now, Now::Ended(_)) && journal.is_empty();
+        over.then_some(Due::LetGo)
     }
 
     /// What others can see of it, by which they decide what to do.
@@ -640,7 +610,7 @@ pub(crate) struct Conversations {
     all: BTreeMap<ConversationId, Conversation>,
     /// In the order they came.
     waiting: VecDeque<Waiting>,
-    /// What is due for which conversation, in the order that it is done.
+    /// What is due next for each conversation that something is for, in the order that it is done.
     due: BTreeSet<(Due, ConversationId)>,
     /// How many there are of each kind.
     counts: Vec<usize>,
@@ -698,7 +668,7 @@ impl Conversations {
     pub(crate) fn insert(&mut self, id: ConversationId, from: &str, conversation: Conversation) {
         debug_assert!(is_move(from, conversation.name()), "{conversation:?}");
         self.counts[conversation.kind] += 1;
-        self.file(id, &BTreeSet::new(), &conversation.owes());
+        self.file(id, None, conversation.owes());
         self.changed.insert(id);
         self.all.insert(id, conversation);
     }
@@ -731,7 +701,7 @@ impl Conversations {
         if settles {
             self.settled.push_back(id);
         }
-        self.file(id, &owed, &owes);
+        self.file(id, owed, owes);
         Some(result)
     }
 
@@ -742,12 +712,13 @@ impl Conversations {
         Some(id)
     }
 
-    fn file(&mut self, id: ConversationId, before: &BTreeSet<Due>, now: &BTreeSet<Due>) {
-        for &due in before.difference(now) {
-            self.due.remove(&(due, id));
+    fn file(&mut self, id: ConversationId, before: Option<Due>, now: Option<Due>) {
+        if before != now {
+            if let Some(due) = before {
+                self.due.remove(&(due, id));
+            }
+            self.due.extend(now.map(|due| (due, id)));
         }
-        self.due
-            .extend(now.difference(before).map(|&due| (due, id)));
     }
 
     /// An opening waits until its kind has room.
