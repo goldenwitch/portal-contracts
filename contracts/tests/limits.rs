@@ -257,6 +257,33 @@ fn openings_that_wait_are_taken_in_the_order_they_arrived() {
 }
 
 #[test]
+fn an_opening_waits_behind_none_of_another_kind() {
+    let text = "kind job = a:Start b:Done\nkind note = a:Note b:Seen\nlimit job 1\nlimit note 1\n";
+    let mut b = support::engine(text, "b");
+    for (number, kind, label) in [
+        (0, "job", "Start"),
+        (1, "note", "Note"),
+        (2, "job", "Start"),
+        (3, "note", "Note"),
+    ] {
+        let opening = Frame::Message {
+            opens: Some(kind.into()),
+            label: label.into(),
+            lengths: vec![],
+        };
+        b.receive(Stream::Conversation(peers(number)), opening)
+            .expect("no violation of the session");
+    }
+    journal(&mut b, peers(1));
+    b.send(peers(1), "Seen", vec![]).expect("Seen");
+    journal(&mut b, peers(1));
+    while support::next(&mut b).is_some() {}
+    b.done(peers(1));
+    assert!(b.is_open(peers(3)));
+    assert!(!b.is_open(peers(2)), "its kind is at its limit still");
+}
+
+#[test]
 fn a_conversation_the_peer_answers_and_resets_counts_until_its_answer_is_taken() {
     let mut a = engine("a");
     let mut ids = Vec::new();

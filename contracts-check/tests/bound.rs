@@ -64,19 +64,24 @@ fn the_longest_frame_is_the_number_the_spec_gives() {
     .expect("contract");
     assert_eq!(longest_frame(small.contract()), 16_395);
 
-    // A reason for cancelling.
-    let reason = notation::compile("kind put = a:Put b:Ok\nlimit put 1\ncancel put b 20000\n")
+    // A reason for cancelling, of either side's, in a kind that isn't the first.
+    for side in ["a", "b"] {
+        let reason = notation::compile(&format!(
+            "kind note = b:Ack\nkind put = a:Put b:Ok\nlimit note 1\nlimit put 1\n\
+             cancel put {side} 20000\n"
+        ))
         .expect("contract");
-    assert_eq!(longest_frame(reason.contract()), 20_021);
+        assert_eq!(longest_frame(reason.contract()), 20_021);
+    }
 
-    // The start of a message with many fields.
-    let fields: Vec<String> = (0..2000).map(|n| format!("f{n} bytes 1")).collect();
+    // The start of a message with many fields, where the longest name of a kind is another's.
+    let fields: Vec<String> = (0..2000).map(|n| format!("f{n} bytes 2")).collect();
     let many = notation::compile(&format!(
-        "kind big = a:Big({})\nlimit big 1\n",
+        "kind big = a:Big({})\nkind longest = b:Ack\nlimit big 1\nlimit longest 1\n",
         fields.join(", ")
     ))
     .expect("contract");
-    assert_eq!(longest_frame(many.contract()), 20_047);
+    assert_eq!(longest_frame(many.contract()), 20_051);
 }
 
 #[test]

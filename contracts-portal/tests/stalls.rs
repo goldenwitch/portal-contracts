@@ -426,7 +426,10 @@ async fn a_frame_longer_than_any_may_be_is_refused_before_it_comes() {
         let bytes = [body | 0x80, body >> 7 | 0x80, body >> 14].map(|n| n.to_le_bytes()[0]);
         stream.write_all(&bytes).await.expect("write");
         idle().await;
-        assert_eq!(rescue.violations().len() as u64, over);
+        let opener = Who::Peer;
+        let unread = SessionViolation::NotOpened(ConversationId { opener, number: 0 });
+        let found = if over == 0 { vec![] } else { vec![unread] };
+        assert_eq!(rescue.violations(), found);
     }
 }
 
