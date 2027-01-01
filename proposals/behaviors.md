@@ -614,8 +614,8 @@ Tests are in `contracts-behaviors/tests` (behaviors.rs unless named) and
 `contracts-typed-tests/tests`; rescue's are in goldenwitch/portal-rescue. The
 runner's model, `model/Runner.tla`, states the outcomes that concern order and
 progress, and TLC checks it on every combination of its settings
-(`model/check.sh`); `model/mutants.py` shows it fails where a bug the reviews
-found is put back, and `interleavings.rs` holds the runner itself to the
+(`model/check.sh`); `model/mutants.py` shows it fails where a mistake
+is put in, and `interleavings.rs` holds the runner itself to the
 model's properties on seeded interleavings.
 
 | Outcome | Shown by | In the model |

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Shows that the runner's model can fail: each mutant puts back into Runner.tla a bug a review
-found in the runner, and check.sh must then fail. It needs what check.sh needs."""
+"""Shows that the runner's model can fail: each mutant puts a mistake into Runner.tla, and
+check.sh must then fail. It needs what check.sh needs."""
 
 import pathlib
 import subprocess
@@ -9,7 +9,7 @@ import sys
 MODEL = pathlib.Path(__file__).with_name("Runner.tla")
 CHECK = pathlib.Path(__file__).with_name("check.sh")
 
-# What each mutant puts back, the text it replaces, and the text it puts in its place.
+# What each mutant is, the text it replaces, and the text it puts in its place.
 MUTANTS = [
     (
         "an awaited conversation returns no credit where behaviors would",
@@ -40,6 +40,21 @@ MUTANTS = [
         "a kind taken in order does not hold back the next entry",
         r"ELSE /\ InOrder /\ Running # {}",
         r"ELSE /\ FALSE /\ Running # {}",
+    ),
+    (
+        "a behavior that finishes does not make its conversation due",
+        r"/\ due' = (due \/ InOrder \/ AppCredit)",
+        r"/\ due' = due",
+    ),
+    (
+        "an action that asks does not make its conversation due",
+        "    /\\ wanted' = TRUE\n    /\\ due' = TRUE",
+        "    /\\ wanted' = TRUE\n    /\\ due' = due",
+    ),
+    (
+        "an action that stops awaiting does not make its conversation due",
+        "    /\\ dropped' = TRUE /\\ chan' = <<>>\n    /\\ due' = TRUE",
+        "    /\\ dropped' = TRUE /\\ chan' = <<>>\n    /\\ due' = due",
     ),
 ]
 

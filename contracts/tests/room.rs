@@ -7,7 +7,7 @@
 //! The model: a side's bytes on a stream arrive in order, and its peer's side of Portal holds
 //! them until the peer's adapter reads them, as the engine wants its frames. A side acknowledges
 //! what it has read at any later moment, and in any case ahead of the next bytes it writes on
-//! that stream, as Portal does (`pump` in its `pipe.rs`). A side that ends its half reads, and so
+//! that stream, as Portal does (in its `pipe.rs`). A side that ends its half reads, and so
 //! acknowledges, all that still arrives.
 
 mod support;
@@ -102,7 +102,7 @@ impl World {
         let mut events = Vec::new();
         for s in 0..2 {
             let engine = &self.engines[s];
-            if engine.clone().transmit().is_some() {
+            if support::next(&mut engine.clone()).is_some() {
                 events.push(Event::Transmit(s));
             }
             for id in engine.journaled() {
@@ -180,7 +180,7 @@ impl World {
 
     fn apply(&mut self, event: Event) {
         match event {
-            Event::Transmit(s) => match self.engines[s].transmit().expect("enabled") {
+            Event::Transmit(s) => match support::next(&mut self.engines[s]).expect("enabled") {
                 Out::Frame(Stream::Conversation(id), frame) => {
                     let key = key_of(s, id);
                     self.say(key, 1 - s);
@@ -261,6 +261,11 @@ impl World {
                 let reason = vec![b'r'; 4];
                 let _ = self.engines[s].cancel(id, reason);
             }
+        }
+        for engine in &mut self.engines {
+            // What the adapter takes after each change.
+            engine.take_changed();
+            engine.take_freed();
         }
     }
 }

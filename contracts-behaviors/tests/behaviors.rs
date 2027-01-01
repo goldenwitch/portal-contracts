@@ -897,7 +897,8 @@ async fn an_awaited_conversation_is_in_order_on_several_threads() {
             .expect("open");
         let mut got = Vec::new();
         loop {
-            match feed.next().await {
+            let next = timeout(Duration::from_secs(60), feed.next()).await;
+            match next.expect("in time") {
                 Taken::Received(m) if m.label == "Item" => got.push(m.values[0][0]),
                 Taken::Received(_) => {}
                 Taken::End(end) => {
@@ -1561,4 +1562,125 @@ limit feed 1
     // The stream holds 64 of them, and the asker's adapter reads a little ahead.
     let asked = asked.load(Ordering::SeqCst);
     assert!((60..70).contains(&asked), "asked {asked} times");
+}
+
+/// A context that counts itself gone as it is dropped.
+#[derive(Default)]
+struct Counted(Option<Arc<AtomicUsize>>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if let Some(gone) = &self.0 {
+            gone.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The session is lost while the runner makes another conversation's context.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_context_that_waits_to_settle_is_let_go_where_the_session_is_lost_in_a_step() {
+    let text = "\
+kind ask = asker:Ask answering
+answering = answerer:Answer
+limit ask 1
+kind tell = answerer:Tell
+limit tell 1
+";
+    let compiled = compile(text);
+    let contract = compiled.contract().clone();
+    let sides = ["asker", "answerer"].map(|side| compiled.side(side).expect("side"));
+    let gone = Arc::new(AtomicUsize::new(0));
+    let (entered, enter) = std::sync::mpsc::channel();
+    let (lost, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let mut asker = Bindings::<Counted>::new(&contract, sides[0]);
+    asker.on_settled("ask", |_| async {});
+    asker.context("tell", move |_| {
+        entered.send(()).expect("the test goes on");
+        // So that the tasks this thread would run next go on.
+        let _ = tokio::task::block_in_place(|| wait.lock().expect("one at a time").recv());
+        Counted(None)
+    });
+    let (a, b) = pair();
+    let observer = a.handle();
+    let settings = Settings::default();
+    let a = Contracted::start_with(a, contract.clone(), sides[0], &settings)
+        .await
+        .expect("asker");
+    // The answerer takes no journal, so the conversation doesn't settle.
+    let answerer = Contracted::start_with(b, contract, sides[1], &settings)
+        .await
+        .expect("answerer");
+    let asker = asker.run(a).expect("complete");
+    let context = Counted(Some(gone.clone()));
+    let id = asker
+        .open("ask", Message::new("Ask", vec![]), context)
+        .expect("open");
+    let theirs = contracts::ConversationId {
+        opener: Who::Peer,
+        number: id.number,
+    };
+    let limit = Duration::from_secs(60);
+    timeout(
+        limit,
+        answerer.until(|engine| engine.awaits_me(theirs).is_some()),
+    )
+    .await
+    .expect("asked");
+    answerer.send(theirs, "Answer", vec![]).expect("answer");
+    answerer.open("tell", "Tell", vec![]).expect("tell");
+    let enter = tokio::task::spawn_blocking(move || enter.recv());
+    timeout(limit, enter)
+        .await
+        .expect("in time")
+        .expect("ran")
+        .expect("the runner is in a step");
+    assert_eq!(gone.load(Ordering::SeqCst), 0);
+    lose(&observer);
+    while !asker.side().is_finished() {
+        tokio::task::yield_now().await;
+    }
+    lost.send(()).expect("the runner waits");
+    timeout(limit, asker.finished()).await.expect("finishes");
+    assert_eq!(gone.load(Ordering::SeqCst), 1);
+}
+
+/// Sends the only message there is to send.
+struct LastOnly;
+
+impl Source for LastOnly {
+    fn next(&mut self, _state: usize) -> Answer<'_> {
+        Box::pin(async { Ok(Message::new("Last", vec![])) })
+    }
+}
+
+/// The peer can't keep to a conversation that has ended here, and resets its stream.
+#[tokio::test(start_paused = true)]
+async fn a_context_that_waits_to_settle_is_let_go_where_the_peer_resets_the_stream() {
+    let compiled = compile("kind tell = asker:Start telling\ntelling = asker:Last\nlimit tell 1\n");
+    let contract = compiled.contract().clone();
+    let sides = ["asker", "hearer"].map(|side| compiled.side(side));
+    let asker = sides[0].expect("side");
+    let (a, b) = pair();
+    let settings = Settings::default();
+    let a = Contracted::start_with(a, contract.clone(), asker, &settings).await;
+    let b = Contracted::start_with(b, contract.clone(), asker.other(), &settings).await;
+    let (a, hearer) = (a.expect("start"), b.expect("start"));
+    let mut bindings = Bindings::<Watched>::new(&contract, asker);
+    bindings.on_settled("tell", |_| async {});
+    bindings.source("tell", &[1], |_, _| LastOnly);
+    let asker = bindings.run(a).expect("complete");
+    let (to, mut let_go) = mpsc::unbounded_channel();
+    let start = Message::new("Start", vec![]);
+    let id = asker.open("tell", start, Watched(Some(to))).expect("open");
+    idle().await;
+    // The hearer has not taken the first message, so the last one waits unread.
+    assert!(let_go.try_recv().is_err());
+    let theirs = contracts::ConversationId {
+        opener: Who::Peer,
+        number: id.number,
+    };
+    hearer.abandon(theirs).expect("open there");
+    idle().await;
+    assert_eq!(let_go.try_recv(), Ok("let go"));
 }

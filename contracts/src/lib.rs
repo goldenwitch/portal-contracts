@@ -8,10 +8,13 @@
 //! accepted, with no I/O. [`wire`] puts its frames on a stream and reads them back.
 #![forbid(unsafe_code)]
 
+mod conversations;
 mod engine;
 pub mod wire;
 
 pub use contracts_check::{self as check, Contract, Side};
+#[doc(hidden)]
+pub use conversations::MOVES;
 pub use engine::{
     ConversationId, Engine, Entry, FRAGMENT, Frame, Granting, Out, Position, Refusal, Sent,
     SessionViolation, Stream, Who,

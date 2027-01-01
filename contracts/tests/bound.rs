@@ -79,6 +79,8 @@ fn a_flooding_peer_stays_within_the_bound() {
         };
         streams.push((id, message(Some("note"), "Note", b'n').into(), true));
     }
+    // The commands are written, so that the peer has something to answer.
+    while support::next(&mut engine).is_some() {}
     deliver(&mut engine, &mut streams);
 
     // One message for each conversation the limits count, whatever more the peer sent.

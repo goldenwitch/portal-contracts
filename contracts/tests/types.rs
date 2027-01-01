@@ -170,7 +170,7 @@ fn values_that_do_not_match_are_refused_with_nothing_sent() {
             ),
             "{n}"
         );
-        assert_eq!(a.transmit(), None, "{n}: nothing sent");
+        assert_eq!(support::next(&mut a), None, "{n}: nothing sent");
     }
     let mut a = engine("a");
     a.open("probe", "Ask", good()).expect("values that match");
@@ -250,6 +250,7 @@ fn a_later_message_is_held_to_its_fields_when_sent() {
 fn said(lengths: Vec<u64>, bytes: Vec<u8>) -> Vec<Entry> {
     let mut a = support::engine(SAY, "a");
     let id = a.open("say", "Go", vec![]).expect("open");
+    while support::next(&mut a).is_some() {}
     a.receive(
         Stream::Conversation(id),
         Frame::Message {
@@ -328,7 +329,7 @@ fn an_opening_that_waits_for_room_is_held_to_its_fields_once_taken_in() {
     taken(&mut b);
     b.send(THEIRS, "Done", vec![]).expect("Done");
     taken(&mut b);
-    while b.transmit().is_some() {}
+    while support::next(&mut b).is_some() {}
     b.done(THEIRS);
     let entries: Vec<Entry> = std::iter::from_fn(|| b.journal(second)).collect();
     assert_eq!(entries, [violation()]);

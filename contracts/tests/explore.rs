@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use contracts::check::{FieldType, Session};
-use contracts::{ConversationId, Engine, Entry, Frame, Out, Position, Stream, Who};
+use contracts::{ConversationId, Engine, Entry, Frame, MOVES, Out, Position, Stream, Who};
 
 /// One of the two engines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,6 +91,8 @@ struct World {
     pipes: BTreeMap<Key, Pipe>,
     control: [VecDeque<Frame>; 2],
     apps: [App; 2],
+    /// The conversations with a frame that is being written.
+    writing: [BTreeSet<ConversationId>; 2],
     lost: bool,
     may_lose: bool,
     /// An application made a mistake, so violations are expected.
@@ -100,6 +102,7 @@ struct World {
 #[derive(Clone, Debug)]
 enum Event {
     Transmit(S),
+    Written(S, ConversationId),
     Deliver(S, Key),
     Done(S, Key),
     Settled(S),
@@ -158,6 +161,8 @@ struct Scenario {
 }
 
 struct Explorer {
+    /// From where to where conversations went, on either side.
+    moves: BTreeSet<(&'static str, &'static str)>,
     seen: HashSet<u64>,
     findings: BTreeMap<String, Vec<String>>,
     outcomes: BTreeSet<String>,
@@ -170,9 +175,12 @@ impl World {
         let mut out = Vec::new();
         for s in [S::A, S::B] {
             let engine = &self.engines[s.i()];
-            if engine.clone().transmit().is_some() {
+            // Letting go of a stream that was reset gives nothing to do on it.
+            if engine.has_due() || engine.clone().transmit().is_some() {
                 out.push(Event::Transmit(s));
             }
+            let writing = self.writing[s.i()].iter();
+            out.extend(writing.map(|id| Event::Written(s, *id)));
             if !self.control[s.other().i()].is_empty() {
                 out.push(Event::Control(s));
             }
@@ -297,7 +305,13 @@ impl World {
     fn apply(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::Transmit(s) => {
-                let out = self.engines[s.i()].transmit().expect("enabled");
+                let Some(out) = self.engines[s.i()].transmit() else {
+                    return Ok(());
+                };
+                if let Out::Frame(Stream::Conversation(id), _) = out {
+                    let first = self.writing[s.i()].insert(id);
+                    assert!(first, "one frame at a time");
+                }
                 match out {
                     Out::Frame(Stream::Control, frame) => self.control[s.i()].push_back(frame),
                     Out::Frame(Stream::Conversation(id), frame) => {
@@ -322,6 +336,10 @@ impl World {
                     }
                     Out::CloseSession => {}
                 }
+            }
+            Event::Written(s, id) => {
+                self.writing[s.i()].remove(id);
+                self.engines[s.i()].written(*id);
             }
             Event::Control(reader) => {
                 let frame = self.control[reader.other().i()]
@@ -444,6 +462,10 @@ impl World {
                 self.lost = true;
                 for engine in &mut self.engines {
                     engine.lose();
+                    let ids = engine.held_ids();
+                    if ids.into_iter().any(|id| engine.has_unwritten(id)) {
+                        return Err("something is to be written after the session".into());
+                    }
                 }
             }
         }
@@ -562,6 +584,37 @@ impl World {
     }
 }
 
+/// What the adapter and an application ask of a conversation, to decide what to do.
+fn answers(engine: &Engine, id: ConversationId) -> impl PartialEq + std::fmt::Debug {
+    (
+        engine.kind_of(id).map(str::to_owned),
+        engine.is_open(id),
+        engine.holds(id),
+        engine.wants(id),
+        engine.awaits_me(id),
+        engine.peek_next(id).cloned(),
+        engine.peek_last(id).cloned(),
+    )
+}
+
+impl World {
+    /// Where each conversation is, on each side.
+    fn places(&self) -> Vec<(S, (ConversationId, &'static str))> {
+        let sides = [S::A, S::B];
+        let keys = self.pipes.keys();
+        let ids = keys.flat_map(|key| sides.map(|s| (s, id_for(s, *key))));
+        let held = |s: S| {
+            self.engines[s.i()]
+                .held_ids()
+                .into_iter()
+                .map(move |id| (s, id))
+        };
+        let all: BTreeSet<_> = ids.chain(sides.into_iter().flat_map(held)).collect();
+        let place = |(s, id): (S, ConversationId)| (s, (id, self.engines[s.i()].place(id)));
+        all.into_iter().map(place).collect()
+    }
+}
+
 fn is_end(engine: &Engine, kind: &str, entry: &Entry) -> bool {
     match &entry.to {
         Position::State(n) => engine.contract().kind(kind).expect("kind").end() == *n,
@@ -613,7 +666,27 @@ impl Explorer {
         for event in events {
             let mut next = world.clone();
             trace.push(format!("{event:?}"));
-            match next.apply(&event) {
+            let applied = next.apply(&event);
+            for (s, moved) in next.places() {
+                let from = world.engines[s.i()].place(moved.0);
+                self.moves.insert((from, moved.1));
+            }
+            for (before, engine) in world.engines.iter().zip(&mut next.engines) {
+                // What the adapter takes after each change.
+                let changed = engine.take_changed();
+                engine.take_freed();
+                let ids = before.held_ids().into_iter().chain(engine.held_ids());
+                for id in ids.filter(|id| !changed.contains(id)) {
+                    assert_eq!(
+                        answers(before, id),
+                        answers(engine, id),
+                        "{id:?}, {event:?}"
+                    );
+                    let written = before.has_unwritten(id) && !engine.has_unwritten(id);
+                    assert!(!written, "{id:?} is all written, {event:?}");
+                }
+            }
+            match applied {
                 Ok(()) => self.walk(&next, trace),
                 Err(problem) => self.record(problem, trace),
             }
@@ -670,6 +743,7 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         apps: [app(0), app(1)],
         lost: false,
         may_lose: scenario.may_lose,
+        writing: Default::default(),
         misstepped: false,
     };
     let mut explorer = Explorer {
@@ -678,6 +752,7 @@ fn explore_one(scenario: &Scenario) -> Explorer {
         outcomes: BTreeSet::new(),
         states: 0,
         bound,
+        moves: BTreeSet::new(),
     };
     explorer.walk(&world, &mut Vec::new());
     explorer
@@ -727,7 +802,7 @@ fn base(contract: &'static str, kind: &'static str) -> Scenario {
 }
 
 #[test]
-#[ignore = "an explorer, run by hand: cargo test -p contracts --test explore -- --ignored --nocapture"]
+#[ignore = "takes a minute, and CI runs it: CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release -p contracts --test explore -- --ignored"]
 fn explore() {
     let runs: Vec<(&str, Scenario)> = vec![
         ("ask: no cancel, no loss", base(ASK, "ask")),
@@ -760,6 +835,25 @@ fn explore() {
             },
         ),
         (
+            "ask: the asker cancels or errs, and the session may be lost",
+            Scenario {
+                cancels: [1, 0],
+                sends: [0, 0],
+                missteps: [1, 0],
+                may_lose: true,
+                ..base(ASK, "ask")
+            },
+        ),
+        (
+            "ask: two asks, unanswered, and a mistake in each",
+            Scenario {
+                opens: [(Some("ask"), 2), (None, 0)],
+                sends: [0, 0],
+                missteps: [2, 0],
+                ..base(ASK, "ask")
+            },
+        ),
+        (
             "ask: two asks, one at a time",
             Scenario {
                 opens: [(Some("ask"), 2), (None, 0)],
@@ -776,10 +870,20 @@ fn explore() {
         ),
     ];
     let mut failed = false;
-    for (name, scenario) in &runs {
-        let explorer = explore_one(scenario);
+    let mut moves = BTreeSet::new();
+    let explorers = std::thread::scope(|scope| {
+        let explore = |(name, scenario)| (name, scope.spawn(move || explore_one(scenario)));
+        let running: Vec<_> = runs.iter().map(|(n, s)| (n, s)).map(explore).collect();
+        let done = |(name, run): (_, std::thread::ScopedJoinHandle<_>)| (name, run.join());
+        running.into_iter().map(done).collect::<Vec<_>>()
+    });
+    for (name, explorer) in explorers {
+        let explorer = explorer.expect("explored");
         report(name, &explorer);
         failed |= !explorer.findings.is_empty();
+        moves.extend(explorer.moves);
     }
     assert!(!failed, "an invariant failed; see above");
+    let unseen: Vec<_> = MOVES.iter().filter(|m| !moves.contains(m)).collect();
+    assert!(unseen.is_empty(), "moves that never came up: {unseen:?}");
 }

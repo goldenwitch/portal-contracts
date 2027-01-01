@@ -46,10 +46,12 @@ VARIABLES
     win,       \* the entries the window holds
     winRunning,\* the window's run is under way
     winGot,    \* every entry the window's runs have had, in order
-    finished   \* the runner has finished
+    finished,  \* the runner has finished
+    due,       \* the conversation is among those the runner's next step goes through
+    stepping   \* a step is going through it
 
 vars == <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-          wanted, dropped, chan, got, win, winRunning, winGot, finished>>
+          wanted, dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 Msg(n)  == [kind |-> "msg", n |-> n]
 Last(n) == [kind |-> "last", n |-> n]
@@ -72,6 +74,7 @@ Init ==
     /\ taken = 0 /\ beh = <<>> /\ ending = "none" /\ settling = "none" /\ kept = TRUE
     /\ wanted = FALSE /\ dropped = FALSE /\ chan = <<>> /\ got = <<>>
     /\ win = <<>> /\ winRunning = FALSE /\ winGot = <<>> /\ finished = FALSE
+    /\ due = TRUE /\ stepping = FALSE
 
 -----------------------------------------------------------------------------
 (* The peer and the engine. *)
@@ -79,35 +82,40 @@ Init ==
 PeerSends ==
     /\ ~over /\ ~Ended /\ sent + 1 < Items /\ sent < granted
     /\ journal' = Append(journal, Msg(sent + 1)) /\ sent' = sent + 1
+    /\ due' = TRUE
     /\ UNCHANGED <<granted, over, settled, taken, beh, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 PeerFinishes ==
     /\ ~over /\ ~Ended /\ sent < granted
     /\ journal' = Append(journal, Last(sent + 1)) /\ sent' = sent + 1
+    /\ due' = TRUE
     /\ UNCHANGED <<granted, over, settled, taken, beh, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 Cancels ==
     /\ ~over /\ ~Ended
     /\ journal' = Append(journal, EndOf("cancelled"))
+    /\ due' = TRUE
     /\ UNCHANGED <<sent, granted, over, settled, taken, beh, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 \* The session is lost: a conversation still open ends as lost.
 Loses ==
     /\ ~over
     /\ over' = TRUE
     /\ journal' = IF Ended THEN journal ELSE Append(journal, EndOf("lost"))
+    /\ due' = TRUE
     /\ UNCHANGED <<sent, granted, settled, taken, beh, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 \* A conversation that ended other than as lost, and whose journal has been taken, settles.
 Settles_ ==
     /\ ~over /\ ~settled /\ Ended /\ journal[EndIndex].kind # "lost" /\ taken = Len(journal)
     /\ settled' = TRUE
+    /\ due' = TRUE
     /\ UNCHANGED <<journal, sent, granted, over, taken, beh, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 -----------------------------------------------------------------------------
 (* The runner. *)
@@ -119,9 +127,25 @@ HoldsBack ==
          /\ ~EndsWithoutMessage /\ ~over
     ELSE /\ InOrder /\ Running # {} /\ ~EndsWithoutMessage /\ ~over
 
+\* running.rs, step: it goes through the conversations that something happened to since the last,
+\* and through no other. Whatever happens to this one, or is done for it, so has to make it due.
+StepStarts ==
+    /\ due /\ ~stepping /\ ~finished
+    /\ due' = FALSE /\ stepping' = TRUE
+    /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
+                   wanted, dropped, chan, got, win, winRunning, winGot, finished>>
+
+\* It has done all there was to do for it.
+StepEnds ==
+    /\ stepping /\ (taken < Len(journal) => HoldsBack)
+    /\ ~(settled /\ kept /\ settling = "none") /\ ~(kept /\ over /\ ending # "none")
+    /\ stepping' = FALSE
+    /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
+                   wanted, dropped, chan, got, win, winRunning, winGot, finished, due>>
+
 \* running.rs, entry: an entry taken.
 Take ==
-    /\ taken < Len(journal) /\ ~HoldsBack
+    /\ stepping /\ taken < Len(journal) /\ ~HoldsBack
     /\ LET e == journal[taken + 1] IN
        /\ taken' = taken + 1
        /\ beh' = Append(beh, IF Peers(e) /\ ~Awaited THEN "running" ELSE "none")
@@ -137,16 +161,18 @@ Take ==
        /\ kept' = IF IsEnd(e)
                   THEN ~Awaited /\ Settles /\ e.kind \in {"last", "cancelled"}
                   ELSE kept
+    /\ due' = TRUE
     /\ UNCHANGED <<journal, sent, over, settled, settling, dropped, got, winRunning, winGot,
-                   finished>>
+                   finished, stepping>>
 
 \* A message's behavior finishes; one that returns credit returns it.
 BehaviorFinishes(i) ==
     /\ beh[i] = "running"
     /\ beh' = [beh EXCEPT ![i] = "done"]
     /\ granted' = IF AppCredit THEN granted + 1 ELSE granted
+    /\ due' = (due \/ InOrder \/ AppCredit)
     /\ UNCHANGED <<journal, sent, over, settled, taken, ending, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 \* The end's behaviors start, in a kind taken in order once the behaviors of the message that
 \* led to the end have finished.
@@ -155,54 +181,55 @@ EndStarts ==
     /\ InOrder /\ journal[EndIndex].kind = "last" => beh[EndIndex] # "running"
     /\ ending' = "running"
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 EndFinishes ==
     /\ ending = "running" /\ ending' = "done"
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, settling, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 \* running.rs, step: what settled is let go, and its behaviors wait for the end's.
 LearnsSettled ==
-    /\ settled /\ kept /\ settling = "none"
+    /\ stepping /\ settled /\ kept /\ settling = "none"
     /\ kept' = FALSE /\ settling' = "waiting"
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 SettledStarts ==
     /\ settling = "waiting" /\ ending = "done" /\ settling' = "running"
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 SettledFinishes ==
     /\ settling = "running" /\ settling' = "done"
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, kept, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 \* running.rs, step: a conversation that will not settle, its session over, is let go.
 LetsGo ==
-    /\ kept /\ over /\ ending # "none"
+    /\ stepping /\ kept /\ over /\ ending # "none"
     /\ kept' = FALSE
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, wanted,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, due, stepping>>
 
 \* running.rs, run_window: once the previous run finishes, a run with what the window holds.
 WindowRuns ==
     /\ ~winRunning /\ win # <<>>
     /\ winRunning' = TRUE /\ winGot' = winGot \o win /\ win' = <<>>
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   wanted, dropped, chan, got, finished>>
+                   wanted, dropped, chan, got, finished, due, stepping>>
 
 WindowRunFinishes ==
     /\ winRunning /\ winRunning' = FALSE
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   wanted, dropped, chan, got, win, winGot, finished>>
+                   wanted, dropped, chan, got, win, winGot, finished, due, stepping>>
 
 \* running.rs, drive: once the session is over and every entry taken.
 Finishes ==
-    /\ ~finished /\ over /\ taken = Len(journal) /\ finished' = TRUE
-    /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   wanted, dropped, chan, got, win, winRunning, winGot>>
+    /\ ~finished /\ ~stepping /\ over /\ taken = Len(journal) /\ finished' = TRUE
+    /\ kept' = FALSE
+    /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling,
+                   wanted, dropped, chan, got, win, winRunning, winGot, due, stepping>>
 
 -----------------------------------------------------------------------------
 (* The action that awaits the conversation: Awaiting::next and its drop. *)
@@ -210,26 +237,28 @@ Finishes ==
 Asks ==
     /\ Awaited /\ ~dropped /\ ~wanted /\ chan = <<>> /\ ~GotEnd
     /\ wanted' = TRUE
+    /\ due' = TRUE
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   dropped, chan, got, win, winRunning, winGot, finished>>
+                   dropped, chan, got, win, winRunning, winGot, finished, stepping>>
 
 Receives ==
     /\ Awaited /\ ~dropped /\ chan # <<>>
     /\ got' = Append(got, Head(chan)) /\ chan' = Tail(chan)
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   wanted, dropped, win, winRunning, winGot, finished>>
+                   wanted, dropped, win, winRunning, winGot, finished, due, stepping>>
 
 Drops ==
     /\ Awaited /\ ~dropped
     /\ dropped' = TRUE /\ chan' = <<>>
+    /\ due' = TRUE
     /\ UNCHANGED <<journal, sent, granted, over, settled, taken, beh, ending, settling, kept,
-                   wanted, got, win, winRunning, winGot, finished>>
+                   wanted, got, win, winRunning, winGot, finished, stepping>>
 
 -----------------------------------------------------------------------------
 
 Next ==
     \/ PeerSends \/ PeerFinishes \/ Cancels \/ Loses \/ Settles_
-    \/ Take \/ \E i \in 1..Len(beh) : BehaviorFinishes(i)
+    \/ StepStarts \/ StepEnds \/ Take \/ \E i \in 1..Len(beh) : BehaviorFinishes(i)
     \/ EndStarts \/ EndFinishes \/ LearnsSettled \/ SettledStarts \/ SettledFinishes
     \/ LetsGo \/ WindowRuns \/ WindowRunFinishes \/ Finishes
     \/ Asks \/ Receives \/ Drops
@@ -238,7 +267,7 @@ Next ==
 \* taken. The peer and the session's loss are not: a conversation may wait for the peer for
 \* good. The action is fair where it keeps asking.
 Fairness ==
-    /\ WF_vars(Take) /\ WF_vars(Settles_)
+    /\ WF_vars(StepStarts) /\ WF_vars(StepEnds) /\ WF_vars(Take) /\ WF_vars(Settles_)
     /\ \A i \in 1..Items + 2 : WF_vars(i \in 1..Len(beh) /\ BehaviorFinishes(i))
     /\ WF_vars(EndStarts) /\ WF_vars(EndFinishes)
     /\ WF_vars(LearnsSettled) /\ WF_vars(SettledStarts) /\ WF_vars(SettledFinishes)

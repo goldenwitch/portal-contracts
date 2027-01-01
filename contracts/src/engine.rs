@@ -7,6 +7,14 @@
 //! and [`Engine::cancel`]; what to do on the streams comes out of [`Engine::transmit`], and what
 //! each conversation did comes out of its journal.
 //!
+//! What runs an engine does this after each change:
+//!
+//! - It carries out what [`Engine::transmit`] gives, until that gives nothing, and calls
+//!   [`Engine::written`] for each conversation's frame once it was written, or never will be:
+//!   until then the conversation's next frame is held.
+//! - It takes [`Engine::take_changed`] and [`Engine::take_freed`], which say whom to tell. The
+//!   engine keeps both until they are taken.
+//!
 //! The engine reads a conversation's stream as its journal is taken: [`Engine::wants`] says
 //! whether to give it the stream's next frame. A conversation counts against its kind's limit
 //! until it has ended here, its journal has been taken, its half of the stream has been ended
@@ -14,12 +22,16 @@
 //! settling the application learns of, until the application has learned that it settled. An opening that arrives while this side counts its kind at the limit
 //! waits, unread past its first frame, until one of them has been let go.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 use contracts_check::{Contract, Field, FieldType, Machine, Session, Side};
 
 pub use contracts_check::FRAGMENT;
+
+use crate::conversations::{
+    Conversation, Conversations, Due, Open, Paced, Pacing, Partial, Sending, Waiting,
+};
 
 /// Which member did something, from this side's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,7 +116,9 @@ pub enum Out {
     Finish(ConversationId),
     /// Reset a conversation's stream with the code the specification gives violations, 1.
     Reset(ConversationId),
-    /// Close the session.
+    /// Close the session, and reset each stream that is not ended or reset yet: after a violation
+    /// of the session there can be some, among them streams that the engine has not heard of, and a
+    /// stream left open would keep the session from ending.
     CloseSession,
 }
 
@@ -321,111 +335,34 @@ pub enum Granting {
     Application,
 }
 
-/// A message of the peer's whose values are still arriving.
-#[derive(Clone, Debug)]
-struct Partial {
-    to: usize,
-    label: String,
-    lengths: Vec<u64>,
-    bytes: Vec<u8>,
-    total: u64,
-}
-
-#[derive(Clone, Debug)]
-struct Conversation {
-    kind: usize,
-    state: usize,
-    journal: VecDeque<Entry>,
-    ended: bool,
-    /// Credit for this side's messages, where the peer paces them.
-    paced: Option<Paced>,
-    /// Credit this side grants for the peer's messages, where it paces them.
-    pacing: Option<Pacing>,
-    /// This side's frames of messages and cancellation not yet written.
-    outgoing: VecDeque<Frame>,
-    /// Whether the conversation's stream exists: a frame has been written on it, or it has been
-    /// reset.
-    written: bool,
-    /// The peer's message in progress.
-    partial: Option<Partial>,
-    /// The stream has been, or is to be, reset, by either side; this side does not end its half.
-    reset: bool,
-    /// This side found a violation, and has yet to reset the stream.
-    reset_due: bool,
-    /// This side has ended its half of the stream, or reset it.
-    released: bool,
-    /// The stream is done for this side, as the caller reported.
-    done: bool,
-}
-
-/// This side's messages, paced by the peer.
-#[derive(Clone, Debug)]
-struct Paced {
-    window: u64,
-    sent: u64,
-    /// The credit total: how many messages this side may send in all.
-    total: u64,
-}
-
-/// The peer's messages, paced by this side.
-#[derive(Clone, Debug)]
-struct Pacing {
-    window: u64,
-    received: u64,
-    consumed: u64,
-    granted: u64,
-    /// The most this side has told the peer it may send.
-    announced: u64,
-}
-
-/// An opening of the peer's that waits while this side counts its kind at the limit, and the
-/// frames of its stream given to the engine since.
-#[derive(Clone, Debug)]
-struct Parked {
-    id: ConversationId,
-    kind: usize,
-    frames: Vec<Frame>,
-}
-
 /// One member's side of a session.
 #[derive(Clone, Debug)]
 pub struct Engine {
     contract: Contract,
     me: Side,
-    conversations: BTreeMap<ConversationId, Conversation>,
+    conversations: Conversations,
     /// The next number this side gives a conversation it opens.
     next_mine: u64,
     /// Every conversation of the peer's numbered below this has arrived.
     peer_below: u64,
     /// The numbers of the peer's conversations that arrived, at and above `peer_below`.
     peer_seen: BTreeSet<u64>,
-    /// Openings of the peer's that wait for their kind's count to fall, in the order they came.
-    parked: VecDeque<Parked>,
     /// Frames for this side's control stream not yet written.
     control: VecDeque<Frame>,
     /// What this side does once the session has ended as a violation, done before anything
     /// else.
     last: VecDeque<Out>,
-    /// Conversations whose credit has grown past what the peer has been told.
-    credit_due: BTreeSet<ConversationId>,
     /// The kinds of conversation whose credit the application grants.
     granted_by_application: BTreeSet<usize>,
-    /// The conversation whose frame was written last, so that the next write goes to the one
-    /// after it.
-    cursor: Option<ConversationId>,
     closed: bool,
     /// How many conversations the peer opened, once its close said.
     peer_closed: Option<u64>,
     session_closed: bool,
     over: bool,
-    /// An opening that waited was taken, or a conversation settled, since the caller last asked.
-    news: bool,
     /// How many streams this side can open for conversations over the session's life.
     conversation_streams: u64,
     /// The kinds whose conversations' settling the application learns of.
     settling: BTreeSet<usize>,
-    /// Conversations that have settled, in order, for the application to learn of.
-    settled: VecDeque<ConversationId>,
 }
 
 impl Engine {
@@ -433,26 +370,21 @@ impl Engine {
     #[must_use]
     pub fn new(contract: Contract, me: Side) -> Self {
         Self {
+            conversations: Conversations::new(contract.kinds().len()),
             contract,
             me,
-            conversations: BTreeMap::new(),
             next_mine: 0,
             peer_below: 0,
             peer_seen: BTreeSet::new(),
-            parked: VecDeque::new(),
             control: VecDeque::new(),
             last: VecDeque::new(),
-            credit_due: BTreeSet::new(),
             granted_by_application: BTreeSet::new(),
-            cursor: None,
             closed: false,
             peer_closed: None,
             session_closed: false,
             over: false,
-            news: false,
             conversation_streams: u64::MAX,
             settling: BTreeSet::new(),
-            settled: VecDeque::new(),
         }
     }
 
@@ -488,9 +420,8 @@ impl Engine {
     /// stream is done, and neither side reset it. Each side then has ended the conversation and
     /// taken its journal, so the peer has taken the end of the conversation from its journal.
     pub fn settled(&mut self) -> Option<ConversationId> {
-        let id = self.settled.pop_front()?;
-        self.conversations.remove(&id);
-        self.admit_parked();
+        let id = self.conversations.take_settled()?;
+        self.admit_waiting();
         Some(id)
     }
 
@@ -528,17 +459,18 @@ impl Engine {
         }
     }
 
-    /// The open conversation of this id.
-    fn live(&self, id: ConversationId) -> Result<&Conversation, Refusal> {
-        match self.conversations.get(&id) {
-            Some(conversation) if !conversation.ended => Ok(conversation),
-            _ if self.given(id) => Err(Refusal::Ended(id)),
-            _ => Err(Refusal::UnknownConversation(id)),
+    /// The conversation of this id that goes on, and its machine.
+    fn live(&self, id: ConversationId) -> Result<(&Machine, &Open), Refusal> {
+        let conversation = self.conversations.get(id);
+        match conversation.and_then(|c| Some((self.machine(c), c.open()?))) {
+            Some(live) => Ok(live),
+            None if self.given(id) => Err(Refusal::Ended(id)),
+            None => Err(Refusal::UnknownConversation(id)),
         }
     }
 
     fn machine(&self, conversation: &Conversation) -> &Machine {
-        &self.contract.kinds()[conversation.kind]
+        &self.contract.kinds()[conversation.kind()]
     }
 
     /// The other side.
@@ -546,8 +478,8 @@ impl Engine {
         self.me.other()
     }
 
-    /// A conversation of a kind, in its initial state, with the credit each side starts with.
-    fn fresh(&self, kind: usize) -> Conversation {
+    /// A conversation of a kind, with the credit each side starts with.
+    fn fresh(&self, kind: usize, state: usize, sending: Sending) -> Open {
         let machine = &self.contract.kinds()[kind];
         let paced = machine.pace(self.me).map(|window| Paced {
             window: window.into(),
@@ -561,20 +493,12 @@ impl Engine {
             granted: window.into(),
             announced: window.into(),
         });
-        Conversation {
-            kind,
-            state: 0,
-            journal: VecDeque::new(),
-            ended: false,
+        Open {
+            state,
             paced,
             pacing,
-            outgoing: VecDeque::new(),
-            written: false,
             partial: None,
-            reset: false,
-            reset_due: false,
-            released: false,
-            done: false,
+            sending,
         }
     }
 
@@ -585,12 +509,61 @@ impl Engine {
     /// learned that it settled. A reset makes a stream done at once, so counting only to done
     /// would let a peer that answers and resets keep its answers held past the limit.
     fn at_limit(&self, kind: usize) -> bool {
-        let counted = self
-            .conversations
-            .values()
-            .filter(|c| c.kind == kind)
-            .count();
-        counted >= self.contract.kinds()[kind].limit() as usize
+        self.conversations.count(kind) >= self.contract.kinds()[kind].limit() as usize
+    }
+
+    /// The conversations of which something that this engine tells differs since the last call: an
+    /// entry was added or taken, it is this side's move, more of its stream is wanted or no more
+    /// is, all there was is written, or it was taken or let go. The engine keeps them until this is
+    /// called, so a caller calls it as it goes.
+    pub fn take_changed(&mut self) -> BTreeSet<ConversationId> {
+        self.conversations.take_changed()
+    }
+
+    /// Every conversation the engine holds.
+    #[must_use]
+    pub fn held_ids(&self) -> Vec<ConversationId> {
+        self.conversations.ids()
+    }
+
+    /// Whether this side can still open conversations: it has not closed, and the session goes on.
+    #[must_use]
+    pub fn takes_openings(&self) -> bool {
+        !self.closed && !self.over
+    }
+
+    /// Whether [`Engine::take_changed`] would give any.
+    #[must_use]
+    pub fn has_changed(&self) -> bool {
+        self.conversations.has_changed()
+    }
+
+    /// Whether [`Engine::transmit`] has something to do for a conversation, for which it may have
+    /// nothing to give.
+    #[must_use]
+    pub fn has_due(&self) -> bool {
+        self.conversations.due().is_some()
+    }
+
+    /// The names of the kinds that a conversation stopped counting in since the last call, which
+    /// leaves room in them.
+    pub fn take_freed(&mut self) -> Vec<String> {
+        let name = |kind: usize| self.contract.kinds()[kind].name().to_owned();
+        let freed = self.conversations.take_freed();
+        freed.into_iter().map(name).collect()
+    }
+
+    /// Where a conversation is on this side, by the name that `design/what-is-done-next.md` gives
+    /// it: for the tests that hold the two to each other.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn place(&self, id: ConversationId) -> &'static str {
+        match self.conversations.get(id) {
+            Some(conversation) => conversation.name(),
+            None if self.conversations.waits(id) => "Waiting",
+            None if self.given(id) => "Gone",
+            None => "New",
+        }
     }
 
     fn kind_index(&self, kind: &str) -> Option<usize> {
@@ -629,15 +602,8 @@ impl Engine {
             return Err(Refusal::SessionOver);
         }
         self.live(id)?;
-        let conversation = self.conversations.get_mut(&id).expect("live");
-        let pacing = conversation.pacing.as_mut().ok_or(Refusal::NotPaced(id))?;
-        let most = pacing.consumed + pacing.window;
-        let granted = count.min(most.saturating_sub(pacing.granted));
-        pacing.granted += granted;
-        if pacing.granted > pacing.announced {
-            self.credit_due.insert(id);
-        }
-        Ok(granted)
+        let granted = self.conversations.change(id, |c| c.grant(count)).flatten();
+        granted.ok_or(Refusal::NotPaced(id))
     }
 
     /// Opens a conversation of `kind` by sending its first message.
@@ -692,27 +658,19 @@ impl Engine {
             number: self.next_mine,
         };
         self.next_mine += 1;
-        let mut conversation = self.fresh(index);
+        let mut frames = message(Some(kind.to_owned()), label, &values);
+        let sending = Sending::Unopened {
+            opening: frames.pop_front().expect("a message has a first frame"),
+            rest: frames,
+        };
+        let mut open = self.fresh(index, 0, sending);
         // A credit window is at least one message, so the first is within the credit.
-        if let Some(paced) = &mut conversation.paced {
+        if let Some(paced) = &mut open.paced {
             paced.sent = 1;
         }
-        push_message(
-            &mut conversation.outgoing,
-            Some(kind.to_owned()),
-            label,
-            &values,
-        );
-        self.conversations.insert(id, conversation);
-        self.advance(
-            id,
-            to,
-            Sent {
-                by: Who::Me,
-                label: label.to_owned(),
-                values,
-            },
-        );
+        let conversation = Conversation::new(index, open);
+        self.conversations.insert(id, "New", conversation);
+        self.advance(id, to, Who::Me, label.to_owned(), values);
         Ok(id)
     }
 
@@ -761,15 +719,15 @@ impl Engine {
         if self.over {
             return Err(Refusal::SessionOver);
         }
-        let conversation = self.live(id)?;
-        let machine = self.machine(conversation);
-        let state = &machine.states()[conversation.state];
+        let (machine, open) = self.live(id)?;
+        let state = &machine.states()[open.state];
         let mine = state.sender().map(|side| self.who(side)) == Some(Who::Me);
         let to = if mine {
-            machine.step(conversation.state, label)
+            machine.step(open.state, label)
         } else {
             None
         };
+        let has_credit = open.has_credit();
         let Some(to) = to else {
             self.violate(id);
             return Err(Refusal::Violated(id));
@@ -778,23 +736,12 @@ impl Engine {
         if !self.matches(label, &values) {
             return Err(Refusal::ValuesDoNotMatch(id));
         }
-        let conversation = self.conversations.get_mut(&id).expect("live");
-        if let Some(paced) = &mut conversation.paced {
-            if paced.sent == paced.total {
-                return Err(Refusal::NoCredit(id));
-            }
-            paced.sent += 1;
+        if !has_credit {
+            return Err(Refusal::NoCredit(id));
         }
-        push_message(&mut conversation.outgoing, None, label, &values);
-        self.advance(
-            id,
-            to,
-            Sent {
-                by: Who::Me,
-                label: label.to_owned(),
-                values,
-            },
-        );
+        let frames = message(None, label, &values);
+        self.conversations.change(id, |c| c.send(frames));
+        self.advance(id, to, Who::Me, label.to_owned(), values);
         Ok(())
     }
 
@@ -830,29 +777,18 @@ impl Engine {
         if self.over {
             return Err(Refusal::SessionOver);
         }
-        let conversation = self.live(id)?;
-        let most = self
-            .machine(conversation)
-            .cancel(self.me)
-            .ok_or(Refusal::MayNotCancel(id))?;
+        let (machine, _) = self.live(id)?;
+        let most = machine.cancel(self.me).ok_or(Refusal::MayNotCancel(id))?;
         if !reason_matches(most, &reason) {
             return Err(Refusal::ReasonDoesNotMatch(id));
         }
-        self.end(
-            id,
-            Position::Cancelled {
-                by: Who::Me,
-                reason: reason.clone(),
-            },
-        );
-        let conversation = self.conversations.get_mut(&id).expect("live");
-        let opening = match conversation.outgoing.front() {
-            Some(Frame::Message { opens: Some(_), .. }) => conversation.outgoing.pop_front(),
-            _ => None,
+        let to = Position::Cancelled {
+            by: Who::Me,
+            reason: reason.clone(),
         };
-        conversation.outgoing.clear();
-        conversation.outgoing.extend(opening);
-        conversation.outgoing.push_back(Frame::Cancel { reason });
+        let tell = Some(Frame::Cancel { reason });
+        self.conversations
+            .change(id, |c| c.cancel(ending(to), tell));
         Ok(())
     }
 
@@ -883,15 +819,17 @@ impl Engine {
                 .peer_closed
                 .is_some_and(|opened| self.peer_below >= opened)
             && self.conversations.is_empty()
-            && self.parked.is_empty()
     }
 
-    fn open_ids(&self) -> Vec<ConversationId> {
-        self.conversations
-            .iter()
-            .filter(|(_, c)| !c.ended)
-            .map(|(id, _)| *id)
-            .collect()
+    /// The session is over: each conversation still open ends so, and nothing more is written.
+    fn all_over(&mut self, to: &Position) {
+        for id in self.conversations.ids() {
+            let entry = ending(to.clone());
+            self.conversations.change(id, |c| c.over(entry));
+        }
+        self.conversations.drain_waiting();
+        self.control.clear();
+        self.over = true;
     }
 
     /// Ends the session: each conversation still open ends as lost. The caller gives the engine
@@ -899,19 +837,9 @@ impl Engine {
     /// takes the whole messages that reached it; a message whose values had not all arrived is
     /// discarded.
     pub fn lose(&mut self) {
-        if self.over {
-            return;
+        if !self.over {
+            self.all_over(&Position::Lost);
         }
-        for id in self.open_ids() {
-            self.end(id, Position::Lost);
-        }
-        for conversation in self.conversations.values_mut() {
-            conversation.outgoing.clear();
-            conversation.partial = None;
-        }
-        self.parked.clear();
-        self.control.clear();
-        self.over = true;
     }
 
     /// Takes a frame the peer sent on a stream: its control stream, or a conversation's. A
@@ -956,22 +884,23 @@ impl Engine {
         }
         let problem = match stream {
             Stream::Control => SessionViolation::UnreadableControl,
-            Stream::Conversation(id) if self.conversations.contains_key(&id) => {
-                if self.is_open(id) {
-                    self.violate(id);
-                }
+            Stream::Conversation(id) if self.conversations.get(id).is_some() => {
+                self.violate(id);
                 return Ok(());
             }
-            Stream::Conversation(id) => match self.parked.iter().position(|p| p.id == id) {
-                Some(at) => {
+            Stream::Conversation(id) => {
+                if self
+                    .conversations
+                    .take_waiting(|_, waiting| waiting.id == id)
+                    .is_some()
+                {
                     // The opening is no longer the peer's to take: answer its stream with a
                     // reset, as for a conversation's violation.
-                    self.parked.remove(at);
                     self.last.push_back(Out::Reset(id));
                     return Ok(());
                 }
-                None => SessionViolation::NotOpened(id),
-            },
+                SessionViolation::NotOpened(id)
+            }
         };
         self.fatal(Who::Me);
         Err(problem)
@@ -1004,9 +933,7 @@ impl Engine {
         if self.over {
             return Ok(());
         }
-        if self.is_open(id) {
-            self.violate(id);
-        }
+        self.violate(id);
         self.arrived_empty(id)
     }
 
@@ -1022,32 +949,18 @@ impl Engine {
         if self.over {
             return Ok(());
         }
-        if let Some(at) = self.parked.iter().position(|p| p.id == id) {
-            self.parked.remove(at);
+        let waited = self
+            .conversations
+            .take_waiting(|_, waiting| waiting.id == id);
+        if waited.is_some() {
             // Its stream holds nothing of this side's to end, but the caller holds the stream.
             self.last.push_back(Out::Finish(id));
             return Ok(());
         }
-        if self.is_open(id) {
-            self.end(
-                id,
-                Position::Violation {
-                    found_by: Who::Peer,
-                },
-            );
-        }
-        if let Some(conversation) = self.conversations.get_mut(&id) {
-            conversation.outgoing.clear();
-            conversation.partial = None;
-            conversation.reset = true;
-            conversation.reset_due = false;
-            conversation.written = true;
-            // A reset makes the stream done at once; Portal has nothing more to report of it.
-            conversation.done = true;
-            if conversation.released {
-                self.forget(id);
-            }
-        }
+        let found_by = Who::Peer;
+        let entry = ending(Position::Violation { found_by });
+        self.conversations.change(id, |c| c.reset_by_peer(entry));
+        self.admit_waiting();
         self.arrived_empty(id)
     }
 
@@ -1069,49 +982,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether, since the last call, an opening that waited was taken, a conversation settled,
-    /// or a conversation stopped counting, which leaves room in its kind for this side to open
-    /// another. Each can happen in [`Engine::transmit`] with nothing to write, and a caller whose
-    /// readers or application wait on them tells them.
-    pub fn take_news(&mut self) -> bool {
-        std::mem::take(&mut self.news)
-    }
-
-    /// Whether this side has frames of a conversation it has not yet written.
+    /// Whether this side has frames of a conversation it has not yet written, one that is being
+    /// written among them.
     #[must_use]
     pub fn has_unwritten(&self, id: ConversationId) -> bool {
         self.conversations
-            .get(&id)
-            .is_some_and(|c| !c.outgoing.is_empty())
+            .get(id)
+            .is_some_and(Conversation::has_unwritten)
     }
 
     /// The stream of a conversation is done, as Portal reports. Once the conversation has been
     /// let go here, it stops counting against its kind's limit, or, where the application learns
     /// of its kind's settling and neither side reset the stream, it has settled.
     pub fn done(&mut self, id: ConversationId) {
-        if let Some(conversation) = self.conversations.get_mut(&id) {
-            conversation.done = true;
-            if conversation.released {
-                self.forget(id);
-            }
-        }
-    }
-
-    /// A conversation let go here whose stream is done: it settles, or stops counting.
-    fn forget(&mut self, id: ConversationId) {
-        let conversation = &self.conversations[&id];
-        if !conversation.reset && conversation.written && self.settling.contains(&conversation.kind)
-        {
-            if !self.settled.contains(&id) {
-                self.settled.push_back(id);
-                self.news = true;
-            }
-        } else {
-            self.conversations.remove(&id);
-            // It no longer counts: an open that waited for room in its kind can be tried again.
-            self.news = true;
-            self.admit_parked();
-        }
+        let settling = &self.settling;
+        self.conversations
+            .change(id, |c| c.stream_done(settling.contains(&c.kind())));
+        self.admit_waiting();
     }
 
     /// Whether to give the engine the next frame of a conversation's stream: the stream's
@@ -1121,18 +1008,7 @@ impl Engine {
     /// further until it is taken.
     #[must_use]
     pub fn wants(&self, id: ConversationId) -> bool {
-        match self.conversations.get(&id) {
-            Some(c) if c.released => false,
-            Some(c) => {
-                c.ended
-                    || c.partial.is_some()
-                    || !c
-                        .journal
-                        .iter()
-                        .any(|entry| entry.message.as_ref().is_some_and(|m| m.by == Who::Peer))
-            }
-            None => false,
-        }
+        self.conversations.get(id).is_some_and(Conversation::wants)
     }
 
     /// Whether to give the engine `frame`, the next frame of a conversation's stream: where
@@ -1141,9 +1017,14 @@ impl Engine {
     /// to take, or a paced side could wait for credit while its peer waits for it.
     #[must_use]
     pub fn wants_frame(&self, id: ConversationId, frame: &Frame) -> bool {
-        self.wants(id)
-            || (matches!(frame, Frame::Credit { .. })
-                && self.conversations.get(&id).is_some_and(|c| !c.released))
+        self.wants(id) || (matches!(frame, Frame::Credit { .. }) && self.reads(id))
+    }
+
+    /// Whether a conversation's stream is still read.
+    fn reads(&self, id: ConversationId) -> bool {
+        self.conversations
+            .get(id)
+            .is_some_and(Conversation::is_held)
     }
 
     /// Whether the engine still holds anything for a conversation's stream: the conversation,
@@ -1151,43 +1032,20 @@ impl Engine {
     /// read no further, and what was read of it ahead can be let go.
     #[must_use]
     pub fn holds(&self, id: ConversationId) -> bool {
-        self.conversations.get(&id).is_some_and(|c| !c.released)
-            || self.parked.iter().any(|p| p.id == id)
+        self.reads(id) || self.conversations.waits(id)
     }
 
     /// Ends the session as a violation found by `found_by`.
     fn fatal(&mut self, found_by: Who) {
-        for id in self.open_ids() {
-            self.end(id, Position::Violation { found_by });
-        }
         if found_by == Who::Me {
             self.last
                 .push_back(Out::Frame(Stream::Control, Frame::Fatal));
         }
-        // Portal's close lets open streams carry on, so each side resets what it holds: a stream
-        // left open would keep the session from ending.
-        let streams: Vec<ConversationId> = self
-            .conversations
-            .iter()
-            .filter(|(id, c)| {
-                let reset_already = c.reset && !c.reset_due;
-                !c.released && !reset_already && (id.opener == Who::Peer || c.written)
-            })
-            .map(|(id, _)| *id)
-            .chain(self.parked.iter().map(|p| p.id))
-            .collect();
-        self.last.extend(streams.into_iter().map(Out::Reset));
         if !self.session_closed {
             self.session_closed = true;
             self.last.push_back(Out::CloseSession);
         }
-        for conversation in self.conversations.values_mut() {
-            conversation.outgoing.clear();
-            conversation.partial = None;
-        }
-        self.parked.clear();
-        self.control.clear();
-        self.over = true;
+        self.all_over(&Position::Violation { found_by });
     }
 
     fn take_control(&mut self, frame: Frame) -> Result<(), SessionViolation> {
@@ -1218,46 +1076,46 @@ impl Engine {
     }
 
     fn take(&mut self, id: ConversationId, frame: Frame) -> Result<(), SessionViolation> {
-        if let Some(parked) = self.parked.iter_mut().find(|p| p.id == id) {
-            parked.frames.push(frame);
+        let Some(frame) = self.conversations.keep(id, frame) else {
             return Ok(());
-        }
-        let Some(conversation) = self.conversations.get(&id) else {
+        };
+        let Some(conversation) = self.conversations.get(id) else {
             if id.opener == Who::Peer && !self.given(id) {
                 return self.arrive(id, frame);
             }
             // The conversation has been let go here; a frame that crossed its end changes nothing.
             return Ok(());
         };
-        if conversation.ended {
+        // One that has ended takes nothing more, and one without a stream has nothing to take.
+        let Some(open) = conversation.open().filter(|open| open.sending.exists()) else {
             return Ok(());
-        }
+        };
         match frame {
             Frame::Message {
                 opens: None,
                 label,
                 lengths,
-            } if conversation.partial.is_none() => self.begin(id, label, lengths),
+            } if open.partial.is_none() => self.begin(id, label, lengths),
             Frame::Part(bytes) => self.take_part(id, &bytes),
             Frame::Cancel { reason } => {
                 let most = self.machine(conversation).cancel(self.peer_side());
                 if most.is_some_and(|most| reason_matches(most, &reason)) {
-                    // The peer will read nothing more of the conversation's.
-                    let conversation = self.conversations.get_mut(&id).expect("open");
-                    conversation.partial = None;
-                    conversation.outgoing.clear();
-                    self.end(
-                        id,
-                        Position::Cancelled {
-                            by: Who::Peer,
-                            reason,
-                        },
-                    );
+                    let to = Position::Cancelled {
+                        by: Who::Peer,
+                        reason,
+                    };
+                    self.conversations
+                        .change(id, |c| c.cancel(ending(to), None));
                 } else {
                     self.violate(id);
                 }
             }
-            Frame::Credit { total } => self.take_credit(id, total),
+            Frame::Credit { total } => {
+                let taken = self.conversations.change(id, |c| c.take_credit(total));
+                if taken != Some(true) {
+                    self.violate(id);
+                }
+            }
             Frame::Message { .. } | Frame::Close { .. } | Frame::Fatal => self.violate(id),
         }
         Ok(())
@@ -1290,22 +1148,25 @@ impl Engine {
             lengths,
         };
         if self.at_limit(index) {
-            self.parked.push_back(Parked {
+            self.conversations.wait(Waiting {
                 id,
                 kind: index,
                 frames: vec![opening],
             });
             return Ok(());
         }
-        self.admit(id, index, vec![opening]);
+        self.admit(id, "New", index, vec![opening]);
         Ok(())
     }
 
     /// Starts a conversation of the peer's and gives it the frames that came for it.
-    fn admit(&mut self, id: ConversationId, kind: usize, frames: Vec<Frame>) {
-        let mut conversation = self.fresh(kind);
-        conversation.written = true;
-        self.conversations.insert(id, conversation);
+    fn admit(&mut self, id: ConversationId, from: &str, kind: usize, frames: Vec<Frame>) {
+        let sending = Sending::Exists {
+            frames: VecDeque::new(),
+            writing: false,
+        };
+        let conversation = Conversation::new(kind, self.fresh(kind, 0, sending));
+        self.conversations.insert(id, from, conversation);
         for frame in frames {
             // The opening has been checked; what follows it answers for its own conversation.
             let _ = self.take(id, frame);
@@ -1313,73 +1174,62 @@ impl Engine {
     }
 
     /// Takes openings that waited, as their kinds' counts allow.
-    fn admit_parked(&mut self) {
-        while let Some(at) = self.parked.iter().position(|p| !self.at_limit(p.kind)) {
-            let parked = self.parked.remove(at).expect("found");
-            self.admit(parked.id, parked.kind, parked.frames);
-            self.news = true;
+    fn admit_waiting(&mut self) {
+        let limits: Vec<_> = self.contract.kinds().iter().map(Machine::limit).collect();
+        let has_room = |all: &Conversations, waiting: &Waiting| {
+            all.count(waiting.kind) < limits[waiting.kind] as usize
+        };
+        while let Some(waiting) = self.conversations.take_waiting(has_room) {
+            self.admit(waiting.id, "Waiting", waiting.kind, waiting.frames);
         }
     }
 
     /// A message of the peer's begins.
     fn begin(&mut self, id: ConversationId, label: String, lengths: Vec<u64>) {
-        let conversation = &self.conversations[&id];
-        let machine = self.machine(conversation);
-        let state = &machine.states()[conversation.state];
+        let Ok((machine, open)) = self.live(id) else {
+            return;
+        };
+        let state = &machine.states()[open.state];
         let theirs = state.sender().map(|side| self.who(side)) == Some(Who::Peer);
         let to = if theirs {
-            self.allowed(machine, conversation.state, &label, &lengths)
+            self.allowed(machine, open.state, &label, &lengths)
         } else {
             None
         };
         let total = lengths.iter().try_fold(0u64, |sum, &n| sum.checked_add(n));
-        let (Some(to), Some(total)) = (to, total) else {
+        let credit = open.pacing.as_ref().is_none_or(|p| p.received < p.granted);
+        let (Some(to), Some(total), true) = (to, total, credit) else {
             self.violate(id);
             return;
         };
-        let conversation = self.conversations.get_mut(&id).expect("open");
-        if let Some(pacing) = &mut conversation.pacing {
-            if pacing.received == pacing.granted {
-                self.violate(id);
-                return;
-            }
-            pacing.received += 1;
-        }
-        conversation.partial = Some(Partial {
+        let message = Partial {
             to,
             label,
             lengths,
             bytes: Vec::new(),
             total,
-        });
+        };
+        self.conversations.change(id, |c| c.begin(message));
         if total == 0 {
             self.complete(id);
         }
     }
 
     fn take_part(&mut self, id: ConversationId, bytes: &[u8]) {
-        let conversation = self.conversations.get_mut(&id).expect("open");
-        let Some(partial) = &mut conversation.partial else {
-            self.violate(id);
-            return;
-        };
-        if bytes.is_empty()
-            || bytes.len() > FRAGMENT
-            || partial.bytes.len() as u64 + bytes.len() as u64 > partial.total
-        {
-            self.violate(id);
-            return;
-        }
-        partial.bytes.extend_from_slice(bytes);
-        if partial.bytes.len() as u64 == partial.total {
-            self.complete(id);
+        let whole = self.conversations.change(id, |c| c.take_part(bytes));
+        match whole.flatten() {
+            Some(true) => self.complete(id),
+            Some(false) => {}
+            None => self.violate(id),
         }
     }
 
     /// The peer's message in progress has all its values.
     fn complete(&mut self, id: ConversationId) {
-        let conversation = self.conversations.get_mut(&id).expect("open");
-        let partial = conversation.partial.take().expect("in progress");
+        let partial = self.conversations.change(id, Conversation::take_message);
+        let Some(partial) = partial.flatten() else {
+            return;
+        };
         let mut values = Vec::with_capacity(partial.lengths.len());
         let mut at = 0usize;
         for length in partial.lengths {
@@ -1387,65 +1237,42 @@ impl Engine {
             values.push(partial.bytes[at..end].to_vec());
             at = end;
         }
-        if !self.matches(&partial.label, &values) {
+        if self.matches(&partial.label, &values) {
+            self.advance(id, partial.to, Who::Peer, partial.label, values);
+        } else {
             self.violate(id);
-            return;
-        }
-        self.advance(
-            id,
-            partial.to,
-            Sent {
-                by: Who::Peer,
-                label: partial.label,
-                values,
-            },
-        );
-    }
-
-    /// Credit the peer grants must grow, and stay within what it could have granted: its window
-    /// beyond each message this side has sent.
-    fn take_credit(&mut self, id: ConversationId, total: u64) {
-        let conversation = self.conversations.get_mut(&id).expect("open");
-        match &mut conversation.paced {
-            Some(paced) if total > paced.total && total <= paced.sent + paced.window => {
-                paced.total = total;
-            }
-            _ => self.violate(id),
         }
     }
 
-    fn advance(&mut self, id: ConversationId, to: usize, sent: Sent) {
-        let kind = self.conversations[&id].kind;
-        let end = self.contract.kinds()[kind].states()[to].is_end();
-        let conversation = self.conversations.get_mut(&id).expect("conversation");
-        conversation.state = to;
-        conversation.ended = end;
-        conversation.journal.push_back(Entry {
+    /// A message leads an open conversation to a state.
+    fn advance(
+        &mut self,
+        id: ConversationId,
+        to: usize,
+        by: Who,
+        label: String,
+        values: Vec<Vec<u8>>,
+    ) {
+        let kinds = self.contract.kinds();
+        let entry = Entry {
             to: Position::State(to),
-            message: Some(sent),
+            message: Some(Sent { by, label, values }),
+        };
+        self.conversations.change(id, |c| {
+            let machine = &kinds[c.kind()];
+            c.enter(machine, to, entry);
         });
     }
 
-    fn end(&mut self, id: ConversationId, to: Position) {
-        // Credit is settled when a conversation ends: nothing more is owed in it.
-        self.credit_due.remove(&id);
-        let conversation = self.conversations.get_mut(&id).expect("conversation");
-        conversation.ended = true;
-        conversation.journal.push_back(Entry { to, message: None });
-    }
-
-    /// Ends a conversation as a violation this side found. Its frames not yet written are
-    /// dropped, and its stream is reset at once: a reset needs nothing of the peer, so a peer in
+    /// Ends a conversation, if it is open, as a violation this side found. Its frames not
+    /// yet written are dropped, and its stream is reset at once: a reset needs nothing of the peer, so a peer in
     /// violation cannot hold the stream, its slot, or room in the session's window. A
     /// conversation of this side's whose stream does not exist yet still gets one, reset, so
     /// that its number is used and the peer's count of this side's streams stays right.
     fn violate(&mut self, id: ConversationId) {
-        self.end(id, Position::Violation { found_by: Who::Me });
-        let conversation = self.conversations.get_mut(&id).expect("conversation");
-        conversation.outgoing.clear();
-        conversation.partial = None;
-        conversation.reset = true;
-        conversation.reset_due = true;
+        let found_by = Who::Me;
+        let entry = ending(Position::Violation { found_by });
+        self.conversations.change(id, |c| c.violate(entry));
     }
 
     /// The next thing to do on the session's streams. After a violation of the session, what
@@ -1457,15 +1284,11 @@ impl Engine {
     /// has ended and whose journal has been taken, then the conversations' frames, a frame from
     /// each in turn, then the close of the session once both sides have closed and the engine
     /// holds no conversation.
+    ///
+    /// It gives one frame of a conversation at a time: the next only after [`Engine::written`] says
+    /// that the last was written. What has not been written then stays here, where
+    /// [`Engine::has_unwritten`] tells of it, and a cancellation or a violation drops it.
     pub fn transmit(&mut self) -> Option<Out> {
-        self.transmit_to(|_| true)
-    }
-
-    /// As [`Engine::transmit`], and holding the frames of each conversation whose stream is not
-    /// `free` to take one, so that what has not been written stays here: [`Engine::has_unwritten`]
-    /// tells of it, and a cancellation or a violation drops it. A stream that does not exist yet
-    /// is free.
-    pub fn transmit_to(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
         if let Some(out) = self.last.pop_front() {
             return Some(out);
         }
@@ -1475,45 +1298,28 @@ impl Engine {
         if let Some(frame) = self.control.pop_front() {
             return Some(Out::Frame(Stream::Control, frame));
         }
-        // A conversation's stream exists once it is written or the peer opened it; one of this
-        // side's that does not exist yet is reset in its turn among the openings.
-        let due = self
-            .conversations
-            .iter()
-            .find(|(id, c)| c.reset_due && (c.written || id.opener == Who::Peer))
-            .map(|(id, _)| *id);
-        if let Some(id) = due {
-            self.conversations.get_mut(&id).expect("found").reset_due = false;
-            return Some(Out::Reset(id));
-        }
-        if let Some(out) = self.first_of_next_stream() {
-            return Some(out);
-        }
-        while let Some(id) = self.credit_due.iter().copied().find(|id| free(*id)) {
-            self.credit_due.remove(&id);
-            let Some(pacing) = self
-                .conversations
-                .get_mut(&id)
-                .filter(|c| !c.ended)
-                .and_then(|c| c.pacing.as_mut())
-            else {
-                continue;
+        while let Some((due, id)) = self.conversations.due() {
+            let conversations = &mut self.conversations;
+            let frame = match due {
+                Due::Reset => None,
+                // A stream that is to be reset is made first, by that.
+                Due::Stream | Due::Frame => conversations.change(id, Conversation::give),
+                Due::Credit => conversations.change(id, Conversation::give_credit),
+                Due::LetGo => {
+                    let finish = conversations.change(id, Conversation::let_go);
+                    self.admit_waiting();
+                    if finish == Some(true) {
+                        return Some(Out::Finish(id));
+                    }
+                    continue;
+                }
             };
-            if pacing.granted > pacing.announced {
-                pacing.announced = pacing.granted;
-                return Some(Out::Frame(
-                    Stream::Conversation(id),
-                    Frame::Credit {
-                        total: pacing.granted,
-                    },
-                ));
+            if let Some(frame) = frame.flatten() {
+                return Some(Out::Frame(Stream::Conversation(id), frame));
             }
-        }
-        if let Some(out) = self.release() {
-            return Some(out);
-        }
-        if let Some(out) = self.next_frame(free) {
-            return Some(out);
+            if conversations.change(id, Conversation::give_reset) == Some(true) {
+                return Some(Out::Reset(id));
+            }
         }
         if !self.session_closed && self.quiet() {
             self.session_closed = true;
@@ -1522,119 +1328,39 @@ impl Engine {
         None
     }
 
-    /// Ends the stream of a conversation that has ended, whose journal has been taken and whose
-    /// frames have all been written.
-    fn release(&mut self) -> Option<Out> {
-        let id = self
-            .conversations
-            .iter()
-            .find(|(_, c)| {
-                !c.released
-                    && !c.reset_due
-                    && c.ended
-                    && c.journal.is_empty()
-                    && c.outgoing.is_empty()
-            })
-            .map(|(id, _)| *id)?;
-        let conversation = self.conversations.get_mut(&id).expect("found");
-        conversation.released = true;
-        let written = conversation.written;
-        // A stream to end: one written, which a reset has not ended both ways already.
-        let out = (written && !conversation.reset).then_some(Out::Finish(id));
-        // A conversation counts until its stream is done, on both sides: each side can then learn
-        // that it settled. One that never had a stream has none to wait for.
-        if !written {
-            self.conversations.remove(&id);
-            self.news = true;
-            self.admit_parked();
-        } else if conversation.done {
-            self.forget(id);
-        }
-        match out {
-            Some(out) => Some(out),
-            // No stream to end: the next conversation to let go, if there is one.
-            None => self.release(),
-        }
+    /// The next frame of a conversation that [`Engine::transmit`] gave one of, to be written
+    /// together with it.
+    pub fn transmit_with_it(&mut self, id: ConversationId) -> Option<Frame> {
+        self.conversations
+            .change(id, Conversation::give_with_it)
+            .flatten()
     }
 
-    /// The first output of the lowest-numbered of this side's conversations whose stream does
-    /// not exist yet: its opening, or, if this side found it in violation first, its reset. A
-    /// conversation's number is its stream's, so its stream is opened before those of the
-    /// conversations after it.
-    fn first_of_next_stream(&mut self) -> Option<Out> {
-        let id = self
-            .conversations
-            .iter()
-            .find(|(id, c)| id.opener == Who::Me && !c.written)
-            .map(|(id, _)| *id)?;
-        let conversation = self.conversations.get_mut(&id).expect("found");
-        conversation.written = true;
-        if conversation.reset_due {
-            conversation.reset_due = false;
-            return Some(Out::Reset(id));
-        }
-        let frame = conversation.outgoing.pop_front()?;
-        self.cursor = Some(id);
-        Some(Out::Frame(Stream::Conversation(id), frame))
-    }
-
-    /// The next frame of a conversation's whose stream is `free`, from the conversation after the
-    /// one written last.
-    fn next_frame(&mut self, free: impl Fn(ConversationId) -> bool) -> Option<Out> {
-        let after = self.cursor;
-        let id = self
-            .conversations
-            .iter()
-            .filter(|(id, _)| after.is_none_or(|cursor| **id > cursor))
-            .chain(self.conversations.iter())
-            .find(|(id, c)| {
-                (c.written || id.opener == Who::Peer) && !c.outgoing.is_empty() && free(**id)
-            })
-            .map(|(id, _)| *id)?;
-        self.cursor = Some(id);
-        let conversation = self.conversations.get_mut(&id).expect("found");
-        let frame = conversation.outgoing.pop_front().expect("not empty");
-        conversation.written = true;
-        Some(Out::Frame(Stream::Conversation(id), frame))
+    /// What [`Engine::transmit`] gave of a conversation was written, or never will be.
+    pub fn written(&mut self, id: ConversationId) {
+        self.conversations.change(id, Conversation::written);
     }
 
     /// The next entry in a conversation's journal, in order. Taking an entry for a peer's
     /// message in a conversation this side paces lets the peer be granted one more, which the
     /// engine grants unless the application grants for the kind.
     pub fn journal(&mut self, id: ConversationId) -> Option<Entry> {
-        let by_application = self
-            .granted_by_application
-            .contains(&self.conversations.get(&id)?.kind);
-        let conversation = self.conversations.get_mut(&id)?;
-        let entry = conversation.journal.pop_front();
-        if let (
-            Some(pacing),
-            Some(Entry {
-                message: Some(sent),
-                ..
-            }),
-        ) = (&mut conversation.pacing, &entry)
-            && sent.by == Who::Peer
-        {
-            pacing.consumed += 1;
-            if !by_application && !conversation.ended {
-                pacing.granted = pacing.consumed + pacing.window;
-                self.credit_due.insert(id);
-            }
-        }
-        entry
+        let granted = &self.granted_by_application;
+        self.conversations
+            .change(id, |c| c.take_entry(granted.contains(&c.kind())))
+            .flatten()
     }
 
     /// The next entry of a conversation's journal, without taking it.
     #[must_use]
     pub fn peek_next(&self, id: ConversationId) -> Option<&Entry> {
-        self.conversations.get(&id)?.journal.front()
+        self.conversations.get(id)?.journal()?.front()
     }
 
     /// The last entry in a conversation's journal, without taking any.
     #[must_use]
     pub fn peek_last(&self, id: ConversationId) -> Option<&Entry> {
-        self.conversations.get(&id)?.journal.back()
+        self.conversations.get(id)?.journal()?.back()
     }
 
     /// The conversations whose journals have entries waiting.
@@ -1642,8 +1368,8 @@ impl Engine {
     pub fn journaled(&self) -> Vec<ConversationId> {
         self.conversations
             .iter()
-            .filter(|(_, c)| !c.journal.is_empty())
-            .map(|(id, _)| *id)
+            .filter(|(_, c)| c.journal().is_some_and(|journal| !journal.is_empty()))
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -1653,14 +1379,18 @@ impl Engine {
     pub fn awaiting_me(&self) -> Vec<(ConversationId, usize)> {
         self.conversations
             .iter()
-            .filter(|(_, c)| !c.ended)
-            .filter(|(_, c)| c.paced.as_ref().is_none_or(|p| p.sent < p.total))
-            .filter_map(|(id, c)| {
-                let state = &self.machine(c).states()[c.state];
-                (state.sender().map(|side| self.who(side)) == Some(Who::Me))
-                    .then_some((*id, c.state))
-            })
+            .filter_map(|(id, _)| Some((id, self.awaits_me(id)?)))
             .collect()
+    }
+
+    /// The state a conversation is in, where it is this side's move and the peer's credit allows a
+    /// message.
+    #[must_use]
+    pub fn awaits_me(&self, id: ConversationId) -> Option<usize> {
+        let (machine, open) = self.live(id).ok()?;
+        let sender = machine.states()[open.state].sender();
+        let mine = sender.map(|side| self.who(side)) == Some(Who::Me);
+        (mine && open.has_credit()).then_some(open.state)
     }
 
     /// The bytes of the peer's values, and of its reasons for cancelling, in the journals'
@@ -1687,14 +1417,15 @@ impl Engine {
         };
         let journals: u64 = self
             .conversations
-            .values()
-            .flat_map(|c| &c.journal)
+            .iter()
+            .filter_map(|(_, c)| c.journal())
+            .flatten()
             .map(|entry| bytes(entry) as u64)
             .sum();
         let partial: u64 = self
             .conversations
-            .values()
-            .filter_map(|c| c.partial.as_ref())
+            .iter()
+            .filter_map(|(_, c)| c.open()?.partial.as_ref())
             .map(|p| p.bytes.len() as u64)
             .sum();
         journals + partial
@@ -1703,7 +1434,9 @@ impl Engine {
     /// Whether a conversation is open: opened, and not yet ended on this side.
     #[must_use]
     pub fn is_open(&self, id: ConversationId) -> bool {
-        self.conversations.get(&id).is_some_and(|c| !c.ended)
+        self.conversations
+            .get(id)
+            .is_some_and(|c| c.open().is_some())
     }
 
     /// The side of the contract this engine holds.
@@ -1715,7 +1448,7 @@ impl Engine {
     /// The kind of a conversation, while the engine holds it.
     #[must_use]
     pub fn kind_of(&self, id: ConversationId) -> Option<&str> {
-        self.conversations.get(&id).map(|c| self.machine(c).name())
+        self.conversations.get(id).map(|c| self.machine(c).name())
     }
 }
 
@@ -1729,26 +1462,22 @@ fn reason_matches(most: u32, reason: &[u8]) -> bool {
     .matches(reason)
 }
 
-fn lengths(values: &[Vec<u8>]) -> Vec<u64> {
-    values.iter().map(|value| value.len() as u64).collect()
+/// An entry for one of the library's ends.
+fn ending(to: Position) -> Entry {
+    let message = None;
+    Entry { to, message }
 }
 
-/// Puts a message's frames on a conversation's queue: its start, then its values in parts.
-fn push_message(
-    outgoing: &mut VecDeque<Frame>,
-    opens: Option<String>,
-    label: &str,
-    values: &[Vec<u8>],
-) {
-    outgoing.push_back(Frame::Message {
+/// A message's frames: its start, then its values in parts.
+fn message(opens: Option<String>, label: &str, values: &[Vec<u8>]) -> VecDeque<Frame> {
+    let start = Frame::Message {
         opens,
         label: label.to_owned(),
-        lengths: lengths(values),
-    });
+        lengths: values.iter().map(|value| value.len() as u64).collect(),
+    };
     let bytes: Vec<u8> = values.concat();
-    outgoing.extend(
-        bytes
-            .chunks(FRAGMENT)
-            .map(|part| Frame::Part(part.to_vec())),
-    );
+    let parts = bytes
+        .chunks(FRAGMENT)
+        .map(|part| Frame::Part(part.to_vec()));
+    std::iter::once(start).chain(parts).collect()
 }
