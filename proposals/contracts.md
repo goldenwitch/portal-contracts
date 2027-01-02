@@ -1,9 +1,8 @@
 # Proposal: contracts
 
-Status: agreed intentions and outcomes, grounded in prior art: the deliverable
-the protocol layer is built to. The mechanism is designed to reach them, and
-is judged by them; the first decisions about it are recorded under
-*Decisions*.
+These are the intentions and outcomes the protocol layer is built to, grounded
+in prior art. The mechanism is designed to reach them, and is judged by them;
+the decisions about it are under *Decisions*.
 
 ## Purpose
 
@@ -11,16 +10,16 @@ A portal is a session between two members of a group, and the session carries
 streams, each ordered, reliable, and independent of the others
 ([Step 12](https://github.com/goldenwitch/portal/blob/main/spec/steps/12-session.md)).
 Contracts let those members exchange typed messages in conversations that a
-protocol defines, where the protocol is one their community and their group
-agreed on when they were minted, carried as
+protocol defines, where the protocol is the one their community carries, fixed
+when it was minted, among its
 [extensions](https://github.com/goldenwitch/portal/blob/main/spec/extensions.md).
 Contracts are an
 [extension layer](https://github.com/goldenwitch/portal/blob/main/spec/vocabulary.md#objects),
 built on what a `PortalKey` and a session expose. The contract a member runs
 over a portal is the one its community's extensions carry, which the
 community hash covers, so members that hold different contracts cannot find
-each other ([starting on a portal](starting-on-a-portal.md) chose the
-community over the group, for now).
+each other. It is the community's and not each group's, so that it is chosen
+once, for every group minted there.
 Which of its sides the member holds is the application's choice.
 
 The library has two layers. The protocol layer is a way to write protocols
@@ -302,9 +301,9 @@ the library can decide.
 *Shown by:* group contracts in one community, within and past its ceiling;
 see *Fit*.
 
-For now the community carries the contract itself, and no group carries one
-([starting on a portal](starting-on-a-portal.md)), so there is no group
-contract for a ceiling to bound: ceilings wait until groups carry contracts.
+The community carries the contract itself, and no group carries one, so there is
+no group contract for a ceiling to bound: ceilings wait until groups carry
+contracts.
 
 ## B. What the library holds to
 
@@ -314,7 +313,7 @@ against a peer written to break the contract.
 ### Foundation: locally bounded to an agreed-upon state machine
 
 Each conversation follows a state machine its protocol defines, fixed when the
-community and group were minted, so both members hold the same one. A contract
+community was minted, so both members hold the same one. A contract
 has one canonical form, and two contracts with different canonical forms have
 different effects: they differ in what a side is allowed to send, what it is
 required to accept, or when it is allowed to write. So a contract holds only
@@ -501,7 +500,7 @@ the journal in the behavior layer, through a window.
 
 ## Decisions
 
-These are the first decisions about the mechanism, each with the outcomes it
+These are the decisions about the mechanism, each with the outcomes it
 serves.
 
 ### Contracts are their machines, in one encoding
@@ -540,8 +539,8 @@ outside the contract.
   send nothing. A member holds a side by its number.
 - **Fields carry types.** Each field has a type, which says which values it
   carries and gives their reading instructions, so that two sides, in
-  whatever languages, read a value alike; `group_key` covering the encoding
-  holds both sides to the same types. A value of the peer's that does not
+  whatever languages, read a value alike; the community hash, which covers the
+  encoding, holds both sides to the same types. A value of the peer's that does not
   match its field is a violation, and one this side's application gives is
   refused ([spec](../spec/encoding.md#fields)).
 - **Declarations as their effect.** Every field has a size and every kind a

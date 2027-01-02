@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! *A contract includes another*: a library's bindings run beside an application's own, over one
+//! A contract that includes another: a library's bindings run beside an application's own, over one
 //! session, and alone, and in two applications that number its sides differently.
 
 use contracts_behaviors::testing::{idle, lose, sides_as, within};

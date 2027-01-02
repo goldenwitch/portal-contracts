@@ -152,7 +152,10 @@ include remote desk viewer
   `remote.input`, `remote.Key`. So it can have names of this contract's.
 - No other line or rule names an included kind.
 - An include's name is not that of a kind or of another include, since each is
-  a field of the bindings.
+  a field of the bindings. One contract can be included under two names, which
+  gives two separate sets of conversations.
+- Each message carries its label, so an included one carries the include's name
+  too.
 - A contract with a `version` is not included: a contract has room for one. A
   library that changes what a value means renames its message.
 
