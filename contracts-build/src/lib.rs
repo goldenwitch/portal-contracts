@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! Generates typed bindings from a contract file, in a build script, as `prost-build` does for
-//! protobuf. The proposal's *Decisions* (`proposals/behaviors.md`) say what is generated:
+//! protobuf. The *Decisions* in `design/behaviors.md` say what is generated:
 //!
 //! - the contract's encoding, `ENCODING`, which `contract()` reads, so that the contract an
 //!   application runs is the one its types were generated from;

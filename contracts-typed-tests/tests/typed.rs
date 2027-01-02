@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The behavior proposal's *Typed*, *Reading one's own conversation*, and *Stock sources*:
-//! bindings generated from `talk.contract`, run against it over a session in memory.
+//! *Typed*, *Reading one's own conversation*, and *Stock sources* of `design/behaviors.md`: bindings
+//! generated from `talk.contract`, run against it over a session in memory.
 
 use std::sync::Arc;
 

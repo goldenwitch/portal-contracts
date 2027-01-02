@@ -41,8 +41,8 @@ match answers.next().await {
 - **A protocol that is checked before it runs.** The checker refuses a
   contract where a conversation could reach a point it cannot end from, or
   where both sides could send at once. What a side holds has a bound the
-  contract fixes, whatever the peer does, and a side refuses to start where
-  that bound does not fit the session's settings.
+  contract fixes, whatever the peer does, and a side refuses to start
+  where the session's settings have no room for what the contract lets it send.
 - **Types in the contract.** A field is `bytes`, `exact`, `text`, `u64`, or
   `bool`, with a size, and the spec gives each type's reading instructions, so
   both sides read a value alike; a value that does not match is refused when
@@ -89,28 +89,23 @@ match answers.next().await {
   [encoding](spec/encoding.md), [conversations](spec/conversations.md) on the
   wire, the [bound](spec/bounds.md) on what a side holds, and the
   [vocabulary](spec/vocabulary.md).
-- The proposals: the intentions and outcomes the layers are built to, with
-  their prior art. [Contracts](proposals/contracts.md) is the protocol layer;
-  [behaviors](proposals/behaviors.md) is the layer an application binds to,
-  and lists where each of its outcomes is shown.
+- The design: what each layer promises and why, with its prior art.
+  [The protocol layer](design/contracts.md) holds both sides to a contract.
+  [The behavior layer](design/behaviors.md) is the one an application binds to;
+  the document lists the tests that show each promise.
 - [What is done next](design/what-is-done-next.md): how the library finds what each
   of many conversations needs, for whoever changes it.
-- [Research](research/): the surveys of session types behind the proposals.
+- [Research](research/): the surveys of session types behind the design.
 - The crates' API docs: `cargo doc --open` in a checkout.
 
 [portal-rescue](https://github.com/goldenwitch/portal-rescue) is an
 application written on the library: a desk that inspects, images, and reboots
 a machine booted into rescue.
 
-## Status
-
-The protocol layer and the behavior layer are built to their proposals, and
-the behavior layer is locked for v1: its outcomes, and the tests that show
-each, are listed at the end of [its proposal](proposals/behaviors.md). The
-crates need Rust 1.88 or later and are not yet published to crates.io; depend
-on them from this repository, as [the quick start](docs/quick-start.md) says.
-
 ## Crates
+
+The crates need Rust 1.88 or later. Depend on them from this repository, as
+[the quick start](docs/quick-start.md) says.
 
 | Crate | What it is |
 | --- | --- |

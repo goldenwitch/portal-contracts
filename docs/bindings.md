@@ -2,7 +2,7 @@
 
 A side's application connects to its conversations through **bindings**,
 which `contracts-build` generates from the contract. This page describes them;
-[the behavior proposal](../proposals/behaviors.md) holds what they are for, and
+[the design of the behavior layer](../design/behaviors.md) holds what they are for, and
 [the quick start](quick-start.md) puts them to work. The examples use
 [`store.contract`](../examples/store/store.contract).
 

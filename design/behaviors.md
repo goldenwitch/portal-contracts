@@ -1,15 +1,14 @@
-# Proposal: behaviors
+# The behavior layer
 
 These are the intentions and outcomes the behavior layer is built to. The
 decisions that reach them are under *Decisions*, and *Where each outcome is
-shown* lists the tests that show each. A change to an outcome here is a change
-to the behavior layer's v1.
+shown* lists the tests that show each.
 
 ## Purpose
 
 The behavior layer is where developers connect their application to the
 conversations a protocol defines. It sits on the protocol layer, which [its
-own proposal](contracts.md) describes: the protocol layer carries each
+own document](contracts.md) describes: the protocol layer carries each
 conversation, its framing, pacing, and cancellation, and holds
 both sides to the protocol, and the behavior layer connects what the protocol
 does to what the application does.
@@ -36,7 +35,7 @@ message that carries its offset in a file. The library starts behaviors in the
 order of the journal, and promises nothing about the order they finish in,
 except in a kind the application takes in order (*Fired and forgotten*).
 
-The protocols of [the protocol layer's proposal](contracts.md#what-it-is-for),
+The protocols of [the protocol layer's design](contracts.md#what-it-is-for),
 remote control and remote screen, are written as behaviors and sources on this
 layer.
 
@@ -105,7 +104,7 @@ An end starts the behaviors bound to it and drops the conversation's source;
 behaviors started before it run on, since the library does not stop a
 behavior it has started.
 
-Four meta-actions carry the world into the protocol beside the messages that
+Three meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
 outside its sending states:
 
@@ -115,7 +114,6 @@ outside its sending states:
   its limit a little past its end
   ([spec](../spec/conversations.md#limits)), so a side that opens one after
   another waits for room;
-- **grant** credit to the peer, in a conversation the protocol paces;
 - **cancel** an open conversation, with a reason, where the protocol lets this
   side cancel it;
 - **close** the session: open no more conversations, and let those open end.
@@ -341,8 +339,7 @@ for idleness once no task can go on; and neither compares a time.
 ## Decisions
 
 The typed layer's decisions, each with the outcomes it serves. Their example
-is rescue (goldenwitch/portal-rescue), whose two sides were written untyped and
-showed what typed bindings must give; the code is pseudocode.
+is a simplified rescue (goldenwitch/portal-rescue), in pseudocode.
 
 ### Bindings are generated from the contract
 
@@ -457,7 +454,7 @@ let running = rescue::machine::Bindings {
         context: |_| (),
         disks: |_, _| stock::list(world.disks().map(Disks::Disk), Disks::Listed),
     }),
-    evidence: .., hello: hello::Machine::new(),
+    hello: hello::Machine::new(),
 }
 .run(machine_side)?;   // refused if the side holds another contract, or the desk
 ```
@@ -523,7 +520,8 @@ loop {
 The library's `testing` feature offers both sides of a contract over a session
 in memory, and two helpers: `idle`, which returns once no task can go on, and
 `within`, which fails only when every task waits and what it awaits cannot
-happen. Tests run on one thread with the clock paused, as Tokio's
+happen. `lose` ends the session, as Portal does once the peer has been gone too
+long. Tests run on one thread with the clock paused, as Tokio's
 `#[tokio::test(start_paused = true)]` runs them. Nothing in the library reads
 the clock, so the paused clock moves only when every task waits.
 
@@ -542,32 +540,6 @@ in a task of its own, so a window neither holds back its conversation, in a
 kind taken in order or not, nor the peer's credit.
 
 *Serves:* *Windows*.
-
-### Left open
-
-- **Converting an application's own types** in `bytes` fields: a hook in the
-  generated code, such as serde with postcard, or conversion in the
-  application's bindings. It waits until an application needs it.
-
-## What rescue showed
-
-Rescue's two sides (goldenwitch/portal-rescue) were written against the
-untyped layer, reviewed, and tested with mutation testing. Its findings, and
-where each lands:
-
-| Finding | Where it lands |
-| --- | --- |
-| Chunk behaviors ran out of order with the check that the image is whole | Kinds taken in order (*Fired and forgotten*) |
-| The second of two actions found its kind at its limit | Opening once the kind has room (*The model*) |
-| Settling says the peer took an end, not which | An acknowledgement in the contract ([spec](../spec/conversations.md#settling)) |
-| A reboot had to wait for writes still under way | A context lives until its behaviors finish (*The model*) |
-| Chunks taken with a cancellation are written after it | Their behaviors start, and the world holds what must not overlap (*Fired and forgotten*) |
-| Each action forwarded its answers through a channel | *Reading one's own conversation* |
-| The end was reported before the last answer on several threads | An end after the message before it, in kinds taken in order (*Fired and forgotten*), and the end given last to an action that awaits its conversation (*Decisions*) |
-| Values by position, a hand-written check, one context type, states by name | *Typed* |
-| Two sources written again in each side | *Stock sources* |
-| Each test file defined its own idle and deadlock helpers | *Testable without time* |
-| Sizes set below what a machine gives ended conversations | A size is a maximum ([contracts](contracts.md#sizes-and-limits)) |
 
 ## Building on prior art
 
@@ -630,10 +602,3 @@ model's properties on seeded interleavings.
 | *Reading one's own conversation* | the `an_awaited_conversation_*` and `an_action_awaits_*` tests, on one thread and several | `ActionInOrder`, `FinishesOnceOver` |
 | *Stock sources* | rescue's machine: `stock::once` for a reboot, `stock::list` for disks | |
 | *Testable without time* | rescue's tests; `a_test_whose_sides_deadlock_fails_at_the_helper_that_awaits`; `the_helper_that_waits_for_idleness_returns_once_no_task_can_go_on` | |
-
-## How the work proceeds
-
-As for the protocol layer: the mechanism is designed to reach these outcomes,
-each design choice names the outcomes it serves and the prior art it builds
-on, the demonstrations are written first, and a change to an outcome is made
-here.

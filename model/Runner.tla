@@ -11,7 +11,7 @@
 (* and settling's behaviors, keeps the conversation's context, and feeds a *)
 (* window.                                                                  *)
 (*                                                                         *)
-(* What is checked: the outcomes of proposals/behaviors.md that concern    *)
+(* What is checked: the outcomes of design/behaviors.md that concern       *)
 (* order and progress. Sources, and what a behavior does in the world, are *)
 (* left out: a source is asked only in this side's sending states, which   *)
 (* this conversation, the peer's to send in, does not have.                *)
