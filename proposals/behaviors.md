@@ -1,11 +1,9 @@
 # Proposal: behaviors
 
-Status: locked for v1. These are the agreed intentions and outcomes the
-behavior layer is built to, the decisions that reach them are recorded under
-*Decisions*, and each outcome's demonstration runs, as *Where each outcome is
-shown* lists. Converting an application's own types in `bytes` fields is left
-out of v1 (*Left open*). A change to an outcome here is a change to the
-behavior layer's v1.
+These are the intentions and outcomes the behavior layer is built to. The
+decisions that reach them are under *Decisions*, and *Where each outcome is
+shown* lists the tests that show each. A change to an outcome here is a change
+to the behavior layer's v1.
 
 ## Purpose
 

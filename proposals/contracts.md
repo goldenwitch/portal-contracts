@@ -1,9 +1,8 @@
 # Proposal: contracts
 
-Status: agreed intentions and outcomes, grounded in prior art: the deliverable
-the protocol layer is built to. The mechanism is designed to reach them, and
-is judged by them; the first decisions about it are recorded under
-*Decisions*.
+These are the intentions and outcomes the protocol layer is built to, grounded
+in prior art. The mechanism is designed to reach them, and is judged by them;
+the decisions about it are under *Decisions*.
 
 ## Purpose
 
@@ -19,8 +18,9 @@ Contracts are an
 built on what a `PortalKey` and a session expose. The contract a member runs
 over a portal is the one its community's extensions carry, which the
 community hash covers, so members that hold different contracts cannot find
-each other ([starting on a portal](starting-on-a-portal.md) chose the
-community over the group, for now).
+each other. It is the community's and not the group's, so that it is chosen
+once and every group minted there has it: a group with another contract than its
+peers expect would be a portal that meets no one.
 Which of its sides the member holds is the application's choice.
 
 The library has two layers. The protocol layer is a way to write protocols
@@ -302,9 +302,9 @@ the library can decide.
 *Shown by:* group contracts in one community, within and past its ceiling;
 see *Fit*.
 
-For now the community carries the contract itself, and no group carries one
-([starting on a portal](starting-on-a-portal.md)), so there is no group
-contract for a ceiling to bound: ceilings wait until groups carry contracts.
+The community carries the contract itself, and no group carries one, so there is
+no group contract for a ceiling to bound: ceilings wait until groups carry
+contracts.
 
 ## B. What the library holds to
 
