@@ -1,4 +1,4 @@
-# Proposal: contracts
+# The protocol layer
 
 These are the intentions and outcomes the protocol layer is built to, grounded
 in prior art. The mechanism is designed to reach them, and is judged by them;
@@ -30,9 +30,8 @@ is where developers connect their application to the protocol: behaviors
 execute changes in the world when a conversation receives a message or ends,
 and sources supply this side's messages from the world when the protocol asks
 for them. The protocol layer tracks each conversation's position, and the
-messages and ends it journals are the points the application connects to. This
-proposal is the protocol layer; the behavior layer is
-[its own proposal](behaviors.md).
+messages and ends it journals are the points the application connects to.
+[The behavior layer](behaviors.md) has a document of its own.
 
 ## What it is for
 
@@ -164,19 +163,16 @@ stated result, it says so.
 
 ## Two parts
 
-This proposal is the protocol layer, and its outcomes come in two parts:
+The protocol layer's outcomes come in two parts:
 
 - **A. What a protocol can say.** The choices a contract can express, so that
   each protocol makes its own.
 - **B. What the library holds to.** One foundation that holds for any contract
-  the library accepts, and guarantees that a protocol or a community opts
-  into.
+  the library accepts.
 
-The behavior layer has its own proposal, [behaviors](behaviors.md).
-
-The library accepts a contract that is in canonical form, whose state
-machines each meet the conditions in the foundation, and that passes *Fit*
-where its community has a ceiling.
+The library accepts a contract that is in canonical form, and whose state
+machines each meet the conditions in the foundation. It runs one whose streams
+and room fit its community's settings.
 
 The design problem lies between the two parts. The more a contract can say,
 the harder it is to keep B true for each thing it says. Prior art draws much
@@ -245,7 +241,7 @@ granted.
 
 Each conversation travels on a stream of its own, so a message of one does not
 wait behind another's bytes on the way, and Portal sends from each stream in turn.
-What the conversations still share is how much a side may hold unacknowledged
+What the conversations share is how much a side may hold unacknowledged
 across its streams, the community's `session_window_bytes`: a backlog that fills
 it, in conversations whose receiver has not read what it was sent, would make
 every conversation wait for room. So a contract runs only where that window holds
@@ -256,8 +252,7 @@ contract that needs more is reported, with the kinds that take the most, and is
 not run.
 
 A protocol does not say which of its conversations goes first on a slow
-connection. That waits for Portal to be able to choose what each packet carries
-([goldenwitch/portal#44](https://github.com/goldenwitch/portal/issues/44)).
+connection: Portal sends from each stream in turn.
 
 *Shown by:* a protocol whose transfers fill each of their streams' windows, with a
 receiver that reads none of them, in a community with the least window the
@@ -289,21 +284,6 @@ computed and checked before the session.
 
 *Shown by:* two protocols with different sizes and limits; each side keeps to
 them, and the bound the foundation computes follows from them.
-
-### Ceilings
-
-A community contract can say what the group contracts in its community may
-say, and which guarantees of part B they must hold: the machines, pacing,
-and limits they may choose from, and how much a protocol may ask
-the library to hold for a member. What a ceiling says stays within properties
-the library can decide.
-
-*Shown by:* group contracts in one community, within and past its ceiling;
-see *Fit*.
-
-The community carries the contract itself, and no group carries one, so there is
-no group contract for a ceiling to bound: ceilings wait until groups carry
-contracts.
 
 ## B. What the library holds to
 
@@ -402,34 +382,14 @@ sent.
   its budget, the conversations in flight continue to the ends they would
   have reached otherwise.
 
-### Opt-in guarantees
-
-A guarantee in this section holds where it is opted into, and the library
-reports, for each contract, which of them it holds and, for each it does not,
-why.
-
-#### Fit
-
-Opted into by a community, through its ceiling. A group contract is checked
-against its community's ceiling when the group is minted, and again when a
-member loads its key, and one that says more than the ceiling allows, or does
-not hold a guarantee the ceiling requires, fails that check.
-
-*Shown by:* a group contract within its ceiling passes the check and runs; one
-past it fails the check, which names the part of the ceiling it exceeds; one
-missing a required guarantee fails it, naming the guarantee and why the
-contract does not hold it.
-
 ### Composition
 
 A contract is composed of its kinds of conversation, which share one session
 and one member's memory. The foundation's safety, no deadlock within a
 conversation and no message a position does not expect, holds for a contract
-when each of its parts holds it. A guarantee about bounds is checked on the
-contract as a whole, including how its conversations share credit and the
-session window, since parts that each hold it may not hold it together. A
-guarantee a contract does not hold is reported with the part, or the
-interaction between parts, that keeps it from holding.
+when each of its parts holds it. What the library holds, and the room the
+contract needs in the session window, are worked out for the contract as a
+whole, since parts that each fit may not fit together.
 
 Within the protocol layer, conversations delay one another, and none waits on
 another's state. Each conversation has a stream of its own, so a message that
@@ -454,8 +414,8 @@ so the protocol layer promises no progress across conversations; parts that
 each make progress can still deadlock together when the application waits
 across them (Coppo et al.).
 
-*Shown by:* a contract whose parts are each within a ceiling's bound on
-memory, but together are past it, is reported as past it.
+*Shown by:* a contract whose kinds each fit a community's settings, and together
+do not, is not run there.
 
 ## What the protocol layer offers the behavior layer
 
@@ -640,17 +600,3 @@ in flight, and checks that cannot pass for every machine.
   cross a message, and the two sides can then record different ends; what
   each side does with messages that arrive after its end is the library's
   own.
-- **A ceiling with obligations.** The literature the survey read constrains
-  the shape of a sub-protocol; a ceiling here also requires guarantees.
-
-## How the work proceeds
-
-- The mechanism is designed to reach these outcomes. Each design choice names
-  the outcomes it serves, the prior art it builds on, and which choices of
-  part A it makes expressible.
-- The demonstrations are written first. They change when this document does.
-- When an outcome is hard to reach, the difficulty, the options, and what each
-  would cost come back for a decision, and a change to an outcome is made
-  here.
-- Protocols such as the two above are built in their own projects, against
-  the library's published interface.

@@ -2,14 +2,13 @@
 
 The normative documents of contracts: a contract's canonical encoding and the
 rules it is checked against, how conversations run on Portal streams, and the
-bound on what the library holds. They follow from the proposals, for
-[the protocol layer](../proposals/contracts.md) and
-[the behavior layer](../proposals/behaviors.md), and make their outcomes
-normative. The proposals hold the intentions, the outcomes, and the decisions
-behind the mechanism; these documents hold its rules, and a proposal points
-here rather than restating them. Where a rule here differs from a proposal's
-outcome or decision, one of the two is in error and is to be corrected; until
-it is, an implementation follows the rule here.
+bound on what the library holds. They make the outcomes of
+[the protocol layer's design](../design/contracts.md) normative. The design
+holds the intentions, the outcomes, and the decisions behind the mechanism;
+these documents hold its rules, and the design points here rather than
+restating them. Where a rule here differs from an outcome or a decision there,
+one of the two is in error and is to be corrected; until it is, an
+implementation follows the rule here.
 
 Words with a meaning of their own, and the BCP 14 key words, are in the
 [vocabulary](vocabulary.md).
@@ -27,19 +26,13 @@ Words with a meaning of their own, and the BCP 14 key words, are in the
 4. [Vocabulary](vocabulary.md): the words these documents use with a meaning
    of their own.
 
-## Not yet specified
+## What these leave out
 
-- **Ceilings and Fit**: what a community contract may say of its group
-  contracts, and the check against it
-  ([*Ceilings*](../proposals/contracts.md#ceilings),
-  [*Fit*](../proposals/contracts.md#fit)). The notation for a ceiling is not
-  yet designed. For now the community carries the contract itself
-  ([conversations](conversations.md#sides-and-contracts)), and no group
-  carries one for a ceiling to bound.
-- **The behavior layer**: behaviors, sources, and windows
-  ([behaviors](../proposals/behaviors.md)).
+- **The behavior layer**: behaviors, sources, and windows, which are
+  [this library's](../design/behaviors.md), and nothing that the other side
+  sees.
 - **The correctness arguments** that
-  [*Beyond prior art*](../proposals/contracts.md#beyond-prior-art) calls for.
+  [*Beyond prior art*](../design/contracts.md#beyond-prior-art) calls for.
   These documents state the rules those arguments are about.
 
 ## Code

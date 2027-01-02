@@ -1,6 +1,6 @@
 # Portal Contracts vocabulary
 
-The words these documents and the proposals use with a meaning of their own.
+The words these documents and the design use with a meaning of their own.
 Each is used in that meaning alone; the rule a word names is in the section
 its entry points to. Portal's words, such as *group*, *member*, and `group_key`,
 are as in
@@ -184,7 +184,7 @@ when, and only when, they appear in all capitals, as shown here.
 
 ## The behavior layer
 
-From [the behavior proposal](../proposals/behaviors.md#the-model).
+From [its design](../design/behaviors.md#the-model).
 
 - **Binding**: a behavior, a source, or how a context is derived, that an
   application attaches to a kind. A side's **bindings** are all of them, with

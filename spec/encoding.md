@@ -2,12 +2,12 @@
 
 A contract is the machine of each of its kinds of conversation and what it
 declares about them, in one encoding
-([*Contracts are their machines, in one encoding*](../proposals/contracts.md#contracts-are-their-machines-in-one-encoding)).
+([*Contracts are their machines, in one encoding*](../design/contracts.md#contracts-are-their-machines-in-one-encoding)).
 A reader MUST NOT accept a contract in another encoding, and each rule below
 is a check it makes, except those that say what a side does, which are marked
 as such. Each rule has one of two reasons, given with it: it keeps
 the machines within the protocol layer's
-[*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
+[*Foundation*](../design/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine),
 or it leaves each contract one encoding, so that two contracts with different
 encodings have different effects: they differ in what a side is allowed to
 send, what it is required to accept, when it is allowed to write, the
@@ -148,10 +148,10 @@ it is one the field's type and size allow:
   indices, so a state allows a label at most once.
 - A state's transitions are messages of one side, the state's sender, for
   which it is a sending state, and a receiving state for the other side
-  ([*One sender per state*](../proposals/contracts.md#building-on-prior-art)).
+  ([*One sender per state*](../design/contracts.md#building-on-prior-art)).
 - A state with no transitions is the kind's *end*. From every state, a
   sequence of transitions MUST lead to a state with no transitions
-  ([*End reachability*](../proposals/contracts.md#building-on-prior-art)).
+  ([*End reachability*](../design/contracts.md#building-on-prior-art)).
   State 0 MUST NOT be an end: a conversation is opened by sending its first
   message.
 
@@ -163,7 +163,7 @@ no part in these rules or the ones below.
 Two states are *equivalent* when the same sequences of messages lead each of
 them to a state with no transitions. Under the rules below, a kind's
 conversations have one machine, and that machine one numbering
-([*One machine for each set of conversations*](../proposals/contracts.md#building-on-prior-art)):
+([*One machine for each set of conversations*](../design/contracts.md#building-on-prior-art)):
 
 - **Minimal.** No two states of a kind are equivalent. So a kind has one end,
   since two ends are equivalent to each other. A reader can check this by

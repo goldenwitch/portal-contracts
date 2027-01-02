@@ -89,28 +89,23 @@ match answers.next().await {
   [encoding](spec/encoding.md), [conversations](spec/conversations.md) on the
   wire, the [bound](spec/bounds.md) on what a side holds, and the
   [vocabulary](spec/vocabulary.md).
-- The proposals: the intentions and outcomes the layers are built to, with
-  their prior art. [Contracts](proposals/contracts.md) is the protocol layer;
-  [behaviors](proposals/behaviors.md) is the layer an application binds to,
-  and lists where each of its outcomes is shown.
+- The design: what each layer promises and why, with its prior art.
+  [The protocol layer](design/contracts.md) holds both sides to a contract.
+  [The behavior layer](design/behaviors.md) is the one an application binds to,
+  and its design lists the tests that show what it promises.
 - [What is done next](design/what-is-done-next.md): how the library finds what each
   of many conversations needs, for whoever changes it.
-- [Research](research/): the surveys of session types behind the proposals.
+- [Research](research/): the surveys of session types behind the design.
 - The crates' API docs: `cargo doc --open` in a checkout.
 
 [portal-rescue](https://github.com/goldenwitch/portal-rescue) is an
 application written on the library: a desk that inspects, images, and reboots
 a machine booted into rescue.
 
-## Status
-
-The protocol layer and the behavior layer are built to their proposals, and
-the behavior layer is locked for v1: its outcomes, and the tests that show
-each, are listed at the end of [its proposal](proposals/behaviors.md). The
-crates need Rust 1.88 or later and are not yet published to crates.io; depend
-on them from this repository, as [the quick start](docs/quick-start.md) says.
-
 ## Crates
+
+The crates need Rust 1.88 or later. Depend on them from this repository, as
+[the quick start](docs/quick-start.md) says.
 
 | Crate | What it is |
 | --- | --- |

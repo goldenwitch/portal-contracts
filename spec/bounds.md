@@ -4,7 +4,7 @@ What the library holds for a member is bounded by what its contract
 declares. The bound does not depend on what the peer sends or on how fast
 the member's application takes what it is given, and it is known before the
 session starts
-([*Foundation*](../proposals/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine)).
+([*Foundation*](../design/contracts.md#foundation-locally-bounded-to-an-agreed-upon-state-machine)).
 This document gives the rule the bound rests on and the numbers it gives. What
 the application has taken from a journal is the application's, and what
 Portal holds for the session's streams is Portal's; neither is counted here.

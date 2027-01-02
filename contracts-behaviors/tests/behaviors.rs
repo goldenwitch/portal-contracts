@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The behavior proposal's demonstrations: two sides, each bound and run over one session in
+//! What `design/behaviors.md` promises, shown: two sides, each bound and run over one session in
 //! memory.
 //!
 //! Each test runs on one thread with Tokio's clock paused, and nothing under test reads the

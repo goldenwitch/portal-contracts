@@ -5,7 +5,7 @@ Two members run a contract over a Portal session
 each holding one of its sides. Each conversation travels on a stream of the
 session's own, and each side's session-wide frames travel on a control stream
 of its own
-([*Each conversation is a Portal stream*](../proposals/contracts.md#each-conversation-is-a-portal-stream)).
+([*Each conversation is a Portal stream*](../design/contracts.md#each-conversation-is-a-portal-stream)).
 This document says what a side sends, what it accepts, and what a
 conversation's journal records.
 
@@ -177,7 +177,7 @@ A side opens a conversation of a kind by sending its first message in an
 
 Where a contract paces side `s` in conversations of kind `k`, with credit
 window `w`, credit paces `s`'s messages
-([*Pacing*](../proposals/contracts.md#pacing)). In each such conversation:
+([*Pacing*](../design/contracts.md#pacing)). In each such conversation:
 
 Credit is a *total*: the number of messages `s` may send in the conversation
 in all. Two totals are kept. `s` keeps its *received total*, the highest total
@@ -214,7 +214,7 @@ receiver has not read, is beside it.
 A contract can let side `s` cancel conversations of kind `k`, with a reason:
 at most `r` bytes of well-formed UTF-8, read and written as `text` is
 ([encoding](encoding.md#declarations)), for people to read
-([*Cancellation*](../proposals/contracts.md#cancellation)).
+([*Cancellation*](../design/contracts.md#cancellation)).
 
 - A side MUST NOT cancel a conversation unless it is open, the contract lets
   the side cancel it, and the reason is at most `r` bytes of well-formed UTF-8. A runtime MUST
@@ -238,7 +238,7 @@ record different ends.
 
 A conversation ends as a *violation* when a side finds that the peer, or its
 own application, broke the contract in it
-([*A violation ends the conversation*](../proposals/contracts.md#building-on-prior-art)).
+([*A violation ends the conversation*](../design/contracts.md#building-on-prior-art)).
 
 - A side that finds a violation in a conversation MUST end it as a violation
   this side found, MUST drop the conversation's frames it has not yet written
@@ -280,7 +280,7 @@ while the side's application has yet to take what it was sent
 
 A conversation has a journal of its own, which records each position it
 enters, in order, once for each
-([*The journal is minimal*](../proposals/contracts.md#the-journal-is-minimal)).
+([*The journal is minimal*](../design/contracts.md#the-journal-is-minimal)).
 An entry is:
 
 - a state of the machine, by its number, and the message that led there: who
@@ -321,7 +321,7 @@ or whose stream is reset, does not settle.
 ## Limits
 
 A kind `k` has a limit `n`: at most `n` conversations of `k` are open at once
-([*Sizes and limits*](../proposals/contracts.md#sizes-and-limits)).
+([*Sizes and limits*](../design/contracts.md#sizes-and-limits)).
 
 - A side counts a conversation, from when it opens or takes it, until the
   conversation has ended there, its journal has been taken, its half of the
@@ -368,7 +368,7 @@ it ([*Streams*](#streams)).
 A side can get only so far in a conversation before it needs something of its
 peer: a message, or credit. The most bytes it can then hold unacknowledged,
 across the conversations it counts, is its *room*
-([*Room for every conversation*](../proposals/contracts.md#room-for-every-conversation)).
+([*Room for every conversation*](../design/contracts.md#room-for-every-conversation)).
 For side $`s`$ and kind $`k`$:
 
 - A *turn* of $`s`$ is a sequence of messages that $`s`$ can send, from any state
@@ -473,4 +473,4 @@ sent.
 
 A path that breaks and is found again within that budget is not seen here:
 Portal carries each stream across it in order, without loss or repetition
-([*Streams outlive their paths*](../proposals/contracts.md#building-on-prior-art)).
+([*Streams outlive their paths*](../design/contracts.md#building-on-prior-art)).

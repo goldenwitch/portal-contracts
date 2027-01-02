@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The behavior layer: connects an application to the conversations a contract defines, as
-//! [the behavior proposal](../../proposals/behaviors.md) describes.
+//! [its design](../../design/behaviors.md) describes.
 //!
 //! - **Behaviors** carry the protocol into the world. Each is bound to a message the peer sends
 //!   in a kind of conversation, to the kind's ends, or to its conversations settling, and is
