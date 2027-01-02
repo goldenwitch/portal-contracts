@@ -223,6 +223,8 @@ packages that depend on it:
 links = "portal_remote"
 ```
 
+Cargo then allows one copy of the library in a build.
+
 The application's build says where the contract it includes as `remote` comes
 from, by the path of the module generated from it. The path's first part names
 the package's crate, under its own name and not one that the application's

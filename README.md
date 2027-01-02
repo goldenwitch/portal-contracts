@@ -108,7 +108,7 @@ The protocol layer and the behavior layer are built to their proposals, and
 the behavior layer is locked for v1: its outcomes, and the tests that show
 each, are listed at the end of [its proposal](proposals/behaviors.md). The
 crates need Rust 1.88 or later and are not yet published to crates.io; depend
-on them from this repository, pinned to a revision.
+on them from this repository, as [the quick start](docs/quick-start.md) says.
 
 ## Crates
 
