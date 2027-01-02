@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use contracts::check::Session as Settings;
-use contracts::wire::encode;
+use contracts::wire::{encode, longest_frame};
 use contracts::{ConversationId, Frame, Refusal, SessionViolation, Who};
 use contracts_portal::memory::{Memory, MemoryStream, lose, pair};
 use contracts_portal::{Contracted, Ended, Session, Stream};
@@ -406,6 +406,31 @@ async fn openings_that_wait_are_told_when_there_are_no_more_streams() {
         }
     }
     assert_eq!(opened, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_longer_than_any_may_be_is_refused_before_it_comes() {
+    for over in [0, 1] {
+        let compiled = contracts::check::notation::compile(ONE_RUN).expect("contract");
+        let side = compiled.side("rescue").expect("rescue");
+        let contract = compiled.into_contract();
+        let length = longest_frame(&contract) + over;
+        let (a, raw) = pair();
+        let rescue = Contracted::start_with(a, contract, side, &Settings::default())
+            .await
+            .expect("start");
+        let _control = raw.open_stream().await.expect("control");
+        let mut stream = raw.open_stream().await.expect("a stream");
+        // Only how long the frame is, in three bytes, which are counted too.
+        let body = length - 3;
+        let bytes = [body | 0x80, body >> 7 | 0x80, body >> 14].map(|n| n.to_le_bytes()[0]);
+        stream.write_all(&bytes).await.expect("write");
+        idle().await;
+        let opener = Who::Peer;
+        let unread = SessionViolation::NotOpened(ConversationId { opener, number: 0 });
+        let found = if over == 0 { vec![] } else { vec![unread] };
+        assert_eq!(rescue.violations(), found);
+    }
 }
 
 #[tokio::test(start_paused = true)]
