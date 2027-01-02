@@ -28,12 +28,13 @@ Words with a meaning of their own, and the BCP 14 key words, are in the
 
 ## What these leave out
 
-- **The behavior layer**: behaviors, sources, and windows, which are
-  [this library's](../design/behaviors.md), and nothing that the other side
-  sees.
-- **The correctness arguments** that
-  [*Beyond prior art*](../design/contracts.md#beyond-prior-art) calls for.
-  These documents state the rules those arguments are about.
+- **The behavior layer**: behaviors, sources, and windows. They are
+  [this library's own](../design/behaviors.md), and the other side does not see
+  them.
+- **Correctness arguments** for what goes
+  [*beyond prior art*](../design/contracts.md#beyond-prior-art). None is written.
+  The tests check these rules, and the explorer checks them in every order of
+  events of small contracts.
 
 ## Code
 

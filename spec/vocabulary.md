@@ -97,8 +97,9 @@ when, and only when, they appear in all capitals, as shown here.
 - **Session**: the Portal session
   ([Step 12](https://github.com/goldenwitch/portal/blob/main/spec/steps/12-session.md))
   the conversations run over, with its community's `[session]` settings:
-  `stream_limit`, `stream_total`, `stream_window_bytes`,
-  `session_window_bytes`, and `rejoin_budget_seconds`.
+  `stream_limit`, `stream_total`, `stream_window_bytes`, and
+  `session_window_bytes`. It is lost once its peer has been gone for the
+  community's `rejoin_budget_seconds`.
 - **Runtime**: the library that holds a side to these rules, for its
   **application**, the code that uses it.
 - **Stream**: a Portal stream. Each conversation has a stream of its own, and
@@ -207,7 +208,7 @@ From [its design](../design/behaviors.md#the-model).
   run, with a behavior that runs with every entry the window holds when its
   **trigger** fires: its previous run finishing, or a number of entries
   arriving.
-- **Meta-action**: open, grant, cancel, or close: an application's ways to act
+- **Meta-action**: open, cancel, or close: an application's ways to act
   on a conversation outside its sending states.
 - **Taken in order**: a kind whose behaviors take each conversation's next
   entry once what the previous entry started, its behaviors and the answer of

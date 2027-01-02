@@ -104,7 +104,7 @@ An end starts the behaviors bound to it and drops the conversation's source;
 behaviors started before it run on, since the library does not stop a
 behavior it has started.
 
-Four meta-actions carry the world into the protocol beside the messages that
+Three meta-actions carry the world into the protocol beside the messages that
 sources supply, and are the application's ways to act on a conversation
 outside its sending states:
 
@@ -114,7 +114,6 @@ outside its sending states:
   its limit a little past its end
   ([spec](../spec/conversations.md#limits)), so a side that opens one after
   another waits for room;
-- **grant** credit to the peer, in a conversation the protocol paces;
 - **cancel** an open conversation, with a reason, where the protocol lets this
   side cancel it;
 - **close** the session: open no more conversations, and let those open end.
@@ -340,7 +339,7 @@ for idleness once no task can go on; and neither compares a time.
 ## Decisions
 
 The typed layer's decisions, each with the outcomes it serves. Their example
-is rescue (goldenwitch/portal-rescue); the code is pseudocode.
+is a simplified rescue (goldenwitch/portal-rescue), in pseudocode.
 
 ### Bindings are generated from the contract
 
@@ -455,7 +454,7 @@ let running = rescue::machine::Bindings {
         context: |_| (),
         disks: |_, _| stock::list(world.disks().map(Disks::Disk), Disks::Listed),
     }),
-    evidence: .., hello: hello::Machine::new(),
+    hello: hello::Machine::new(),
 }
 .run(machine_side)?;   // refused if the side holds another contract, or the desk
 ```
@@ -521,7 +520,8 @@ loop {
 The library's `testing` feature offers both sides of a contract over a session
 in memory, and two helpers: `idle`, which returns once no task can go on, and
 `within`, which fails only when every task waits and what it awaits cannot
-happen. Tests run on one thread with the clock paused, as Tokio's
+happen. `lose` ends the session, as Portal does once the peer has been gone too
+long. Tests run on one thread with the clock paused, as Tokio's
 `#[tokio::test(start_paused = true)]` runs them. Nothing in the library reads
 the clock, so the paused clock moves only when every task waits.
 

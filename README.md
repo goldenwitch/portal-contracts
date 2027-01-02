@@ -41,8 +41,8 @@ match answers.next().await {
 - **A protocol that is checked before it runs.** The checker refuses a
   contract where a conversation could reach a point it cannot end from, or
   where both sides could send at once. What a side holds has a bound the
-  contract fixes, whatever the peer does, and a side refuses to start where
-  that bound does not fit the session's settings.
+  contract fixes, whatever the peer does, and a side refuses to start
+  where the session's settings have no room for what the contract lets it send.
 - **Types in the contract.** A field is `bytes`, `exact`, `text`, `u64`, or
   `bool`, with a size, and the spec gives each type's reading instructions, so
   both sides read a value alike; a value that does not match is refused when
@@ -91,8 +91,8 @@ match answers.next().await {
   [vocabulary](spec/vocabulary.md).
 - The design: what each layer promises and why, with its prior art.
   [The protocol layer](design/contracts.md) holds both sides to a contract.
-  [The behavior layer](design/behaviors.md) is the one an application binds to,
-  and its design lists the tests that show what it promises.
+  [The behavior layer](design/behaviors.md) is the one an application binds to;
+  the document lists the tests that show each promise.
 - [What is done next](design/what-is-done-next.md): how the library finds what each
   of many conversations needs, for whoever changes it.
 - [Research](research/): the surveys of session types behind the design.
